@@ -256,14 +256,13 @@ struct PortraitStudioShellTests {
     #expect(!owner.cameraIsRunning && owner.selectedDeviceID == nil)
     try press("portraitStudio.livePreview", in: window)
     try #require(await wait { !owner.devices.isEmpty })
-    #expect(await driver.starts == 0 && owner.selectedDeviceID == nil)
-    // Explicit fake selection; no physical device can be chosen by this owner.
-    owner.selectedDeviceID = try #require(owner.devices.first?.id)
+    #expect(await driver.starts == 0 && owner.selectedDeviceID == owner.devices.first?.id)
     try #require(await wait { self.button("portraitStudio.startPreview", in: window)?.isAccessibilityEnabled() == true })
     try press("portraitStudio.startPreview", in: window)
     try #require(await wait { owner.cameraIsRunning && owner.preview.frame != nil })
     for count in 1...2 {
-      try press("portraitStudio.capture", in: window)
+      if count == 1 { try sendKey(window, keyCode: 49, characters: " ") }
+      else { try press("portraitStudio.capture", in: window) }
       try #require(await wait { model.document?.sources.count == count && !owner.isCapturing && !model.isBusy })
       #expect(navigation.photo == model.currentPhotoRef && owner.cameraIsRunning)
       #expect(button("portraitStudio.capture", in: window) != nil, "The live Booth must stay mounted after adopting a still.")
@@ -407,7 +406,7 @@ struct PortraitStudioShellTests {
   private func sendKey(_ window: NSWindow, keyCode: UInt16, characters: String, modifiers: NSEvent.ModifierFlags = []) throws {
     let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
       windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: keyCode))
-    if modifiers.contains(.command) { try #require(window.performKeyEquivalent(with: event), "The owned window must route Undo/Redo; first responder: \(String(describing: window.firstResponder)).") }
+    if modifiers.contains(.command) || characters == " " { try #require(window.performKeyEquivalent(with: event), "The owned window must route its shortcut; first responder: \(String(describing: window.firstResponder)).") }
     else { window.sendEvent(event) }
   }
   private func snapshot(_ view: NSView, name: String) throws {

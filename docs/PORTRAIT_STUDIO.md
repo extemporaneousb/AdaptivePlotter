@@ -68,10 +68,15 @@ opens Drawing immediately and begins broad exploration without recording feedbac
 The clicked suggestion remains a temporary Starting drawing anchor while that broad
 set loads; it creates no parent relation or direction-choice judgment.
 
-No camera starts at launch or on tab changes. **Live preview** opens deliberate
-camera selection; **Start preview** acquires only that chosen Studio camera.
-Repeated captures reuse the owned session, freeze separate immutable originals, and
-update the suggestion without rendering continuously from video. **Use still photo**,
+No camera starts at launch or on tab changes. **Live preview** selects the available
+FaceTime camera by default, or the only available camera; a valid explicit choice
+survives **Refresh cameras**. With several other cameras, choose one. **Refresh cameras**
+and **Start preview** / **Restart preview** sit directly below the selector.
+**Start preview** acquires only the selected Studio camera. Click the large
+**Capture photo** button below the preview or press **Space** while live Photo Booth
+is open. The shutter stays below its status text as the preview shrinks with the window.
+Repeated captures reuse the owned session without refresh, freeze separate immutable
+originals, and update the suggestion without rendering continuously from video. **Use still photo**,
 leaving Photo Booth, and closing Studio cancel capture, clear illumination and release
 Studio's session. File-photo authoring works without a camera. Explicit capture uses the
 existing camera acquisition owner. Quit cancels and joins generation and fitting,

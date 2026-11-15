@@ -73,7 +73,10 @@ package final class PortraitStudioModel {
     guard !isShutdown else { return }
     devices = snapshot.devices.filter { $0.id != plotterDeviceID }
     if !devices.contains(where: { $0.id == selectedDeviceID }) {
-      selectedDeviceID = nil
+      // Selection is a default, not permission to acquire the camera. Keep an
+      // explicit valid choice across discovery and prefer the Mac's face camera.
+      selectedDeviceID = devices.first(where: { $0.name.localizedCaseInsensitiveContains("FaceTime") })?.id
+        ?? (devices.count == 1 ? devices.first?.id : nil)
     }
   }
 

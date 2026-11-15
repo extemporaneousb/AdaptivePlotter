@@ -21,17 +21,20 @@ struct FlowAuthoringCameraTests {
     let authoring = FlowAuthoringModel(directory: directory.appendingPathComponent("portfolio"), purpose: .validationFixture)
     do {
       await camera.discover(excluding: nil)
-      #expect(camera.selectedDeviceID == nil && !camera.cameraIsRunning)
+      #expect(camera.selectedDeviceID == camera.devices.first?.id && !camera.cameraIsRunning)
       #expect(await driver.starts == 0)
       camera.selectedDeviceID = try #require(camera.devices.first?.id)
       await camera.startCamera()
       let pen = authoring.strokeStyle
       let first = try #require(await camera.captureForPortfolio(strokeStyle: pen))
       await authoring.open(); await authoring.addCapturedPhoto(first, title: authoring.nextPhotoTitle(capturedAt: first.capturedAt))
-      await camera.startCamera() // Exact callback used by the standalone capture surface.
       let second = try #require(await camera.captureForPortfolio(strokeStyle: pen))
       await authoring.addCapturedPhoto(second, title: authoring.nextPhotoTitle(capturedAt: second.capturedAt))
+      await camera.discover(excluding: nil)
+      await camera.startCamera() // Idempotent start and discovery also preserve the stream.
+      #expect(camera.selectedDeviceID == camera.devices.first?.id)
       #expect(await driver.starts == 1)
+      #expect(camera.cameraIsRunning && camera.preview.frame != nil)
       #expect(second.captureNanoseconds! > first.captureNanoseconds!)
       #expect(second.id != first.id && second.data != first.data)
       #expect(authoring.document?.sources.count == 2)
@@ -53,6 +56,35 @@ struct FlowAuthoringCameraTests {
       #expect(!camera.cameraIsRunning && camera.preview.frame == nil && !camera.screenIlluminationActive)
       await camera.shutdown(); await authoring.shutdown()
     } catch { await camera.shutdown(); await authoring.shutdown(); throw error }
+  }
+
+  @Test("FaceTime is preferred without acquisition; refresh preserves a valid explicit selection and excludes the plotter")
+  func preferredCamera() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let external = CameraDevice(id: .init(rawValue: "external"), name: "External camera")
+    let faceTime = CameraDevice(id: .init(rawValue: "face"), name: "FaceTime HD Camera")
+    let other = CameraDevice(id: .init(rawValue: "other"), name: "USB camera")
+    let driver = AuthoringCameraDriver(devices: [external, faceTime, other])
+    let camera = PortraitStudioModel(camera: CameraCapture(driver: driver), library: DrawingLibrary(directoryURL: directory))
+    await camera.discover(excluding: nil)
+    #expect(camera.selectedDeviceID == faceTime.id && !camera.cameraIsRunning)
+    #expect(await driver.starts == 0)
+    camera.selectedDeviceID = external.id
+    await camera.discover(excluding: nil)
+    #expect(camera.selectedDeviceID == external.id)
+    await camera.discover(excluding: external.id)
+    #expect(camera.selectedDeviceID == faceTime.id)
+    await camera.discover(excluding: faceTime.id)
+    #expect(camera.selectedDeviceID == nil, "Multiple non-FaceTime cameras require a choice.")
+    await driver.setDevices([other])
+    await camera.discover(excluding: nil)
+    #expect(camera.selectedDeviceID == other.id)
+    await driver.setDevices([])
+    await camera.discover(excluding: nil)
+    #expect(camera.selectedDeviceID == nil && camera.devices.isEmpty)
+    #expect(await driver.starts == 0)
+    await camera.shutdown()
   }
 
   @Test("A stalled stream times out before illumination and cancellation can be retried")
@@ -114,9 +146,12 @@ struct FlowAuthoringCameraTests {
 private actor AuthoringCameraDriver: CameraCaptureDriver {
   private(set) var starts = 0
   private var frames: Task<Void, Never>?
+  private var devices: [CameraDevice]
+  init(devices: [CameraDevice] = [.init(id: .init(rawValue: "authoring-camera"), name: "Delayed test camera")]) { self.devices = devices }
+  func setDevices(_ devices: [CameraDevice]) { self.devices = devices }
   func authorizationState() async -> CameraAuthorizationState { .authorized }
   func requestAccess() async -> Bool { true }
-  func discoverDevices() async -> [CameraDevice] { [.init(id: .init(rawValue: "authoring-camera"), name: "Delayed test camera")] }
+  func discoverDevices() async -> [CameraDevice] { devices }
   func start(deviceID: CameraDeviceID, maximumFramesPerSecond: Double?, eventHandler: @escaping @Sendable (CameraDriverEvent) -> Void) async throws -> CameraCaptureDriverStartResult {
     starts += 1
     frames = Task {

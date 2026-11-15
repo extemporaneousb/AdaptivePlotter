@@ -21,6 +21,7 @@ package struct PortraitStudioBooth: View {
   @State private var applying = false
   @State private var selectionOnly = false
   @State private var live = false
+  @State private var savingCapture = false
   @State private var cameraTask: Task<Void, Never>?
   package init(model: FlowAuthoringModel, camera: PortraitStudioModel, showsSource: Bool = true, showsCaptureLight: Bool = true, presentationIsCurrent: @escaping @MainActor () -> Bool = { true }, photoSelected: @escaping (PhotoRef) -> Void = { _ in }, openDrawing: @escaping () -> Void) {
     self.presentationIsCurrent = presentationIsCurrent
@@ -104,39 +105,24 @@ package struct PortraitStudioBooth: View {
     }
   }
   private var liveCamera: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Picker("Camera", selection: $camera.selectedDeviceID) {
-        Text("Choose camera").tag(Optional<CameraDeviceID>.none)
-        ForEach(camera.devices) { Text($0.name).tag(Optional($0.id)) }
-      }.disabled(camera.isCapturing || camera.cameraIsStarting)
-        .onChange(of: camera.selectedDeviceID) { _, _ in stopCamera() }
-      PortraitCameraPreview(model: camera.preview).environment(\.colorScheme, .dark)
-        .frame(maxWidth: .infinity, maxHeight: .infinity).background(.black.opacity(0.9))
-      Text(camera.capturePhase ?? camera.cameraStatus ?? (camera.devices.isEmpty ? "No camera is available. Refresh cameras or import a photo from File." : "Choose a camera explicitly, then start the preview."))
-        .font(.callout).foregroundStyle(.secondary)
-      HStack {
-        Button("Refresh cameras") { Task { await camera.discover(excluding: nil) } }
-          .disabled(camera.isCapturing || camera.cameraIsStarting)
-        Button(camera.cameraIsRunning ? "Restart preview" : "Start preview") {
-          cameraTask = Task { await camera.stopCamera(); guard !Task.isCancelled else { return }; await camera.startCamera() }
-        }.disabled(camera.selectedDeviceID == nil || camera.isCapturing || camera.cameraIsStarting)
-          .accessibilityIdentifier("portraitStudio.startPreview")
-        Spacer()
-        Button(camera.isCapturing ? "Cancel capture" : "Capture photo") {
-          if camera.isCapturing { Task { await camera.cancelRendering() }; return }
-          cameraTask = Task {
-            let result = await FlowPhotoAcquisition.capture(model: model, isStillCurrent: presentationIsCurrent) {
-              await camera.captureForPortfolio(strokeStyle: model.strokeStyle)
-            }
-            if result.presentationIsCurrent(), let reference = result.adopted {
-              photoSelected(reference)
-              await model.ensureRecommendation()
-            }
-          }
-        }.buttonStyle(.borderedProminent).disabled(!camera.isCapturing && !camera.cameraIsRunning)
-          .accessibilityIdentifier("portraitStudio.capture")
+    PortraitStudioBoothCamera(camera: camera, savingCapture: savingCapture, needsRecovery: model.needsRecovery,
+      selectionChanged: stopCamera, startPreview: {
+        cameraTask = Task { await camera.stopCamera(); guard !Task.isCancelled else { return }; await camera.startCamera() }
+      }, capture: capturePhoto)
+  }
+  private func capturePhoto() {
+    if camera.isCapturing { Task { await camera.cancelRendering() }; return }
+    guard camera.cameraIsRunning, !camera.cameraIsStarting, !savingCapture, !model.needsRecovery else { return }
+    savingCapture = true
+    cameraTask = Task {
+      defer { savingCapture = false; cameraTask = nil }
+      let result = await FlowPhotoAcquisition.capture(model: model, isStillCurrent: presentationIsCurrent) {
+        await camera.captureForPortfolio(strokeStyle: model.strokeStyle)
       }
-    }.task { await camera.discover(excluding: nil) }
+      if result.presentationIsCurrent(), let reference = result.adopted { photoSelected(reference) }
+      // The photo-ref task prepares its suggestion independently. Neither saving
+      // nor suggestion generation restarts or releases this live camera session.
+    }
   }
   private func stopCamera() {
     model.invalidatePhotoAcquisition()

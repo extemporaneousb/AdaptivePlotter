@@ -220,18 +220,20 @@ struct PortraitStudioAuthoringWindow: View {
         })
       }
     }
+    .safeAreaInset(edge: .bottom, spacing: 0) {
+      if libraryError != nil || delegate.documentError != nil || delegate.destinationStatus != nil {
+        VStack {
+          if let libraryError { Text(libraryError).foregroundStyle(.red) }
+          if let error = delegate.documentError { Text(error).foregroundStyle(.red) }
+          if let status = delegate.destinationStatus { Text(status).foregroundStyle(.secondary) }
+        }.padding(12).frame(maxWidth: .infinity)
+      }
+    }
     .frame(minWidth: 1100, minHeight: 720)
     .focusedSceneValue(\.portraitStudioFileActions, PortraitStudioFileActions(
       canImport: !authoring.isBusy && !authoring.needsRecovery, canExport: canSendToPlotter,
       importPhotos: { multiple in Task { await importPhotos(multiple: multiple) } }, export: { Task { await exportSelected() } }))
     .onChange(of: route.wrappedValue.photo) { _, _ in libraryError = nil }
-    .overlay(alignment: .bottom) {
-      VStack {
-        if let libraryError { Text(libraryError).foregroundStyle(.red) }
-        if let error = delegate.documentError { Text(error).foregroundStyle(.red) }
-        if let status = delegate.destinationStatus { Text(status).foregroundStyle(.secondary) }
-      }.padding()
-    }
     .task {
       delegate.authoring = authoring
       installDocumentHandling()
