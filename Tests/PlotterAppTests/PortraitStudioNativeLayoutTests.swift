@@ -148,7 +148,7 @@ struct PortraitStudioNativeLayoutTests {
       !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 && $0.bounds.height > 0
     }
     let sidebar = scrolls.filter { $0.convert($0.bounds, to: host).maxX < size.width / 2 }
-    #expect(sidebar.count == 2, "The production authoring needs separate photo and branch scrollers.")
+    #expect(sidebar.count == 1, "Photos and their exploration branches must share one tree viewport.")
     for scroll in scrolls {
       let rect = scroll.convert(scroll.bounds, to: host)
       #expect(bounds.contains(rect), "Embedded \(stage.rawValue) viewport is clipped at \(size): \(rect)")
@@ -196,7 +196,8 @@ struct PortraitStudioNativeLayoutTests {
       #expect(labels.contains { $0.contains(normalizeAuthoringLabel("No active checkpoint")) },
         "The exact inactive checkpoint status must be visible at \(size): \(labels). OCR modes: \(observation.diagnostic)")
     }
-    #expect(labels.contains { $0.hasPrefix("branches") }, "Branch access must be visible without scrolling the photo library.")
+    #expect(labels.contains { $0.contains("photosbranches") }, "The combined photo/branch tree heading must remain pinned.")
+    #expect(labels.contains { $0.contains("collapseall") }, "Collapse all must remain visible above the tree.")
   }
 
   private func assertVisibleBranchRow(_ clip: NSClipView, host: NSView, size: NSSize, stage: FlowAuthoringModel.Stage) throws {
@@ -229,17 +230,17 @@ struct PortraitStudioNativeLayoutTests {
       return (normalizeAuthoringLabel(text), observation.boundingBox)
     }
     let labels = rows.map(\.0)
-    for text in ["Branches", "Set 1", "Drawing 1", "1 removed target"] {
+    for text in ["Set 1", "Drawing 1", "1 removed target"] {
       #expect(labels.contains { $0.contains(normalizeAuthoringLabel(text)) },
         "Branch viewport must show its heading and complete first drawing at \(size): \(labels)")
     }
     let title = try #require(rows.first { $0.0 == "drawing1" }?.1)
     let subtitle = try #require(rows.first { $0.0.contains("1removedtarget") }?.1)
     let center = title.union(subtitle).midY * clip.bounds.height
-    // The 48pt thumbnail plus 4pt padding on each side defines the actual 56pt
+    // The 76pt thumbnail plus 5pt padding on each side defines the actual 86pt
     // row. Allow 2pt for optical glyph bounds versus the text-layout center.
-    #expect(center - 28 >= -2 && center + 28 <= clip.bounds.height + 2,
-      "The complete 56pt drawing row must fit the branch viewport: center=\(center), height=\(clip.bounds.height)")
+    #expect(center - 43 >= -2 && center + 43 <= clip.bounds.height + 2,
+      "The complete 86pt drawing row must fit the tree viewport: center=\(center), height=\(clip.bounds.height)")
   }
 
   private func assertReachableDocument(_ scroll: NSScrollView, host: NSView) async throws {

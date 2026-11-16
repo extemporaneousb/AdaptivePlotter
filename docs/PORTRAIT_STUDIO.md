@@ -155,6 +155,22 @@ process/log/XML/refusal artifacts and scope are in
 
 ## Build a portfolio
 
+**Drawing** has one **Photos & Branches** tree on the left. Each large original-photo
+thumbnail roots all of that exact Photo's source/region history. Expand a Photo to
+see its exploration sets; each set has a thumbnail sheet and each drawing has a larger
+preview of its current line selection. Refinement sets nest beneath the drawing that
+spawned them. Browse a set or drawing to restore its exact photo and region without
+generating or recording a preference. Historical unchosen drawings stay in this tree
+without being promoted into the retained Drawing gallery.
+
+**Collapse all** (⌘⌥←) closes the entire hierarchy to its Photo rows while preserving the
+current drawing. **Group by date** (⌘⌥G) optionally adds calendar-day headings; unknown
+dates stay explicit. The current navigation action reveals its path, while preview
+loading and autosave do not reopen a tree you collapsed. Dates appear once, rather
+than being repeated in automatic photo names and date captions. **More Photos** pages
+through the remaining Library originals; existing exploration roots remain available
+even when their Photo is outside the first chronological page.
+
 1. **File → Import Photo…** retains the supplied PNG or JPEG bytes inside the portfolio.
    **Capture photo** in Photo Booth retains the selected frame through the existing acquisition
    path. The photo list uses representative artwork or source thumbnails and durable

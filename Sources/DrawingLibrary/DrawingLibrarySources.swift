@@ -315,6 +315,36 @@ extension LibraryExchangeCatalog {
 }
 
 extension DrawingLibrary {
+  /// Exact, bounded metadata reads for photo-rooted navigation outside the first
+  /// chronological page. Does not load images, inputs or drawing programs.
+  public func photoEntries(_ references: [PhotoRef]) throws -> [DrawingLibraryPhotoEntry] {
+    guard references.count <= 500 else { throw DrawingLibraryError.invalidQuery }
+    guard !references.isEmpty else { return [] }
+    guard let db = try commonReadDatabase() else { throw DrawingLibraryError.unavailable("Exact Photo metadata is not present") }
+    return try db.readSnapshot { db in
+      var wanted: [ExchangeIdentity: PhotoRef] = [:]
+      for ref in references {
+        if let prior = wanted.updateValue(ref, forKey: ref.identity), prior != ref { throw DrawingExchangeError.digestMismatch("Photo reference") }
+      }
+      let ordered = Array(wanted.values)
+      var entries: [PhotoRef: DrawingLibraryPhotoEntry] = [:]
+      for start in stride(from: 0, to: ordered.count, by: 200) {
+        let chunk = ordered[start..<min(start + 200, ordered.count)]
+        let predicate = Array(repeating: "(?,?)", count: chunk.count).joined(separator: ",")
+        let arguments: [String?] = chunk.flatMap { [$0.issuer.uuidString.lowercased(), $0.revision.uuidString.lowercased()] }
+        let rows = try db.rows("SELECT s.payload,m.payload FROM dx_source_summary s LEFT JOIN dx_photo_metadata m ON m.namespace=s.namespace AND m.identity=s.identity AND m.digest=s.digest WHERE s.kind='photo' AND (s.namespace,s.identity) IN (" + predicate + ")", arguments)
+        for row in rows {
+          let summary = try db.decode(DrawingLibrarySourceSummary.self, row[0])
+          guard case .photo(let ref) = summary.reference, wanted[ref.identity] == ref else { throw DrawingExchangeError.digestMismatch("Photo reference") }
+          entries[ref] = .init(reference: ref, acquired: summary.acquired, imported: summary.imported,
+            sortDate: summary.sortDate.map(Date.init(timeIntervalSince1970:)), unsupportedReasons: summary.unsupportedReasons,
+            metadata: try row[1].map { try db.decode(DrawingLibraryPhotoMetadata.self, $0) } ?? .init())
+        }
+      }
+      guard entries.count == wanted.count else { throw DrawingLibraryError.unavailable("Exact Photo metadata is not present") }
+      return references.compactMap { entries[$0] }
+    }
+  }
   public func photos(limit: Int = 50, after: DrawingLibraryPhotoCursor? = nil) throws -> DrawingLibraryPhotoPage {
     guard (1...500).contains(limit) else { throw DrawingLibraryError.invalidQuery }
     guard let db = try commonReadDatabase() else { return .init(entries: [], next: nil) }

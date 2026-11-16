@@ -178,7 +178,14 @@ package final class FlowAuthoringModel {
     fileprivate let routeIsCurrent: @MainActor () -> Bool
   }
   @ObservationIgnored private var acquisitionRevision: UInt64 = 0
+  @ObservationIgnored private var navigationRevision: UInt64 = 0
+  /// Disclosure follows new requests, rather than internal adoption completion
+  /// or a window publishing/revoking its route after the request has finished.
+  package var navigationIntentRevision: UInt64 { navigationRevision }
+  /// Read-only presentation lease for tree navigation that changes Photo itself.
+  package var photoPresentationRevision: UInt64 { acquisitionRevision }
   package func beginPhotoAcquisition(isStillCurrent: @escaping @MainActor () -> Bool = { true }) -> PhotoAcquisitionIntent {
+    navigationRevision &+= 1
     acquisitionRevision &+= 1
     return PhotoAcquisitionIntent(revision: acquisitionRevision, navigation: photoSelectionRevision,
       generation: generationRevision, source: currentPhotoRef, routeIsCurrent: isStillCurrent)
@@ -908,7 +915,7 @@ package final class FlowAuthoringModel {
 
   @ObservationIgnored private var terminalPublicationRevision: UInt64 = 0
   private func invalidateGeneration(includingAcquisition: Bool = true) {
-    if includingAcquisition { invalidatePhotoAcquisition() }
+    if includingAcquisition { navigationRevision &+= 1; invalidatePhotoAcquisition() }
     terminalPublicationRevision &+= 1
     generationRevision &+= 1; cancelRequested = true; rendering?.cancel(); proposing?.cancel()
     generationActive = false; pendingExplorationParentID = nil

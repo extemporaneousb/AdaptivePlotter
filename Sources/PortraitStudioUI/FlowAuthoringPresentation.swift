@@ -96,12 +96,11 @@ extension FlowAuthoringModel {
   }
 
   package func photoName(_ source: FlowPortfolioSource) -> String {
-    if !source.title.hasPrefix("Frame ") { return source.title }
     let index = (document?.sources.firstIndex(where: { $0.id == source.id }) ?? 0) + 1
-    return "Photo \(index) · " + source.createdAt.formatted(date: .abbreviated, time: .omitted)
+    return PortraitPhotoDisplayName.title(source.title, date: source.captureProvenance?.capturedAt ?? source.createdAt, fallback: "Photo \(index)")
   }
-  package func nextPhotoTitle(capturedAt: Date) -> String {
-    "Photo \((document?.sources.count ?? 0) + 1) · " + capturedAt.formatted(date: .abbreviated, time: .shortened)
+  package func nextPhotoTitle(capturedAt _: Date) -> String {
+    "Photo \((document?.sources.count ?? 0) + 1)"
   }
   package func drawingName(_ value: FlowPortfolioCandidate) -> String {
     if let name = value.title, !name.isEmpty { return name }

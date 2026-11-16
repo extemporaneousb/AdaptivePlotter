@@ -37,18 +37,21 @@ package struct FlowAuthoringView: View {
           .font(.caption.weight(.semibold)).foregroundStyle(.orange).padding(.bottom, 6)
       }
       Divider()
-      HSplitView {
-        portfolioSidebar.frame(minWidth: 230, idealWidth: 270, maxWidth: 340)
-        VStack(alignment: .leading, spacing: 12) {
-          stageBar
-          FlowAuthoringTrainingFeedback(model: model)
-          switch model.stage {
-          case .explore: exploration
-          case .prune: pruning
-          case .rank: rankings
-          case .fit: fitting
-          }
-        }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity)
+      GeometryReader { geometry in
+        HSplitView {
+          portfolioSidebar.frame(minWidth: 280, idealWidth: 340,
+            maxWidth: min(480, max(340, geometry.size.width - 720)))
+          VStack(alignment: .leading, spacing: 12) {
+            stageBar
+            FlowAuthoringTrainingFeedback(model: model)
+            switch model.stage {
+            case .explore: exploration
+            case .prune: pruning
+            case .rank: rankings
+            case .fit: fitting
+            }
+          }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
       }
       Divider()
       HStack {

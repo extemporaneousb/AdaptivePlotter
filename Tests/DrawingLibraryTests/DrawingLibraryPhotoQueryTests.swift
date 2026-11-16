@@ -62,6 +62,15 @@ struct DrawingLibraryPhotoQueryTests {
       #expect(time.wallTime == nil && time.event?.ticks == "42")
     } else { Issue.record("Known event-only acquisition became an invented wall date or opaque fact") }
     if case .unknown? = unknownEntry.acquired {} else { Issue.record("Explicit unknown acquired fact became opaque or known") }
+    // Off-page exploration roots use exact metadata without touching artwork.
+    let exact = try await library.photoEntries([event.photo.reference, old.photo.reference, unknown.photo.reference])
+    #expect(exact.map(\.reference) == [event.photo.reference, old.photo.reference, unknown.photo.reference])
+    #expect(exact[0].sortDate == nil && exact[1].sortDate == known.sortDate && exact[2].sortDate == nil)
+    #expect(try await library.photoEntries([]).isEmpty)
+    let forged = PhotoRef(issuer: old.photo.reference.issuer, revision: old.photo.reference.revision, digest: .hash(Data("forged".utf8)))
+    await #expect(throws: (any Error).self) { try await library.photoEntries([forged]) }
+    await #expect(throws: (any Error).self) { try await library.photoEntries([old.photo.reference, forged]) }
+    await #expect(throws: (any Error).self) { try await library.photoEntries(Array(repeating: old.photo.reference, count: 501)) }
     #expect(try await library.inputs(for: old.photo.reference).entries.map(\.reference) == [old.input.reference])
     await #expect(throws: (any Error).self) { try await library.photo(old.photo.reference) }
     for invalid in [0, 501] {

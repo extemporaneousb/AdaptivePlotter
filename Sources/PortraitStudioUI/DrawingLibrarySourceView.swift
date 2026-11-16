@@ -30,7 +30,7 @@ package struct DrawingLibrarySourceView: View {
           HStack(spacing: 8) {
             DrawingLibraryThumbnail(library: sketches.library, source: .photo(photo.reference)).frame(width: 48, height: 56)
             VStack(alignment: .leading) {
-            Text((loadedPhoto == photo.reference ? metadata.title : photo.metadata.title) ?? "Photo")
+            Text(PortraitPhotoDisplayName.title(loadedPhoto == photo.reference ? metadata.title : photo.metadata.title, date: photo.sortDate))
             Text(photo.sortDate?.formatted(date: .abbreviated, time: .shortened) ?? "Date unknown")
               .font(.caption).foregroundStyle(.secondary)
             }
