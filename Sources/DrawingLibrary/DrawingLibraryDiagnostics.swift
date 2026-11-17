@@ -13,4 +13,7 @@ package final class DrawingLibraryDiagnostics: @unchecked Sendable {
   package func snapshot() -> [String: UInt64] {
     lock.lock(); defer { lock.unlock() }; return values
   }
+  package func recordDuration(_ name: String, since start: UInt64) {
+    record(name + ".nanoseconds", count: DispatchTime.now().uptimeNanoseconds - start)
+  }
 }

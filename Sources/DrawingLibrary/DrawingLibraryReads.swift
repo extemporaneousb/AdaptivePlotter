@@ -20,6 +20,12 @@ extension DrawingLibrary {
     try db.scalar("SELECT name FROM sqlite_master WHERE type='table' AND name=?",[table]) != nil
   }
   public func drawing(_ ref: DrawingRef) throws -> Drawing {
+    try drawingWithSelectedFiles(ref).drawing
+  }
+  /// The materialized value and its selected files share the same current
+  /// catalog/index and fingerprint checks. Authoring must not independently
+  /// decode that ancestry again just to obtain its dependency files.
+  package func drawingWithSelectedFiles(_ ref: DrawingRef) throws -> (drawing: Drawing, files: VerifiedExchangeFiles) {
     guard let db = try commonReadDatabase() else { throw DrawingLibraryError.missing(ref) }
     return try db.readSnapshot { db in
       guard try tableExists("dx_record", in: db), let stored = try db.scalar("SELECT digest FROM dx_record WHERE kind='drawing' AND namespace=? AND identity=?", [ref.issuer.uuidString.lowercased(), ref.revision.uuidString.lowercased()]) else {
@@ -44,7 +50,7 @@ extension DrawingLibrary {
                 files.entries[path]?.digest == value.digest && files.entries[path]?.byteLength == value.byteLength
               }) else { throw DrawingLibraryError.invalidIdentity }
               touchSelectedDrawing(ref)
-              return cached.value
+              return (cached.value, cached.files)
             } catch {
               evictSelectedDrawing(ref)
               // Re-admit this very context before considering another one. A
@@ -53,7 +59,7 @@ extension DrawingLibrary {
               if case .materialized(let frozen) = proof.admission {
                 selectedDrawingCache[ref] = (proof.indexDigest, proof.files, frozen.drawing)
                 touchSelectedDrawing(ref)
-                return frozen.drawing
+                return (frozen.drawing, proof.files)
               }
             }
           } catch {
@@ -68,7 +74,7 @@ extension DrawingLibrary {
       let indexDigest = proof.indexDigest, files = proof.files
       selectedDrawingCache[ref] = (indexDigest, files, frozen.drawing)
       touchSelectedDrawing(ref)
-      return frozen.drawing
+      return (frozen.drawing, files)
     }
   }
   package struct LibraryPublicationCandidate {

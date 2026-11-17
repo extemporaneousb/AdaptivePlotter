@@ -35,7 +35,8 @@ extension FlowPortfolioStore {
 
   /// Parent and child receive exact refs before one common publication commits
   /// their geometry, dependencies and the domain action together.
-  func prepareDrawing(candidateID: UUID, revision: FlowPortfolioPruneRevision?, next: inout FlowPortfolioSnapshot) async throws -> [DrawingLibraryPreparedRetention] {
+  func prepareDrawing(candidateID: UUID, revision: FlowPortfolioPruneRevision?, next: inout FlowPortfolioSnapshot,
+    publicationAssets: [DrawingLibraryClosureAsset] = []) async throws -> [DrawingLibraryPreparedRetention] {
     pinCandidate(candidateID); defer { unpinCandidate(candidateID) }
     guard let index = next.candidates.firstIndex(where: { $0.id == candidateID }) else { throw FlowPortfolioError.unavailable("Drawing unavailable.") }
     let candidate = next.candidates[index]
@@ -68,7 +69,10 @@ extension FlowPortfolioStore {
       temporaryDrawings[candidateID] = prepared
       if let input { drawingInputs[candidateID] = input }
     }
-    let closure = drawingInputs[candidateID].map { DrawingLibraryRetainedClosure(input: $0) } ?? .empty
+    // A retained base already owns its exact input closure. Re-supplying the
+    // hot generation input only copies those same photo/raster assets again.
+    let closure: DrawingLibraryRetainedClosure = candidate.drawing == nil
+      ? (drawingInputs[candidateID].map { DrawingLibraryRetainedClosure(input: $0) } ?? .empty) : .empty
     var prepared: [DrawingLibraryPreparedRetention] = []
     let drawing: Drawing
     if let revision, !revision.removedIndices.isEmpty {
@@ -91,9 +95,16 @@ extension FlowPortfolioStore {
     else if let temporary = temporaryDrawings[candidateID] { drawing = temporary }
     else if let historical = try await historicalDrawing(candidateID) { drawing = historical }
     else { throw FlowPortfolioError.unavailable("This generated drawing was temporary; its geometry is unavailable.") }
-    let retained = try await storage.library.prepareRetention(drawing, title: candidate.title,
-      reason: revision == nil ? "chosen" : "committed-stroke-edit", closure: closure,
-      intent: .init(id: revision?.id ?? candidateID))
+    let retained: DrawingLibraryPreparedRetention
+    if drawing.reference == nil {
+      retained = try await storage.library.prepareRetention(drawing, title: candidate.title,
+        reason: revision == nil ? "chosen" : "committed-stroke-edit", closure: closure,
+        publicationAssets: publicationAssets, intent: .init(id: revision?.id ?? candidateID))
+    } else {
+      retained = try await storage.library.prepareRetention(drawing, title: candidate.title,
+        reason: revision == nil ? "chosen" : "committed-stroke-edit", closure: closure,
+        intent: .init(id: revision?.id ?? candidateID))
+    }
     prepared.append(retained)
     if let revision, let index = next.pruneRevisions.firstIndex(where: { $0.id == revision.id }) { next.pruneRevisions[index].drawing = retained.reference }
     else { next.candidates[index].drawing = retained.reference }

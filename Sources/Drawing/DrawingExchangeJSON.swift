@@ -23,13 +23,17 @@ public enum ExchangeJSON {
     mutating func string() throws -> String {
       space(); let start = index
       guard take(34) else { throw DrawingExchangeError.malformed("Expected JSON string") }
-      var escaped = false
+      var escaped = false, containsEscape = false
       while index < bytes.count {
         let b = bytes[index]; index += 1
         if b < 32 { throw DrawingExchangeError.malformed("JSON control character") }
         if escaped { escaped = false; continue }
-        if b == 92 { escaped = true; continue }
+        if b == 92 { escaped = true; containsEscape = true; continue }
         if b == 34 {
+          // The complete document's UTF-8 was checked above. Most geometry
+          // keys have no escapes; avoid a Foundation parser invocation for
+          // every x/y coordinate while retaining decoded-key equality.
+          if !containsEscape { return String(decoding: bytes[(start + 1)..<(index - 1)], as: UTF8.self) }
           let data = Data(bytes[start..<index])
           guard let value = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? String else { throw DrawingExchangeError.malformed("Invalid JSON string") }
           return value

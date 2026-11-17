@@ -61,10 +61,21 @@ extension DrawingLibrary {
   }
   public func prepareRetention(_ drawing:Drawing,title:String?=nil,reason:String,
     closure:DrawingLibraryRetainedClosure = .empty,intent:DrawingLibraryRetentionIntent = .init())throws->DrawingLibraryPreparedRetention {
+    try prepareRetention(drawing, title: title, reason: reason, closure: closure,
+      publicationAssets: [], intent: intent)
+  }
+  /// Local authoring can include its navigation/feature assets in the same
+  /// admission instead of rebuilding and admitting the Drawing's closure later.
+  package func prepareRetention(_ drawing:Drawing,title:String?=nil,reason:String,
+    closure:DrawingLibraryRetainedClosure = .empty,publicationAssets:[DrawingLibraryClosureAsset],
+    intent:DrawingLibraryRetentionIntent = .init())throws->DrawingLibraryPreparedRetention {
+    guard publicationAssets.isEmpty || drawing.reference == nil else {
+      throw DrawingLibraryError.invalidQuery
+    }
     guard !reason.isEmpty,reason.utf8.count<=4096,title?.utf8.count ?? 0<=16_384 else { throw DrawingExchangeError.limit("Retention metadata") }
     guard !closed else { throw DrawingLibraryError.closed }
     let db=try commonReadDatabase()
-    let request=try retentionRequestDigest(drawing,closure:closure)
+    let request=try retentionRequestDigest(drawing,closure:closure,publicationAssets:publicationAssets)
     if let prior=pendingRetentions[intent.id] {
       guard prior.requestDigest==request else { throw DrawingLibraryError.retentionIntentConflict(intent.id,expected:prior.requestDigest,actual:request) }
       return .init(drawing:prior.drawing,reference:prior.reference,token:intent.id,owner:ownerID,request:request)
@@ -108,7 +119,7 @@ extension DrawingLibrary {
         frozen=value;publication=supplied;root=nil
       } else {
         frozen=try DrawingExchangeCodec.freeze(drawing,identity:.init(issuer:issuer),createdAt:Date())
-        let prepared=try preparePublication(frozen,closure:closure,database:db)
+        let prepared=try preparePublication(frozen,closure:closure,database:db,publicationAssets:publicationAssets)
         publication=prepared.package;root=prepared.temporaryRoot
       }
       boundDrawing=frozen.drawing

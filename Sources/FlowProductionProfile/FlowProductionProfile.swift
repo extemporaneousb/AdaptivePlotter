@@ -34,6 +34,13 @@ struct FlowProductionProfile {
     let style = try StrokeStyle(nominalLineWidth: 0.4,
       penProfileID: PenProfileID(UUID(uuidString: "BE74CA88-CA42-4BA1-8520-F2DE242E01FF")!))
     let openBegan = Date()
+    if env["FLOW_PROFILE_PRUNING"] == "1", env["FLOW_PROFILE_PRUNE_MODEL"] == "1" {
+      guard clonePath != nil else { throw ProfileError.missingConfiguration }
+      try await FlowPruningProfile.runModel(directory: directory, output: output,
+        fullDecoder: env["FLOW_PROFILE_FULL_DECODE"] == "1",
+        roundTrip: env["FLOW_PROFILE_PRUNE_ROUND_TRIP"] == "1")
+      return
+    }
     let store = FlowPortfolioStore(directory: directory, purpose: clonePath == nil ? .validationFixture : nil)
     let fullDecoder = env["FLOW_PROFILE_FULL_DECODE"] == "1"
     try await store.loadRecords(reusingEncodedStrokeBasis: !fullDecoder)

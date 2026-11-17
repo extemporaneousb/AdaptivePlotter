@@ -80,6 +80,14 @@ struct DrawingLibraryIndexContextCacheTests {
     try await opaqueOnly.publishContextFixture(unknown, transactionID: UUID())
     try await opaqueOnly.copyCachedContextFixture(reference, from: store)
     await #expect(throws: DrawingLibraryError.self) { try await opaqueOnly.drawing(reference) }
+    // Authoring's dependency-file reuse has the same context authority checks
+    // as public drawing reads, even with a materialized value from another owner.
+    try await opaqueOnly.copyCachedContextFixture(reference, from: store)
+    let child = try Drawing(program: frozen.drawing.program, input: frozen.drawing.input,
+      parent: .present(reference), producer: frozen.drawing.producer, units: frozen.drawing.units)
+    await #expect(throws: DrawingLibraryError.self) {
+      try await opaqueOnly.prepareRetention(child, reason: "committed-edit")
+    }
     await opaqueOnly.closeLibrary()
     await store.closeLibrary()
     let reopened = DrawingLibrary(directoryURL: opaqueDirectory)
@@ -109,6 +117,8 @@ struct DrawingLibraryIndexContextCacheTests {
     var changed = exact
     changed[changed.startIndex] ^= 1
     try changed.write(to: path, options: .atomic)
+    let child = try Drawing(program: program, input: .none, parent: .present(retained.reference), producer: receipt)
+    await #expect(throws: (any Error).self) { try await library.prepareRetention(child, reason: "committed-edit") }
     await #expect(throws: (any Error).self) { try await library.drawing(retained.reference) }
     try exact.write(to: path, options: .atomic)
     let restored = try await library.drawing(retained.reference)

@@ -193,10 +193,11 @@ package final class LibraryExchangeCatalog {
   static func publication(_ admitted: ValidatedExchangePackage, transactionID: UUID, indexDigest: ExchangeDigest,
     packageDigest: ExchangeDigest, records: [LibraryExchangeReference], metadata: [LibraryExchangeMetadata] = [],
     attachments: [DrawingLibraryPublicationAttachment] = [], domainCommit: DrawingLibraryDomainCommit? = nil) throws -> LibraryExchangePublication {
-    try LibraryExchangePublication(version: 1, transactionID: transactionID, indexDigest: indexDigest,
-      packageDigest: packageDigest, records: records, links: links(admitted, references: records), metadata: metadata,
+    let summaries = try sourceSummaries(admitted, references: records)
+    return try LibraryExchangePublication(version: 1, transactionID: transactionID, indexDigest: indexDigest,
+      packageDigest: packageDigest, records: records, links: links(admitted, sourceSummaries: summaries), metadata: metadata,
       attachments: attachments, domainCommit: domainCommit, resultHeader: DrawingLibraryResultHeader(admitted),
-      sourceSummaries: sourceSummaries(admitted, references: records))
+      sourceSummaries: summaries)
   }
 
   func checkOrPreserveConflict(_ intent: LibraryExchangePublication) throws {
@@ -447,7 +448,7 @@ package final class LibraryExchangeCatalog {
     }
     return result
   }
-  private static func links(_ package: ValidatedExchangePackage, references: [LibraryExchangeReference]) throws -> [LibraryExchangeLink] {
+  private static func links(_ package: ValidatedExchangePackage, sourceSummaries: [DrawingLibrarySourceSummary]) throws -> [LibraryExchangeLink] {
     var result: [LibraryExchangeLink] = []
     for (ref, value) in package.drawings {
       if case .materialized(let drawing) = value {
@@ -455,13 +456,12 @@ package final class LibraryExchangeCatalog {
         if case .present(let input) = drawing.drawing.input { result.append(.init(source: .drawing(ref), target: .input(input), relation: "input")) }
       }
     }
-    let descriptors = Dictionary((package.index.known?.assets ?? []).map { ($0.asset.object, $0) }, uniquingKeysWith: { first, _ in first })
-    for reference in references {
-      if case .input(let ref) = reference {
-        do {
-          let input = try DrawingImageAdmission.input(ref, files: package.files, assetDescriptors: descriptors)
-          result.append(.init(source: reference, target: .photo(input.photo), relation: "photo"))
-        } catch DrawingExchangeError.unsupportedProfile { /* Inert original bytes remain preserved. */ }
+    // Source summaries already project the exact Photo reference from each
+    // admitted input record. Re-admitting its raster receipt for SQL links
+    // repeats semantic work; storage still verifies every file before commit.
+    for summary in sourceSummaries {
+      if case .input = summary.reference, let photo = summary.photo {
+        result.append(.init(source: summary.reference, target: .photo(photo), relation: "photo"))
       }
     }
     for (ref, value) in package.assessments {

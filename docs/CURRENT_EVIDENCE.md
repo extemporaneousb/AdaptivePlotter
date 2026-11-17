@@ -8,6 +8,55 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Pruning fixed save cost, 2026-11-17
+
+Pruning still paid for repeated admission and repackaging of the Drawing's
+dependency closure after the exponential ancestry fix below. Retained parents
+now supply their files through the existing exact-index, inventory and fingerprint
+checks. Authoring admits the final package directly when dependencies are already
+selected; caller-supplied closures, pending parents and aliased typed-record/asset
+roles retain the trimming pass. Only application payload files are inherited;
+transport tags are regenerated. Final full admission and journal verification remain.
+
+New feature/preview assets are included in that admission and bound into the
+retention intent. Commit reuses the unchanged package when those assets' exact
+descriptors and verified bytes are already included. SQL Input-to-Photo links use
+the existing source-summary projection instead of re-admitting raster receipts.
+Strict JSON preflight decodes unescaped UTF-8 strings directly; escaped strings,
+duplicate decoded keys, finite numbers and existing limits retain their checks.
+The ancestry memo remains local to each admission.
+
+Optimized before/after builds used fresh copies of the same preserved 101-stroke
+Library fixture, initially removing indices `[2, 21]`. Each case ran two cycles
+of remove/undo/redo/restore, then finish target:
+
+| Timed operation | Baseline first / repeated deletion | Updated first / repeated deletion |
+| --- | --- | --- |
+| `applyPrune`, one line | 3.329 / 3.158 s | 1.408 / 1.089 s |
+| `applyPrune`, ten lines | 3.475 / 3.091 s | 1.422 / 1.030 s |
+| Offscreen `model.edit`, one line, including refresh | 3.193 / 3.269 s | 1.130 / 1.064 s |
+
+These small samples measure software transactions and offscreen model publication,
+not native click-to-paint latency. Filesystem caches and user background activity
+were uncontrolled; no competing build or test ran during timed edits. The first
+store deletion includes cold parent admission. The combined Drawing/asset batch
+stage fell from roughly 430 ms to roughly 1 ms. Exact kept strokes and prior
+feedback survived every round trip and cold reopen. Raw receipts and binary hashes:
+`/tmp/portrait-studio-evidence/pruning-fixed-cost-20261116/comparison.json`.
+
+The focused run passed 85 tests, including fault recovery, stable intents, closed
+draft lifetimes, source uncertainty, corrupt/opaque parent refusal, pending-ancestor
+trimming, typed-record/asset aliases, and strict JSON strings. Added coverage lives
+in [`DrawingLibraryAtomicRetentionTests`](../Tests/DrawingLibraryTests/DrawingLibraryAtomicRetentionTests.swift),
+[`DrawingLibraryIndexContextCacheTests`](../Tests/DrawingLibraryTests/DrawingLibraryIndexContextCacheTests.swift)
+and [`DrawingExchangeJSONTests`](../Tests/PlotterAppTests/DrawingExchangeJSONTests.swift).
+This is not a full-suite or native acceptance claim.
+
+A fresh copy of the live catalog could not be loaded: it contains five Flow
+session headers with duplicate ordinals, while this checkout expects one session.
+A read-only recheck still found five headers. Measurements therefore use the
+preserved fixture above. The running application and live catalog were not changed.
+
 ## Studio save and variation follow-up, 2026-11-14
 
 A live sample during pruning autosave ("Saving line selection…") placed 3,284

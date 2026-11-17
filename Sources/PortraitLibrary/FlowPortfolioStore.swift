@@ -435,8 +435,10 @@ package actor FlowPortfolioStore {
       historicalRecord: nil, probabilities: probabilities, threshold: threshold, policy: policy, undoOperationIDs: undo, redoOperationIDs: redo)
     let isHumanEdit = action != .modelProposal && action != .inheritedSelection
     if isHumanEdit {
+      let began = DispatchTime.now().uptimeNanoseconds
       _ = try await featureCapsule(candidateID: candidateID)
       _ = try await captureFeatures(candidateID: candidateID, id: revision.id, removedIndices: revision.removedIndices)
+      DrawingLibraryDiagnostics.shared.recordDuration("prune.features", since: began)
     }
     var next = state; next.pruneRevisions.append(revision)
     if isHumanEdit {
@@ -444,8 +446,14 @@ package actor FlowPortfolioStore {
       next.currentRoundID = value.roundID; next.currentPruneRevisionID = id
     }
     if isHumanEdit && removed.count < value.strokeCount {
-      let prepared = try await prepareDrawing(candidateID: candidateID, revision: revision, next: &next)
+      let began = DispatchTime.now().uptimeNanoseconds
+      let assets = try await storage.closureAssets(durableAssets(next)) + featureClosureAssets()
+      let prepared = try await prepareDrawing(candidateID: candidateID, revision: revision, next: &next,
+        publicationAssets: assets)
+      DrawingLibraryDiagnostics.shared.recordDuration("prune.prepare", since: began)
+      let commitBegan = DispatchTime.now().uptimeNanoseconds
       try await commitPrepared(prepared, next: next)
+      DrawingLibraryDiagnostics.shared.recordDuration("prune.commit", since: commitBegan)
     } else { try await commit(next) }
     return revision
   }

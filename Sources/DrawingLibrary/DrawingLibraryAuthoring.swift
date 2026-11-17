@@ -3,8 +3,8 @@ import PortraitCore
 
 extension DrawingLibrary {
   package func preparePublication(_ frozen: FrozenDrawingRecord, closure: DrawingLibraryRetainedClosure,
-    database: DrawingLibraryDatabase?) throws -> (package: ValidatedExchangePackage, temporaryRoot: URL) {
-    guard closure.assets.count + closure.records.count <= 10_000 else { throw DrawingExchangeError.limit("Authored closure count") }
+    database: DrawingLibraryDatabase?, publicationAssets: [DrawingLibraryClosureAsset] = []) throws -> (package: ValidatedExchangePackage, temporaryRoot: URL) {
+    guard closure.assets.count + closure.records.count + publicationAssets.count <= 10_000 else { throw DrawingExchangeError.limit("Authored closure count") }
     let name = "build"
     let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-library-" + UUID().uuidString.lowercased(), isDirectory: true)
     try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
@@ -14,6 +14,7 @@ extension DrawingLibrary {
     defer { if !succeeded { try? FileManager.default.removeItem(at: temporary) } }
     var inventory: [String: ExchangeCatalogFile] = [:]
     var descriptors: [ExchangeDigest: ExchangeAssetDescriptor] = [:]
+    var requiresSelection = !closure.assets.isEmpty || !closure.records.isEmpty
     var declaredBytes = 0
     func descriptor(_ value: ExchangeAssetDescriptor) throws {
       if let old = descriptors[value.asset.object], old != value { throw DrawingExchangeError.malformed("Authored descriptor conflict") }
@@ -37,21 +38,28 @@ extension DrawingLibrary {
         throw DrawingLibraryError.unsupportedFeature(index.requiredFeatures.first ?? index.kind)
       }
       for value in index.assets { try descriptor(value) }
-      for entry in entries where entry.path != "data/exchange.json" {
+      var dependencyDigests = Set<ExchangeDigest>()
+      // Transport tags belong to the enclosing package, never its dependency
+      // closure. The new index and manifests are regenerated below.
+      for entry in entries where entry.path.hasPrefix("data/") && entry.path != "data/exchange.json" {
+        // A catalog can share a verified blob across asset and typed-record
+        // paths. Verification of one role does not select the other role.
+        if !dependencyDigests.insert(entry.digest).inserted { requiresSelection = true }
         if let old = inventory[entry.path], old.digest != entry.digest { throw DrawingExchangeError.digestMismatch("Dependency path collision") }
         try file(entry.path,bytes:source.record(at:entry.path,maximumBytes:DrawingExchangeLimits.maximumProgramBytes))
       }
     }
     if case .present(let parent) = frozen.drawing.parent {
       if let pending=pendingRetentions.values.first(where:{$0.reference==parent}),let publication=pending.publication {
+        // A carrier has verified every entry, including unselected siblings.
+        // Trim this closure through the fresh assembled resolver below.
+        requiresSelection = true
         let proof=try ExchangeAdmission.selectDrawing(originalIndexJSON:publication.index.originalJSON,selected:parent,files:publication.files,producerValidators:producerValidators)
         guard case .materialized=proof.admission else { throw DrawingLibraryError.unsupportedFeature("Pending parent") }
         try addDependency(proof.files.selectedVerifiedFiles())
       } else {
-        _ = try drawing(parent)
-        guard let database else { throw DrawingLibraryError.missing(parent) }
-        let proof = try selectedDrawingPublication(for: parent, database: database)
-        try addDependency(proof.files.selectedVerifiedFiles())
+        let dependency = try drawingWithSelectedFiles(parent)
+        try addDependency(dependency.files.selectedVerifiedFiles())
       }
     }
     for asset in closure.assets {
@@ -98,17 +106,36 @@ extension DrawingLibrary {
     try file("data/exchange.json", bytes: provisional)
     let resolver = try VerifiedExchangeFiles(catalogRoot: build, inventory: Array(inventory.values))
     _ = try resolver.record(at: "data/exchange.json")
-    _ = try ExchangeAdmission.selectDrawing(originalIndexJSON: provisional, selected: ref, files: resolver, producerValidators: producerValidators)
-    let selected = try resolver.selectedVerifiedFiles()
-    let objects = Set(selected.entries.values.filter { $0.path.hasPrefix("data/objects/sha256/") }.map(\.digest))
+    let selected: VerifiedExchangeFiles
+    if !requiresSelection {
+      // Every dependency came from an exact selected parent/input closure.
+      // There is no caller-supplied inventory to trim. Copy it directly and
+      // admit the final bag once below; the resolver alone grants no proof.
+      selected = resolver
+    } else {
+      _ = try ExchangeAdmission.selectDrawing(originalIndexJSON: provisional, selected: ref, files: resolver, producerValidators: producerValidators)
+      selected = try resolver.selectedVerifiedFiles()
+    }
+    var finalInventory = selected.entries.values.compactMap { inventory[$0.path] }.filter { $0.path != "data/exchange.json" }
+    for asset in publicationAssets {
+      try asset.descriptor.asset.validate(asset.bytes, maximumBytes: DrawingExchangeLimits.maximumProgramBytes)
+      try descriptor(asset.descriptor)
+      let path = "data/objects/sha256/" + asset.descriptor.asset.object.description
+      if !finalInventory.contains(where: { $0.path == path }) {
+        try file(path, bytes: asset.bytes)
+        finalInventory.append(inventory[path]!)
+      }
+    }
+    let objects = Set(finalInventory.filter { $0.path.hasPrefix("data/objects/sha256/") }.map(\.digest))
     let finalIndex = try indexJSON(objects.compactMap { descriptors[$0] }.sorted { $0.asset.object.description < $1.asset.object.description })
     let finalPath = "final-exchange.json"
     try finalIndex.write(to: build.appendingPathComponent(finalPath), options: .atomic)
-    var finalInventory = selected.entries.values.compactMap { inventory[$0.path] }.filter { $0.path != "data/exchange.json" }
     finalInventory.append(.init(path: "data/exchange.json", storagePath: finalPath, digest: .hash(finalIndex), byteLength: UInt64(finalIndex.count)))
     let finalFiles = try VerifiedExchangeFiles(catalogRoot: build, inventory: finalInventory)
     _ = try finalFiles.record(at: "data/exchange.json")
-    _ = try ExchangeAdmission.selectDrawing(originalIndexJSON: finalIndex, selected: ref, files: finalFiles, producerValidators: producerValidators)
+    // The final staged bag below receives full admission, including its index.
+    // A selected admission here would repeat semantic work without granting
+    // any authority used before that full admission.
     let bag = temporary.appendingPathComponent("bag", isDirectory: true)
     try DrawingExchangeCarrier.preserveDirectory(finalFiles, to: bag)
     let bagit = Data("BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n".utf8)
@@ -166,10 +193,11 @@ extension DrawingLibrary {
     throw DrawingLibraryError.unsupportedFeature(reason)
   }
 
-  package func retentionRequestDigest(_ drawing: Drawing, closure: DrawingLibraryRetainedClosure) throws -> ExchangeDigest {
-    guard closure.records.count+closure.assets.count<=10_000 else { throw DrawingExchangeError.limit("Retention closure count") }
+  package func retentionRequestDigest(_ drawing: Drawing, closure: DrawingLibraryRetainedClosure,
+    publicationAssets: [DrawingLibraryClosureAsset] = []) throws -> ExchangeDigest {
+    guard closure.records.count+closure.assets.count+publicationAssets.count<=10_000 else { throw DrawingExchangeError.limit("Retention closure count") }
     var total=0
-    for size in closure.records.map({$0.originalJSON.count})+closure.assets.map({$0.bytes.count}) {
+    for size in closure.records.map({$0.originalJSON.count})+(closure.assets+publicationAssets).map({$0.bytes.count}) {
     guard size<=256*1024*1024-total else { throw DrawingExchangeError.limit("Retention closure bytes") };total += size
     }
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -198,6 +226,12 @@ extension DrawingLibrary {
       "producer": drawing.producer.record.description, "producerID": drawing.producer.id, "producerVersion": drawing.producer.version,
       "input": try json(drawing.input), "parent": try json(drawing.parent), "units": units,
       "requiredFeatures": drawing.requiredFeatures.sorted(), "assets": assets, "records": records]
+    // Preserve existing intent digests when this optional local plan is absent.
+    if !publicationAssets.isEmpty {
+      commitment["publicationAssets"] = try publicationAssets.map { value -> [String: Any] in
+        ["descriptor": try json(value.descriptor), "actualBytes": ExchangeDigest.hash(value.bytes).description]
+      }.sorted { String(describing: $0["actualBytes"]!) < String(describing: $1["actualBytes"]!) }
+    }
     if let ref = drawing.reference { commitment["boundReference"] = try json(ref) }
     if let publication = closure.publication {
       commitment["publicationIndex"] = ExchangeDigest.hash(publication.index.originalJSON).description

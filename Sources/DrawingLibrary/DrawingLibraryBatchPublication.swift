@@ -5,10 +5,21 @@ extension DrawingLibrary {
   /// Combines explicitly selected authored closures. Equal original publications
   /// are reused byte for byte; different closures get one new exchange index.
   package func prepareBatchPublication(_ packages:[ValidatedExchangePackage],roots:[DrawingRef],assets:[DrawingLibraryClosureAsset],publicationID:UUID)throws->(package:ValidatedExchangePackage,temporaryRoot:URL?) {
+    let began = DispatchTime.now().uptimeNanoseconds
+    defer { DrawingLibraryDiagnostics.shared.recordDuration("retention.batch", since: began) }
     func inventory(_ package:ValidatedExchangePackage)->[String] {
       package.files.entries.values.map{$0.path+":"+$0.digest.description+":"+String($0.byteLength)}.sorted()
     }
-    if let first=packages.first,assets.isEmpty,packages.allSatisfy({inventory($0)==inventory(first)}) {
+    let indexedAssets = Dictionary((assets.isEmpty ? [] : packages.first?.index.known?.assets ?? [])
+      .map { ($0.asset.object, $0) }, uniquingKeysWith: { first, _ in first })
+    if let first=packages.first,packages.allSatisfy({inventory($0)==inventory(first)}),
+      assets.allSatisfy({ asset in
+        first.files.entries["data/objects/sha256/"+asset.descriptor.asset.object.description]?.digest == asset.descriptor.asset.object
+          && indexedAssets[asset.descriptor.asset.object] == asset.descriptor
+      }) {
+      // These assets were already admitted with this exact package. Check the
+      // caller's bytes, then reuse its unchanged index, manifests and semantics.
+      for asset in assets { try asset.descriptor.asset.validate(asset.bytes,maximumBytes:DrawingExchangeLimits.maximumProgramBytes) }
       return(first,nil)
     }
     if packages.isEmpty {
