@@ -7,6 +7,35 @@ import Testing
 @Suite("Flow authoring photo branches and explicit feedback", .serialized)
 @MainActor
 struct FlowAuthoringNavigationTests {
+  @Test("An ambiguous cold session cannot publish a third header through photo acquisition")
+  func ambiguousColdSession() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = DrawingLibrary(directoryURL: directory)
+    let kind = "adaptiveplotter.flow-session/2"
+    let populated = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    await populated.open()
+    await populated.addPhoto(data: FlowAuthoringFixture.image(3), title: "Existing photo")
+    let original = try #require(try await library.records(kind: kind).first)
+    let otherID = UUID()
+    var entity = try #require(JSONSerialization.jsonObject(with: original.payload) as? [String: Any])
+    var session = try #require(entity["value"] as? [String: Any])
+    session["id"] = otherID.uuidString
+    entity["value"] = session
+    entity["ordinal"] = 1
+    try await library.commitRecords([.init(kind: kind, id: otherID, payload: JSONSerialization.data(withJSONObject: entity))])
+    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    await model.open()
+    #expect(model.store == nil && model.error?.contains("Multiple Flow sessions") == true)
+    let result = await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "New photo", intent: model.beginPhotoAcquisition())
+    #expect(result.photos.isEmpty && result.failures.count == 1)
+    #expect(try await library.records(kind: kind).count == 2)
+    #expect(try await library.photos().entries.count == 1)
+    #expect(await model.shutdown())
+    #expect(await populated.shutdown())
+    await library.closeLibrary()
+  }
+
   @Test("Browsing a branch never votes; a representative retains the exact judged mask")
   func browsingAndRepresentative() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -154,13 +183,17 @@ struct FlowAuthoringNavigationTests {
   func nameDraftShutdown() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Before")
-    let id = try #require(model.selectedSource?.id), baseline = try #require(model.document?.revision)
-    model.queueName(id, photo: true, title: "A")
-    model.queueName(id, photo: true, title: "An")
-    model.queueName(id, photo: true, title: "Angular face")
-    model.queueName(id, photo: true, title: "") // Empty while selecting/retyping is not a destructive edit.
+    model.count = 3; await model.generate(refining: false)
+    let id = try #require(model.roundCandidates.first?.id)
+    await model.browseCandidate(id)
+    try #require(model.candidate?.id == id)
+    let baseline = try #require(model.document?.revision)
+    model.queueDrawingName(id, title: "A")
+    model.queueDrawingName(id, title: "An")
+    model.queueDrawingName(id, title: "Angular face")
+    model.queueDrawingName(id, title: "") // Empty while selecting/retyping is not a destructive edit.
     #expect(model.pendingMetadataCount == 1)
     #expect(model.autosaveStatus == "Saving names…")
     #expect(model.document?.revision == baseline)
@@ -169,7 +202,7 @@ struct FlowAuthoringNavigationTests {
     #expect(model.autosaveStatus.hasPrefix("All changes saved"))
     let reopened = FlowAuthoringModel(directory: directory)
     await reopened.open()
-    #expect(reopened.selectedSource?.title == "Angular face")
+    #expect(reopened.candidate?.title == "Angular face")
     #expect(reopened.document?.revision == baseline + 1)
     #expect(reopened.document?.choices.isEmpty == true)
     #expect(reopened.trainingProgress?.supervisedCandidateCount == 0)
@@ -181,24 +214,27 @@ struct FlowAuthoringNavigationTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let gate = MetadataJoinGate()
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture,
+    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render,
       metadataJoinHook: { await gate.pause() })
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(5), title: "Before")
-    let id = try #require(model.selectedSource?.id)
-    model.queueName(id, photo: true, title: "First draft")
+    model.count = 3; await model.generate(refining: false)
+    let id = try #require(model.roundCandidates.first?.id)
+    await model.browseCandidate(id)
+    try #require(model.candidate?.id == id)
+    model.queueDrawingName(id, title: "First draft")
     let firstJoin = Task { await model.flushMetadataEdits() }
     do { try await gate.waitUntilPaused() }
     catch { await gate.release(); await firstJoin.value; await model.shutdown(); throw error }
     // Worker one is complete, but its original joining caller is paused. This
     // interleaving previously left a stale completed handle and lost this edit.
-    model.queueName(id, photo: true, title: "Newest admitted draft")
+    model.queueDrawingName(id, title: "Newest admitted draft")
     #expect(model.pendingMetadataCount == 1)
     #expect(await model.shutdown())
     #expect(model.pendingMetadataCount == 0)
     await gate.release(); await firstJoin.value
     let reopened = FlowAuthoringModel(directory: directory)
     await reopened.open()
-    #expect(reopened.selectedSource?.title == "Newest admitted draft")
+    #expect(reopened.candidate?.title == "Newest admitted draft")
     #expect(reopened.error == nil)
     #expect(await reopened.shutdown())
   }

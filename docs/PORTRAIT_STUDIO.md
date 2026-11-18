@@ -20,14 +20,9 @@ Use `APP_CONFIGURATION=release` for an optimized build. The bundle identifier is
 Info.plist contains camera permission wording. Launch the signed bundle explicitly;
 the raw SwiftPM executable does not have that application identity.
 
-Custom scratch builds pass the same `SWIFT_FLAGS` to each build/validation target.
-The app builders resolve the actual SwiftPM binary directory with those flags and
-`APP_CONFIGURATION`; bundle validation checks configuration, stable identity/signature,
-source executable SHA-256 and matching Mach-O UUID. A direct builder's explicit
-`APP_BINARY_DIRECTORY` must be a nonempty absolute directory. These are local build-input
-provenance checks, not notarization or evidence that the signed app was launched.
-Prepared signed artifacts and software coverage are recorded in the
-[dated group receipt](CURRENT_EVIDENCE.md#current-native-drawing-workflow-group-2026-11-08).
+Use the same `SWIFT_FLAGS` and configuration for custom scratch builds. Validation
+checks the local signature and exact source executable. `make release` refreshes
+the stable Desktop shortcuts described in the [README](../README.md#desktop-release).
 
 Portrait Studio opens the following authoring library by default.
 
@@ -40,11 +35,8 @@ AdaptivePlotter keeps its received revisions and job records in its machine-loca
 storage. Both apps can run together. The [offline conversion instructions](#recover-historical-photos-and-plotted-drawings)
 cover previous formats.
 
-Camera photos retain exact capture time, frame identity/timestamp, acquisition
-session, source pixel extent and burst-selection measurements beside their source
-image hash. Retrying the same capture identity is idempotent; distinct capture
-identities remain separate observations even when image bytes match. The actual
-acquisition session can join training partitions; it is not a person identity.
+Camera capture retains frame identity, capture time, acquisition session and original
+pixels. Retries reuse the same capture identity. Independent captures remain distinct.
 
 The top row has **Photo Booth**, **Photos**, **Drawing**, and one right-aligned
 **Send to Plotter** action. **File → Import Photo…** imports one original;
@@ -155,30 +147,20 @@ process/log/XML/refusal artifacts and scope are in
 
 ## Build a portfolio
 
-**Drawing** has one **Photos & Branches** tree on the left. Each large original-photo
-thumbnail roots all of that exact Photo's source/region history. Expand a Photo to
-see its exploration sets; each set has a thumbnail sheet and each drawing has a larger
-preview of its current line selection. Refinement sets nest beneath the drawing that
-spawned them. Browse a set or drawing to restore its exact photo and region without
-generating or recording a preference. Historical unchosen drawings stay in this tree
-without being promoted into the retained Drawing gallery.
+In **Drawing**, expand a photo in the single sidebar to browse drawing previews.
+Photo rows use large thumbnails. The default list shows drawings directly under their
+photo. Enable **Hierarchy** to see the original exploration sets and refinement
+relationships. Both views use exact Photo references, so photos with identical pixels
+can have different drawings. Browsing restores the selected drawing and region
+without generating work or recording feedback.
 
-**Collapse all** (⌘⌥←) closes the entire hierarchy to its Photo rows while preserving the
-current drawing. **Group by date** (⌘⌥G) optionally adds calendar-day headings; unknown
-dates stay explicit. The current navigation action reveals its path, while preview
-loading and autosave do not reopen a tree you collapsed. Dates appear once, rather
-than being repeated in automatic photo names and date captions. **More Photos** pages
-through the remaining Library originals; existing exploration roots remain available
-even when their Photo is outside the first chronological page.
+**Expand all** and **Collapse all** control the loaded photos. **Group by date**
+optionally adds date headings. **More Photos** loads additional Library originals.
 
-1. **File → Import Photo…** retains the supplied PNG or JPEG bytes inside the portfolio.
-   **Capture photo** in Photo Booth retains the selected frame through the existing acquisition
-   path. The photo list uses representative artwork or source thumbnails and durable
-   names. Browsing a photo, round or drawing records navigation without creating a
-   preference; clicking a generated tile is an explicit **Choose and refine** direction judgment. Renaming never changes
-   image, geometry or training labels. **Import Photo Set** accepts a self-contained
-   curated collection of original sources with hash-bound provenance; it creates no
-   rankings, targets or inferred subject identities.
+1. Import originals with **File → Import Photo…**, **Import Photo Set…**, or
+   **Capture photo**. Import records source provenance. Browse or rename drawings
+   without changing pixels, geometry or judgments.
+
 2. In **Drawing → Explore**, choose three to nine drawings and start **Broad sample**.
    A seeded, bounded panel spans native Flow Edge settings and named geometry
    families. Source context and an activated preference model can guide a bounded
@@ -197,18 +179,10 @@ even when their Photo is outside the first chronological page.
    remain the unchanged anchor while nearby results appear. The first neighborhood
    has radius 0.06; each deeper choice contracts it by 0.85 to a floor of 0.015.
    **Broad sample** starts a fresh wide root; **Back** and branch history restore
-   saved sets without rendering or recording preference. New branches and unchosen
-   siblings remain exactly usable through multiple levels, photo/region switches
-   and reopening. Selected closure materialization and the RAM hot tier remain
-   count/byte limited; older branches rehydrate verified material without rendering. Durable authored history can grow with use; there is no
-   lifetime candidate count or aggregate-byte generation quota. Immutable manifests
-   and private closure parts share the Library's content-addressed objects, so the
-   same original Photo or prepared input is not copied per candidate. One exact
-   closure remains bounded to 64 MiB and 32 parts; an oversized result is refused
-   locally. Actual filesystem failures use the normal persistence recovery path.
-   Older branches are never silently evicted to admit new work. Legacy pre-spool drawings with genuinely missing artifacts
-   may remain **Preview only**, with the reason and unavailable actions explicit. Completed tiles and history
-   remain navigable during generation; replacing a request cancels stale publication.
+   saved sets without rendering or recording preference. Saved alternatives
+   rehydrate from the Library. Missing legacy geometry appears as **Preview only**.
+   Completed tiles remain navigable during generation.
+
    **Edit drawing** opens line editing separately from the tile's direction choice.
    Refinement preserves earlier rounds and supplies no strong rating or explicit
    pairwise ranking for unchosen drawings.
@@ -433,40 +407,23 @@ limits are recorded in [Current Evidence](CURRENT_EVIDENCE.md).
 
 ## Drawing Library format and durability
 
-The concrete `DrawingLibrary` actor owns the selected directory:
+The Drawing Library uses SQLite schema 12 (`adaptiveplotter.drawing-library/1`)
+for transactional metadata, and `objects/sha256/<digest>` for immutable assets.
+Copy the entire closed directory to back it up. The database alone omits its objects.
 
-```text
-drawing-library.sqlite   strict local schema 10, profile adaptiveplotter.drawing-library/1
-objects/sha256/<digest>   immutable content-addressed records and assets
-flow-authoring-history-v1/ optional pre-CAS private history, selected reads only
-```
+One writer owns publication and restart recovery. The app verifies its selected
+catalog before writes and refuses authoring when the Flow graph fails admission.
+Generated drawings retain bounded private closures in the shared object store.
+Closing or navigating does not evict durable history. Older pre-CAS closures
+remain readable on selection. Missing or corrupt geometry stays unavailable.
 
-SQLite owns transactional catalog and authoring metadata. Sources, prepared inputs,
-retained Drawings, parent/edit relationships, ranking features and previews, frozen
-training snapshots, reports, checkpoints and activation history use this owner.
-Objects are installed before their metadata is selected. The writer lease prevents
-competing writers; changed or corrupt selected files fail visibly rather than
-opening an empty replacement library. Pending mutations reconcile through the same
-owner before retrying an uncertain commit. No separate portfolio head or delta
-publisher remains.
-
-New generated candidates have hash-anchored immutable private history closures,
-with a bounded RAM hot tier. This history is separate from retained gallery Drawings,
-prepared-input browser entries and learning judgments. Photo/region navigation and
-reopening do not delete or regenerate alternatives. The single store writer commits
-candidate metadata and every manifest/part reference together through the common
-Library journal, reusing verified existing CAS objects without restaging their bytes.
-The bounded reuse cache stores filesystem proofs, not asset data; changed files are
-reverified, and raw reads always verify their content. Durable history has no lifetime
-entry or aggregate-byte quota; each closure/read remains bounded. Existing private-v1
-entries are read only when selected and are not scanned or counted to admit new work.
-A corrupt marked CAS closure never falls back to a private directory. Missing or
-corrupt material fails visibly; legacy missing closures are not invented.
-Selection, committed pruning and explicit Plot handoff retain exact immutable
-revisions in the common Library; pruning creates a child reference and preserves
-its required parent. Rank retains exact features and previews for its judgments. Copy the entire closed
-library directory for a backup; the SQLite file alone does not include its assets.
-The offline converter reads the historical authoring files from their original directories.
+One live Flow graph has one session header and a unique order within each history
+category. Multiple session headers can also mean overlapping history ordinals.
+Deleting just the extra headers does not repair those ordinals. Reconciliation
+requires closed catalogs with resolved publication journals and at most one
+compatible Flow graph. Archive conflicting graphs before selecting one to keep
+active. Catalog Photos, retained Drawings and canonical assessments have separate
+identities from Flow navigation.
 
 A curated `.flowphotos` folder contains `photo-collection.json` and original bytes
 at `images/<sha256>.asset`. Its schema-one entries retain names, image hashes/sizes,
@@ -479,44 +436,15 @@ source collection is not required after import.
 
 ## Drawing exchange and physical evidence
 
-**Export Drawing** exports the selected immutable Drawing revision through the
-Drawing Exchange v1 directory/ZIP carrier. Studio's file export writes a ZIP;
-AdaptivePlotter accepts the current directory or ZIP carrier. The closed payload
-retains the exact program, producer receipt, declared source/input and required
-parent/assets. Every reference pins issuer, revision and record digest. Sending a
-drawing between the applications uses an exact-revision Prepare request.
+**Export Drawing** writes the immutable revision and its required dependencies as
+a Drawing Exchange ZIP. See [Drawing Exchange](DRAWING_EXCHANGE.md) for the
+carrier, optional physical width and exact-reference rules. Use a full Library
+backup to preserve training data.
 
-Retained stroke coordinates, IDs, order and styles remain unchanged. Pruning makes
-an immutable child Drawing. An all-removed mask can remain training evidence but
-cannot become an executable drawing. Field-space preview width does not establish
-millimeters. Nominal physical pen width is optional for fresh and retained Drawings;
-unknown width adds no required field or setup step.
-
-In AdaptivePlotter continue with ordinary Drawing placement, material/paper setup
-and explicit **Draw**. Export, import, choosing, pruning, fitting and activation
-never move hardware or alter mechanical Learning. Explicit Draw retains the exact
-original request, Drawing and reviewed plan under one durable job and Run attempt.
-Stop is available while preparation is pending. A retry or recovered acknowledgement
-reconciles that attempt and never starts another drawing. Later edits cannot mutate
-placed or executed geometry.
-
-The existing raw DrawingEvidence owner retains execution, possible-ink and
-no-redraw authority. The destination records an exact DrawingRef association
-to an already-staged run through the existing pre-motion adapter; that association
-is not physical evidence. Controller settlement does not prove deposited ink.
-Historical plot references are available from converted Drawings and the accompanying
-raw archive. A drawing export is a handoff artifact, not a backup of
-all training records.
-
-## Derived presentation work
-
-Photo/candidate previews load through bounded derived caches with cancellation and
-stale-selection guards. Rename/navigation reuses an unchanged active checkpoint and
-training summary; feedback, grouping/exclusion and fit changes invalidate the relevant
-work. Cache eviction preserves the retained originals and canonical feedback. These
-changes add no setup, physical-width field or new learning action. The measured
-current-format fixture and its limits are in Current Evidence. See the personal archive
-receipt there for signed native interaction with historical photos and drawings.
+Placement and explicit **Draw** happen in AdaptivePlotter. The raw DrawingEvidence
+archive owns execution, possible-ink and no-redraw authority. Selecting, editing or
+exporting in Studio does not issue physical effects. See [Send to Plotter](#send-to-plotter)
+and the [hardware runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
 ## Recover historical photos and plotted drawings
 

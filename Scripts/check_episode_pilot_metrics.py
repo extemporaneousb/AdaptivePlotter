@@ -280,6 +280,7 @@ def mask_comments_and_literals(text: str) -> str:
     string = False
     multiline = False
     escaped = False
+    raw_opener = re.compile(r'(#+)("""|")')
     while index < len(text):
         pair = text[index:index + 2]
         triple = text[index:index + 3]
@@ -331,6 +332,14 @@ def mask_comments_and_literals(text: str) -> str:
             result[index:index + 2] = [" ", " "]
             block_depth = 1
             index += 2
+        elif char == "#" and (match := raw_opener.match(text, index)):
+            terminator = match[2] + match[1]
+            end = text.find(terminator, match.end())
+            if end == -1:
+                fail("unterminated raw string in Swift source")
+            end += len(terminator)
+            result[index:end] = ["\n" if character == "\n" else " " for character in text[index:end]]
+            index = end
         elif triple == '"""':
             result[index:index + 3] = [" ", " ", " "]
             string = True

@@ -13,17 +13,27 @@ package struct DrawingLibraryThumbnail: View {
   package enum Source: Hashable { case photo(PhotoRef), input(ImageInputRef), drawing(DrawingRef) }
   package let library: DrawingLibrary
   package let source: Source
+  private let maximumDimension: Int
+  private let identity: String
+  package init(library: DrawingLibrary, source: Source, maximumDimension: Int = 160) {
+    self.library = library; self.source = source; self.maximumDimension = maximumDimension
+    switch source {
+    case .photo(let ref): identity = "photo:" + ref.digest.description
+    case .input(let ref): identity = "input:" + ref.digest.description
+    case .drawing(let ref): identity = "drawing:" + ref.digest.description
+    }
+  }
   @State private var pixels: Data?
   @State private var loaded: Source?
   package var body: some View {
-    FlowAuthoringImage(data: loaded == source ? pixels : nil, identity: String(describing: source), maximumDimension: 160)
+    FlowAuthoringImage(data: loaded == source ? pixels : nil, identity: identity, maximumDimension: maximumDimension)
       .background(.white, in: RoundedRectangle(cornerRadius: 3))
       .accessibilityLabel("Thumbnail")
       .task(id: source) {
         pixels = nil; loaded = nil
         do {
           let library = library, requested = source
-          let key = "library:" + library.directoryURL.path + ":" + String(describing: requested)
+          let key = "library:" + library.directoryURL.path + ":" + identity
           let data = try await FlowAuthoringThumbnailCache.shared.load(key: key) {
             switch requested {
             case .photo(let ref):

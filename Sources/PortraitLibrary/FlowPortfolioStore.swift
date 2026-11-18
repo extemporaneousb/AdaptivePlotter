@@ -77,136 +77,13 @@ package actor FlowPortfolioStore {
     }
   }
 
-  static func validatedSourceAsset(_ bytes: Data) throws -> PortraitDrawingImages.Encoded {
-    do { return try PortraitDrawingImages.sourceAsset(bytes) }
-    catch let error as DrawingExchangeError {
-      switch error {
-      case .malformed(let reason), .limit(let reason): throw FlowPortfolioError.invalid(reason)
-      default: throw FlowPortfolioError.invalid("The PNG or JPEG source metadata is invalid.")
-      }
-    }
-  }
-
-  @discardableResult package func addSource(data: Data, title: String, mediaType: String = "image/png", selecting: Bool = true) async throws -> FlowPortfolioSource {
-    try requireArtifactMutationAdmission()
-    defer { trimTransientCaches() }
-    let asset = try Self.validatedSourceAsset(data)
-    guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.utf8.count <= 1024 else {
-      throw FlowPortfolioError.invalid("Name the imported photograph.")
-    }
-    let blob = try storage.retain(data, mediaType: asset.mediaType)
-    var source = FlowPortfolioSource(id: UUID(), createdAt: Date(), title: title,
-      image: blob, subjectID: nil, sessionID: nil)
-    try attachPhoto(to: &source, data: data)
-    var next = state; next.sources.append(source)
-    if selecting { next.selectedSourceID = source.id
-      next.currentRoundID = nil; next.currentCandidateID = nil; next.currentPruneRevisionID = nil
-    }
-    try await commit(next)
-    return source
-  }
-
-  /// Adopt the existing occurrence; publication and live Photo metadata retain
-  /// their original authority. This is not an import or a new Photo revision.
-  @discardableResult package func adoptExistingPhoto(_ reference: PhotoRef, selecting: Bool = true) async throws -> FlowPortfolioSource {
-    if selecting { selectionOwner = UUID() }
-    try requireArtifactMutationAdmission()
-    if let existing = state.sources.first(where: { $0.photo == reference }) {
-      if selecting { try await selectSource(existing.id) }
-      return existing
-    }
-    let photo = try await storage.library.photo(reference)
-    guard ["image/png", "image/jpeg"].contains(photo.record.original.mediaType),
-      let original = photo.assets.first(where: { $0.descriptor.asset == photo.record.original }) else {
-      throw FlowPortfolioError.invalid("This source can be inspected and exported, but authoring requires a supported PNG or JPEG photograph.")
-    }
-    let encoded = try Self.validatedSourceAsset(original.bytes)
-    guard encoded.asset.descriptor.asset == photo.record.original,
-      encoded.width == photo.record.width,
-      encoded.height == photo.record.height else { throw DrawingExchangeError.mismatchedParent }
-    let metadata = try await storage.library.photoMetadata(reference)
-    // Actor reentrancy during exact loading must not create a second navigation
-    // occurrence for an already-adopted Photo.
-    if let existing = state.sources.first(where: { $0.photo == reference }) {
-      if selecting { try await selectSource(existing.id) }
-      return existing
-    }
-    let blob = FlowPortfolioBlob(sha256: photo.record.original.object.description,
-      byteCount: original.bytes.count, mediaType: photo.record.original.mediaType)
-    let createdAt: Date
-    switch photo.acquired ?? photo.imported {
-    case .known(let timestamp, _):
-      let formatter = ISO8601DateFormatter()
-      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-      let fractional = timestamp.wallTime.flatMap { formatter.date(from: $0) }
-      formatter.formatOptions = [.withInternetDateTime]
-      createdAt = fractional ?? timestamp.wallTime.flatMap { formatter.date(from: $0) } ?? Date()
-    default: createdAt = Date()
-    }
-    var source = FlowPortfolioSource(id: UUID(), createdAt: createdAt, title: metadata.title ?? "Photo",
-      image: blob, subjectID: metadata.subjectID, sessionID: metadata.sessionID)
-    source.photo = reference; source.excluded = metadata.excluded
-    sourcePhotoRecords[source.id] = photo; publishedPhotoIDs.insert(source.id)
-    storage.markPublished([blob])
-    var next = state; next.sources.append(source)
-    if selecting { next.selectedSourceID = source.id
-      next.currentRoundID = nil; next.currentCandidateID = nil; next.currentPruneRevisionID = nil
-    }
-    try await commit(next)
-    return source
-  }
-
-  package func selectSource(_ id: UUID) async throws {
-    selectionOwner = UUID()
-    _ = try source(id)
-    var next = state; next.selectedSourceID = id
-    let options = next.sources.first(where: { $0.id == id })?.authoringOptions
-    next.currentRoundID = next.rounds.last(where: { $0.sourceID == id && (options == nil || $0.analysisOptions == options) })?.id
-    next.currentCandidateID = next.choices.last(where: { $0.roundID == next.currentRoundID })?.candidateID
-    next.currentPruneRevisionID = next.currentCandidateID.flatMap { next.latestPrune(candidateID: $0)?.id }
-    try await commit(next)
-  }
-
-  /// Browsing a historical round supplies no preference judgment.
+  /// Browsing a historical round records no preference.
   package func selectRound(_ id: UUID) async throws {
     selectionOwner = UUID()
     let value = try round(id)
     var next = state; next.selectedSourceID = value.sourceID; next.currentRoundID = id
     next.currentCandidateID = next.choices.last(where: { $0.roundID == id })?.candidateID
     next.currentPruneRevisionID = next.currentCandidateID.flatMap { next.latestPrune(candidateID: $0)?.id }
-    try await commit(next)
-  }
-
-  package func setSourceGroups(sourceID: UUID, subjectID: String?, sessionID: String?, excluded: Bool? = nil) async throws {
-    _ = try source(sourceID)
-    func normalized(_ value: String?) throws -> String? {
-      guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-      guard value.utf8.count <= 256 else { throw FlowPortfolioError.invalid("Group identity is too long.") }
-      return value.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    let subject = try normalized(subjectID), session = try normalized(sessionID)
-    var next = state
-    let index = next.sources.firstIndex { $0.id == sourceID }!
-    next.sources[index].subjectID = subject; next.sources[index].sessionID = session
-    if let excluded { next.sources[index].excluded = excluded }
-    guard let ref = next.sources[index].photo else { throw FlowPortfolioError.unavailable("Photo reference is unavailable.") }
-    try await commit(next, photoMetadata: [.init(reference: ref, patch: .init(subjectID: .set(subject), sessionID: .set(session), excluded: excluded))])
-  }
-
-  package func setSourceExcluded(sourceID: UUID, excluded: Bool) async throws {
-    _ = try source(sourceID); var next = state
-    next.sources[next.sources.firstIndex { $0.id == sourceID }!].excluded = excluded
-    guard let ref = next.sources.first(where: { $0.id == sourceID })?.photo else { throw FlowPortfolioError.unavailable("Photo reference is unavailable.") }
-    try await commit(next, photoMetadata: [.init(reference: ref, patch: .init(excluded: excluded))])
-  }
-
-  package func setAuthoringOptions(sourceID: UUID, options: PortraitAnalysisOptions) async throws {
-    selectionOwner = UUID()
-    _ = try source(sourceID)
-    var next = state
-    next.sources[next.sources.firstIndex { $0.id == sourceID }!].authoringOptions = options
-    // A changed region is a new input, never an implicit refinement of old pixels.
-    next.currentRoundID = nil; next.currentCandidateID = nil; next.currentPruneRevisionID = nil
     try await commit(next)
   }
 
@@ -347,7 +224,6 @@ package actor FlowPortfolioStore {
     guard items.map(\.candidateID) == offered, items.contains(where: { $0.candidateID == id }) else {
       throw FlowPortfolioError.invalid("The exploration choice differs from the exact offered set.")
     }
-    // Validation below verifies every frozen revision and its original mask.
     let selectedItem = items.first(where: { $0.candidateID == id })!.id
     let alreadyRecorded = state.choices.contains {
       $0.roundID == round.id && $0.selectedItemID == selectedItem && $0.offeredItems == items
@@ -369,201 +245,6 @@ package actor FlowPortfolioStore {
     }
     let prepared = try await prepareDrawing(candidateID: id, revision: next.latestPrune(candidateID: id), next: &next)
     try await commitPrepared(prepared, next: next)
-  }
-
-  @discardableResult package func applyPrune(candidateID: UUID, action: FlowPruneAction,
-    indices: [Int] = [], modelID: String? = nil, inheritedFromRevisionID: UUID? = nil,
-    probabilities: [Double]? = nil, threshold: Double? = nil, policy: String? = nil) async throws -> FlowPortfolioPruneRevision {
-    let value = try candidate(candidateID), prior = state.latestPrune(candidateID: candidateID)
-    guard Set(indices).count == indices.count, indices.allSatisfy({ (0..<value.strokeCount).contains($0) }) else {
-      throw FlowPortfolioError.invalid("Pruning must name distinct original stroke indices.")
-    }
-    var removed = Set(prior?.removedIndices ?? []), affected = Set(indices)
-    var undo = prior?.undoOperationIDs ?? [], redo = prior?.redoOperationIDs ?? []
-    var operationID: UUID?
-    let id = UUID()
-    switch action {
-    case .remove:
-      guard modelID == nil, !affected.isEmpty, affected.isDisjoint(with: removed) else {
-        throw FlowPortfolioError.invalid("Removal must name visible lines and be attributed to the human.")
-      }
-      removed.formUnion(affected); undo.append(id); redo = []
-    case .restore:
-      guard modelID == nil, !affected.isEmpty, affected.isSubset(of: removed) else {
-        throw FlowPortfolioError.invalid("Restoration must name removed original lines.")
-      }
-      removed.subtract(affected); undo.append(id); redo = []
-    case .modelProposal:
-      guard prior == nil, let modelID, !modelID.isEmpty else {
-        throw FlowPortfolioError.invalid("A learned mask is the initial proposal, before human pruning.")
-      }
-      guard let probabilities, probabilities.count == value.strokeCount,
-        probabilities.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
-        let threshold, threshold.isFinite, (0.5...1).contains(threshold), policy == "threshold-keep-one-v1" else {
-        throw FlowPortfolioError.invalid("Learned pruning requires its exact probabilities, threshold and policy.")
-      }
-      var proposed = Set(probabilities.indices.filter { probabilities[$0] >= threshold })
-      if proposed.count == probabilities.count, let keep = probabilities.indices.min(by: { probabilities[$0] < probabilities[$1] }) { proposed.remove(keep) }
-      guard proposed == affected else { throw FlowPortfolioError.invalid("Learned mask differs from its retained inference policy.") }
-      removed = affected; undo = []; redo = []
-    case .inheritedSelection:
-      guard prior == nil, modelID == nil, let inheritedFromRevisionID,
-        let inherited = state.pruneRevisions.first(where: { $0.id == inheritedFromRevisionID }),
-        let parent = state.candidates.first(where: { $0.id == inherited.candidateID }),
-        parent.programHash == value.programHash, parent.sourceID == value.sourceID,
-        inherited.removedIndices == affected.sorted() else {
-        throw FlowPortfolioError.invalid("An inherited selection requires the exact earlier drawing and mask.")
-      }
-      removed = affected; undo = []; redo = []
-    case .completeTarget:
-      guard indices.isEmpty, modelID == nil else { throw FlowPortfolioError.invalid("A completed target is an explicit human judgment of the current mask.") }
-      affected = []
-    case .undo, .redo:
-      guard indices.isEmpty, modelID == nil else { throw FlowPortfolioError.invalid("Undo and redo select their recorded operation automatically.") }
-      let targetID = action == .undo ? undo.popLast() : redo.popLast()
-      guard let targetID, let target = state.pruneRevisions.first(where: { $0.id == targetID && $0.candidateID == candidateID }),
-        target.action == .remove || target.action == .restore else { throw FlowPortfolioError.unavailable("There is no edit to undo or redo.") }
-      operationID = targetID; affected = Set(target.affectedIndices)
-      let shouldRemove = (target.action == .remove) == (action == .redo)
-      if shouldRemove { removed.formUnion(affected) } else { removed.subtract(affected) }
-      if action == .undo { redo.append(targetID) } else { undo.append(targetID) }
-    }
-    // An empty target is valid curation evidence; export refuses it as a plot.
-    let revision = FlowPortfolioPruneRevision(id: id, createdAt: Date(), candidateID: candidateID,
-      parentRevisionID: prior?.id, action: action, affectedIndices: affected.sorted(), removedIndices: removed.sorted(),
-      modelID: modelID, operationID: operationID, inheritedFromRevisionID: inheritedFromRevisionID,
-      historicalRecord: nil, probabilities: probabilities, threshold: threshold, policy: policy, undoOperationIDs: undo, redoOperationIDs: redo)
-    let isHumanEdit = action != .modelProposal && action != .inheritedSelection
-    if isHumanEdit {
-      let began = DispatchTime.now().uptimeNanoseconds
-      _ = try await featureCapsule(candidateID: candidateID)
-      _ = try await captureFeatures(candidateID: candidateID, id: revision.id, removedIndices: revision.removedIndices)
-      DrawingLibraryDiagnostics.shared.recordDuration("prune.features", since: began)
-    }
-    var next = state; next.pruneRevisions.append(revision)
-    if isHumanEdit {
-      next.currentCandidateID = candidateID; next.selectedSourceID = value.sourceID
-      next.currentRoundID = value.roundID; next.currentPruneRevisionID = id
-    }
-    if isHumanEdit && removed.count < value.strokeCount {
-      let began = DispatchTime.now().uptimeNanoseconds
-      let assets = try await storage.closureAssets(durableAssets(next)) + featureClosureAssets()
-      let prepared = try await prepareDrawing(candidateID: candidateID, revision: revision, next: &next,
-        publicationAssets: assets)
-      DrawingLibraryDiagnostics.shared.recordDuration("prune.prepare", since: began)
-      let commitBegan = DispatchTime.now().uptimeNanoseconds
-      try await commitPrepared(prepared, next: next)
-      DrawingLibraryDiagnostics.shared.recordDuration("prune.commit", since: commitBegan)
-    } else { try await commit(next) }
-    return revision
-  }
-
-  @discardableResult package func presentRanking(scope: FlowRankingScope, count: Int = 6,
-    seed: UInt64) async throws -> FlowPortfolioPresentation {
-    guard (2...24).contains(count) else { throw FlowPortfolioError.invalid("Ranking sets contain two to twenty-four drawings.") }
-    let permitted: [FlowPortfolioCandidate]
-    switch scope {
-    case .portfolio: permitted = state.candidates
-    case .candidate(let id): permitted = [try candidate(id)]
-    case .source(let id):
-      _ = try source(id)
-      let aliases = state.photoSourceIDs(for: id)
-      permitted = state.candidates.filter { aliases.contains($0.sourceID) }
-    case .round(let id): _ = try round(id); permitted = state.candidates.filter { $0.roundID == id }
-    }
-    var items: [FlowPortfolioPresentationItem] = []
-    let sourceIDs = Set(state.sources.filter { !$0.excluded }.map(\.id))
-    let revisions = Dictionary(grouping: state.pruneRevisions, by: \.candidateID)
-    for candidate in permitted where !candidate.excluded && sourceIDs.contains(candidate.sourceID) {
-      do {
-        items.append(.init(id: candidate.id, candidateID: candidate.id, revisionID: nil, sourceID: candidate.sourceID, removedIndices: []))
-      }
-      for edit in revisions[candidate.id] ?? [] {
-        do {
-          items.append(.init(id: edit.id, candidateID: candidate.id, revisionID: edit.id, sourceID: candidate.sourceID, removedIndices: edit.removedIndices))
-        }
-      }
-    }
-    guard items.count >= 2 else { throw FlowPortfolioError.unavailable("Create at least two distinct drawing versions before ranking.") }
-    var random = FlowPortfolioRandom(state: seed)
-    for index in stride(from: items.count - 1, through: 1, by: -1) {
-      items.swapAt(index, Int(random.next() % UInt64(index + 1)))
-    }
-    if count == 2 {
-      func pairKey(_ a: String, _ b: String) -> String { [a, b].sorted().joined(separator: "::") }
-      let presentations = Dictionary(uniqueKeysWithValues: state.presentations.map { ($0.id, $0) })
-      var reviewed = Set<String>()
-      for rank in state.latestRankings {
-        guard let shown = presentations[rank.presentationID] else { continue }
-        let ranked = rank.skipped || rank.neither ? Set(shown.items.map(\.id)) : Set(rank.orderedGroups.flatMap { $0 })
-        let versions = shown.items.filter { ranked.contains($0.id) }.map { $0.id.uuidString }
-        for a in versions.indices { for b in versions.indices where b > a { reviewed.insert(pairKey(versions[a], versions[b])) } }
-      }
-      var pair: [FlowPortfolioPresentationItem]?
-      search: for a in items.indices { for b in items.indices where b > a {
-        if !reviewed.contains(pairKey(items[a].id.uuidString, items[b].id.uuidString)) {
-          pair = [items[a], items[b]]; break search
-        }
-      } }
-      guard let pair else { throw FlowPortfolioError.unavailable("Every available pair here has a current ranking. Reopen a previous comparison to revise it, or create another drawing version.") }
-      items = pair
-    }
-    let presentation = FlowPortfolioPresentation(id: UUID(), createdAt: Date(), scope: scope,
-      seed: seed, items: Array(items.prefix(count)))
-    var next = state; next.presentations.append(presentation); next.currentPresentationID = presentation.id
-    try await commit(next)
-    return presentation
-  }
-
-  /// Freeze the actual current panel: one latest displayed version per included
-  /// candidate. Historical intermediate masks belong to the random version flow.
-  @discardableResult package func presentRoundRanking(_ roundID: UUID, seed: UInt64) async throws -> FlowPortfolioPresentation {
-    let round = try round(roundID)
-    let order = round.displayedCandidateIDs.isEmpty ? round.candidateIDs : round.displayedCandidateIDs
-    let values = Dictionary(uniqueKeysWithValues: state.candidates.map { ($0.id, $0) })
-    let includedSources = Set(state.sources.filter { !$0.excluded }.map(\.id))
-    var items: [FlowPortfolioPresentationItem] = order.compactMap { id in
-      guard let candidate = values[id], !candidate.excluded, includedSources.contains(candidate.sourceID) else { return nil }
-      let revision = state.latestPrune(candidateID: id)
-      return .init(id: revision?.id ?? id, candidateID: id, revisionID: revision?.id,
-        sourceID: candidate.sourceID, removedIndices: revision?.removedIndices ?? [])
-    }
-    guard items.count >= 2 else { throw FlowPortfolioError.unavailable("The current panel needs at least two included drawings to compare.") }
-    var random = FlowPortfolioRandom(state: seed)
-    for index in stride(from: items.count - 1, through: 1, by: -1) { items.swapAt(index, Int(random.next() % UInt64(index + 1))) }
-    let presentation = FlowPortfolioPresentation(id: UUID(), createdAt: Date(), scope: .round(roundID), seed: seed, items: items)
-    var next = state; next.presentations.append(presentation); next.currentPresentationID = presentation.id
-    try await commit(next)
-    return presentation
-  }
-
-  package func selectPresentation(_ id: UUID) async throws {
-    guard state.presentations.contains(where: { $0.id == id }) else { throw FlowPortfolioError.unavailable("Ranking presentation is unavailable.") }
-    var next = state; next.currentPresentationID = id
-    try await commit(next)
-  }
-
-  @discardableResult package func recordRanking(presentationID: UUID, orderedGroups: [[UUID]],
-    skipped: Bool = false, neither: Bool = false) async throws -> FlowPortfolioRanking {
-    guard let presentation = state.presentations.first(where: { $0.id == presentationID }) else {
-      throw FlowPortfolioError.invalid("The exact ranking presentation is unavailable.")
-    }
-    let flat = orderedGroups.flatMap { $0 }, available = Set(presentation.items.map(\.id))
-    guard orderedGroups.allSatisfy({ !$0.isEmpty }), Set(flat).count == flat.count,
-      Set(flat).isSubset(of: available), !(skipped && neither),
-      (!(skipped || neither) || flat.isEmpty) else {
-      throw FlowPortfolioError.invalid("Ranks must name each presented item at most once; unranked stays unknown.")
-    }
-    let ranking = FlowPortfolioRanking(id: UUID(), createdAt: Date(), presentationID: presentationID,
-      orderedGroups: orderedGroups, skipped: skipped, neither: neither,
-      supersedesID: state.rankings.last(where: { $0.presentationID == presentationID })?.id)
-    for item in presentation.items {
-      _ = try await featureCapsule(candidateID: item.candidateID)
-      if let revision = item.revisionID { _ = try await featureCapsule(candidateID: item.candidateID, revisionID: revision) }
-    }
-    var next = state; next.rankings.append(ranking); next.currentPresentationID = presentationID
-    try await commit(next)
-    return ranking
   }
 
   package func setExcluded(candidateID: UUID, excluded: Bool) async throws {
@@ -663,15 +344,15 @@ package actor FlowPortfolioStore {
     return try await storage.read(value.preview)
   }
 
-  private func source(_ id: UUID) throws -> FlowPortfolioSource {
+  func source(_ id: UUID) throws -> FlowPortfolioSource {
     guard let value = state.sources.first(where: { $0.id == id }) else { throw FlowPortfolioError.unavailable("Portfolio photograph is unavailable.") }
     return value
   }
-  private func candidate(_ id: UUID) throws -> FlowPortfolioCandidate {
+  func candidate(_ id: UUID) throws -> FlowPortfolioCandidate {
     guard let value = state.candidates.first(where: { $0.id == id }) else { throw FlowPortfolioError.unavailable("Portfolio drawing is unavailable.") }
     return value
   }
-  private func round(_ id: UUID) throws -> FlowPortfolioRound {
+  func round(_ id: UUID) throws -> FlowPortfolioRound {
     guard let value = state.rounds.first(where: { $0.id == id }) else { throw FlowPortfolioError.unavailable("Portfolio round is unavailable.") }
     return value
   }
@@ -683,14 +364,4 @@ package actor FlowPortfolioStore {
     }
   }
   private func encode<T: Encodable>(_ value: T) throws -> Data { try DrawingArtifactCoding.encoder().encode(value) }
-}
-
-private struct FlowPortfolioRandom {
-  var state: UInt64
-  mutating func next() -> UInt64 {
-    state &+= 0x9e3779b97f4a7c15
-    var value = state; value = (value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
-    value = (value ^ (value >> 27)) &* 0x94d049bb133111eb
-    return value ^ (value >> 31)
-  }
 }

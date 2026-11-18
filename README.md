@@ -1,57 +1,35 @@
 # AdaptivePlotter
 
 AdaptivePlotter is a native macOS Swift application for one local plotter and
-one camera. It keeps controller settlement, exact camera pixels, Vision
-inference, operator assertions, and observed ink as separate evidence classes.
-
-The application is deliberately local:
-
-- one signed machine-control application and a separate signed Portrait Studio authoring application
-- one controller owner and one camera owner;
-- one camera-first workbench;
-- typed, bounded controller requests rather than arbitrary controller text;
-- exact-frame and semantic optical provenance;
-- no automatic resend, resume, retap, or redraw after an uncertain physical
-  outcome.
+one camera. Portrait Studio is its separate photo-to-drawing application.
+[Drawing Exchange](docs/DRAWING_EXCHANGE.md) defines the immutable revisions
+and physical-run records shared between them.
 
 ## Independent Portrait Studio
 
-The [Drawing Exchange decision and v1 specification](docs/DRAWING_EXCHANGE.md)
-defines the shared authoring and physical-result contract. The [adoption backlog](docs/ROADMAP.md#drawing-exchange)
-tracks its implementation across both applications.
-
-Portrait Studio owns the photo library and the Flow Edge artist. Browse a photo on
-its own, explore alternatives, prune lines, compare drawings and fit the artist.
-Studio saves choices, edits and judgments in its catalog. Selection, pruning or
-handoff retains the exact geometry. Ranking retains the features and previews
-needed to interpret the judgment.
+Import or capture a photo, explore Flow Edge drawings, prune lines, rank
+alternatives and fit the artist. Studio owns the library, draft geometry,
+pruning targets and rankings. **Finish pruning** declares a training target
+after the edits are durable. Send the selected revision to AdaptivePlotter or
+export it as a Drawing Exchange ZIP. AdaptivePlotter keeps its own jobs and
+physical-run evidence. Export a run result to link the job, plan and retained
+evidence back to the exact Studio revision.
+[Portrait Studio guide](docs/PORTRAIT_STUDIO.md)
 
 ```sh
 make portrait-studio-app
 make validate-portrait-studio-app
 ```
 
-The output is `.build/PortraitStudio.app` (`com.bullard.PortraitStudio`). Its
-default authoring catalog is `~/Library/Application Support/PortraitStudio/DrawingLibrary/`.
-Use an absolute `--library` path to open another catalog in Studio. AdaptivePlotter
-receives immutable drawing revisions and keeps its own job and physical-run records.
-
-The artist combines native Flow Edge parameter variation with learned line
-selection. Explicit rankings and pruning targets fit local image-conditioned
-preference and deletion models. Fit reports distinguish training from held-out
-measurements; activation and rollback affect future proposals. Ordinary autosave
-does not invent labels for untouched lines. **Finish pruning** declares a complete
-target, after the edits are already durable.
-
-Send the selected drawing from Studio to AdaptivePlotter, review its placement and
-material, confirm the sheet and choose **Draw**. A Drawing Exchange ZIP also carries a
-revision between the apps. An exported run result links the job, plan and available
-evidence back to the exact revision in Studio. See the [Studio guide](docs/PORTRAIT_STUDIO.md).
+The signed bundle is `.build/PortraitStudio.app` (`com.bullard.PortraitStudio`).
+The default catalog is `~/Library/Application Support/PortraitStudio/DrawingLibrary/`.
+Pass `--library` with an absolute path to use a different catalog.
 
 ## Operator journey
 
-The persistent **Learning Path** is an ergonomic navigator, not a motion
-authorization ladder:
+Select a controller and choose **Connect**. **Enable Motion & Raise Pen**
+authorizes the current session and settles Pen Up using the current settings.
+The **Learning Path** panel shows the selected exercise and its current actions.
 
 1. **Plotter Calibration**
    - **1.1 Identify and Calibrate the Pen**
@@ -61,473 +39,82 @@ authorization ladder:
 2. **Drawing Validation**
    - **2.1 Draw and Validate the Drawing Border**
 
-**Connect** and **Enable Motion** are external workbench controls, not numbered
-curriculum steps. The visible curriculum finishes at 2.1. After the fourth valid
-Exercise 1.4 click commits the pen-tip calibration, one **Draw and Validate
-Drawing Border** click previews the planned Drawing Border and owns the
-normal baseline, motion, drawing, reveal, Vision, and comparison phases. Those
-phases are visible activity, not six approval buttons. The exact post-frame
-comparison remains reviewable after the exercise finishes. That attributable
-validation enables running from the plotter’s **Drawing** panel. Corrected-execution model acceptance and
-adaptive readiness remain Roadmap scope and are not Learning Path stages.
+Use **Capture Pen Cap** to retain the cap reference. The camera calibration uses
+three exact frames per sample and reserves two machine positions as holdouts.
+Cap spread is diagnostic. The tip calibration draws four supervised circles
+and fits their centers from four clicks on one frozen frame. A successful fourth
+click commits the pen-tip registration. **Draw and Validate Drawing Border**
+then owns baseline capture, motion, reveal, observation and comparison. Review
+the retained exact-frame comparison after the exercise.
+[Exact sequence and recovery](docs/DISCOVERY_AND_OBSERVED_TRIAL_PROTOCOL.md)
 
-Connect and Enable Motion expose direct current-session facts. The explicit
-**Enable Motion & Raise Pen** action also settles Pen Up using the current learned
-settings; an already-Up pen needs no extra command. Position recovery shows an
-adjacent **Raise Pen** retry and its prerequisite, so the Motion pane is not needed.
-Pen Up alone does not verify physical carriage position. Selecting a row
-changes presentation only; it cannot admit motion, change runtime current state,
-or promote evidence.
-
-The camera occupies the main workspace. One **Learning Path** panel contains
-an Exercise picker, the selected prompt, and current exercise controls. Its X
-and the checked **View → Learning Path** menu item change visibility only;
-Learning activation is a separate control. Stop remains in the persistent
-session toolbar and Voice stays in the window when the panel is hidden.
-
-**Voice** reads questions and recognizes contextual answers and movement.
-When Stop is the only offered response, advisory playback yields to microphone
-input, including on subsequent Boundary legs. A partial “stop” submits
-immediately using the current cancellation capability; telemetry revision changes
-do not veto that Stop. Ordinary questions pause recognition during playback.
-**Diagnostics** (⇧⌘D) exports existing owner revisions, actions/refusals, and
-Learning transition history, exact selected/run plans and the displayed raw camera
-frame without another event stream. PNG and original pixel sidecars retain capture
-identity and hash; a frozen frame is not relabeled as a fresh capture.
-
-For agent inspection, run `python3 Scripts/inspect_running_app.py --output /tmp/plotter-inspection --export-diagnostics`.
-The output directory must be new. This captures the current native window and
-Accessibility state, invokes only the existing diagnostic export, verifies its
-process identity and raw pixels, and snapshots existing controller/archive records.
-Use `--pid` if multiple copies run. `--samples 12 --interval 5` retains a bounded
-sequence of timestamped inspection frames during a run. It neither starts/restarts
-the app nor issues motion; missing permissions, absent app and stale exports are
-reported explicitly. Native pixels and Accessibility require an unlocked macOS
-console session even when both permissions are granted. A confirmed lock skips
-capture/export and asks you to unlock the existing desktop; the inspector never
-unlocks or activates the app. Exit status is 0 only when every requested sample is complete,
-2 when no native sample is complete, and 3 for partial inspection or export failure;
-partial evidence remains in the output directory. With `--export-diagnostics`, each
-sample requires a fresh, process-matched v2 export. An export with no displayed
-camera frame succeeds and explicitly records that raw pixels are unavailable.
-Samples are not a completed drawing reconstruction.
-
-Presentation zoom is available after Exercise 1.2. Zoom, pan, and **Fit Learned Plotter
-Bounds** change only the view transform. They never change camera-pixel evidence,
-frame identity, or calibration authority.
-
-The exact operating sequence is defined by
-[Discovery and Observed-Trial Protocol](docs/DISCOVERY_AND_OBSERVED_TRIAL_PROTOCOL.md).
-
-## Mechanical authority
-
-`MachineController` owns serial state, direct admission checks, command
-serialization, settlement, and sticky ambiguity. `RunInterpreter` owns the one
-active logical operation. The UI issues typed intent but cannot weaken either
-owner.
-
-Applicable motion requires the direct facts consumed by the request: a selected
-responsive session, current Motion authorization, recognized controller state,
-compatible pins and context, current MPos when required, single-operation
-ownership, and no sticky ambiguity. Manual direction controls do not additionally
-depend on camera, Vision, Learning state, current-camera calibration, or a
-visually confirmed pen pose.
-
-The application does not home, reset the controller, write firmware settings,
-or treat entered bounds, a Learning Path stage, or model confidence as motion
-authority. Connect never clears an alarm implicitly; only the explicit,
-limit-aware **Clear Alarm** action can send one guarded `$X` request.
-
-Controller `ok` proves acceptance only. Motion completes after fresh Idle and
-final MPos. Every production pose comparison uses attributable controller
-evidence and the shared 1 mm Euclidean settlement policy. Unknown post-write
-state is sticky and is never automatically resent.
-
-## Sparse tip calibration
-
-Exercise 1.3 derives a bounded rectangle from the accepted Drawing Boundary with
-a 10 mm safety inset. Until paper coverage and visibility are separately known,
-the bootstrap rectangle is reduced symmetrically around its center. It must
-retain at least 10 mm usable span on each axis.
-
-Five Pen-Up cap samples use the normalized cross `C`, `X−`, `Y+`, `X+`, `Y−`.
-Each LIVE sample requires exactly three strictly newer compatible exact
-inspection frames with one accepted unambiguous cap per frame and no more than
-2 px maximum pairwise cap-centroid spread. The newest third frame and its cap
-measurement become evidence; geometry is not averaged, and the preliminary
-freshness boundary is not evidence. SIMULATED geometry is separate nonphysical
-evidence and does not prove live stability.
-The first three fit an affine machine-to-cap calibration; the last two are
-independent holdouts. Both holdouts must pass before a weighted all-five refit
-can be explicitly accepted as `MachineCameraRegistration`. The visible pen
-cap is not the hidden paper-contact point.
-
-Exercise 1.4 previews a paper working rectangle inside the measured machine
-Boundary. **Edit Drawing Region** lets the operator move and resize it on retained
-video before marking; **Smaller** can bring initially offscreen handles into view.
-Its cap-map projection is approximate because tip offset is still unknown.
-Apply retains the chosen extent without adding a Learning step
-or granting paper-coverage authority. Each axis must span at least 25 mm.
-One supervised **Draw Four Calibration Circles** action freezes that geometry.
-There is no center circle. The four 2 mm-radius circle centers are the selected
-working-rectangle corners at
-`minX + 10 mm`, `minY + 10 mm`,
-`maxX − 10 mm`, and `maxY − 10 mm`. Every circle outline therefore remains 8 mm
-clear of its adjacent working-rectangle edges. Video Settings independently shows
-or hides **Machine Boundary** and **Drawing Region**, both visible by default.
-The region is the selected paper working extent; calibration circles appear for
-preparation/review without another persistent inset rectangle. The later Border
-exercise retains its actual plan and observed evidence.
-Exercise 1.3 retains its separate existing ±24 mm camera-calibration spacing. One
-exercise attempt and one stoppable operation draw the four circles in canonical
-evidence-slot order. For every circle the app travels and settles Pen Up at the
-intended position, retains its exact pre-mark frame/cap/controller evidence,
-moves Pen Up to the circle start, lowers and settles using the current Pen
-Interaction profile, draws one closed 16-chord circle of 2 mm radius at 500 mm/min
-or the lower controller-reported ceiling, then raises and settles Pen Up before
-any inter-circle travel.
-There are exactly 64 circle chords and no connecting Pen-Down strokes during
-calibration. Exercise 2.1 draws the physical Drawing Border through the
-four accepted circle centers as one closed drawing plan.
-
-Only after the fourth circle does the app return Pen Up to the rectangle center,
-require Idle/final-MPos settlement, revalidate the current camera/cap
-applicability, and capture one newer exact frame. That exact frame is frozen
-unchanged for all four clicks. Accepting the resulting pen-tip calibration makes the four
-circle centers its applicability rectangle. New selected-region calibration
-retains the outer working extent for Drawing placement and sheet confirmation;
-historical calibrations retain their previous Boundary-based region. The target evidence contract permits the
-registration's inferred affine projection outside its inset applicability
-rectangle only for diagnostic presentation; that extrapolation cannot support
-attributable camera/ink evidence without newly validated applicability.
-An outside-applicability plan can execute but invokes no Vision and records
-zero verified strokes as non-attributable. At `DOC-01`, extrapolated run geometry
-could incorrectly become attributable; completed `FIX-01` established the
-current evidence boundary. Exercise 1.4 does not
-change zoom, pan, preferred zoom, or viewport focus
-automatically; manual presentation transforms remain operator controlled.
-
-Exercise 1.1 retains its Up → Down → Up sequence. Its Up and Down
-steps expose sliders displaying the current settings, seeded at `S40` and
-`S760` for a fresh session; **Confirm Pen Up** or **Confirm Pen Down** accepts the
-currently displayed value for that physical position.
-Those are mutable current settings, not one fixed
-calibration for an entire run. Repeating the existing exercise at another
-position may select different values, and the exercise evidence retains the
-actual value plus the controller outcome, timestamp, and current MPos when each
-is available for later learning. Refusal, ambiguity, or unavailable MPos stays
-explicit and keeps the matching confirmation action visible. It does not create a separate servo-
-calibration entity.
-
-A complete commanded actuation plus its settlement is controller evidence;
-only attended observation can prove that the physical pen cleared or reached
-the paper.
-
-The UI shows click count and all collected markers. Click order has no semantic
-meaning. After the fourth click, the app projects all four known corner machine
-positions through the current `MachineCameraRegistration`, centers projected
-and clicked point sets to remove their common cap-to-tip translation, evaluates
-all 4! one-to-one assignments, and selects the minimum total squared pixel
-distance with canonical calibration-position order as the exact-tie break.
-There is no click-distance or ambiguity threshold. **Undo Last Click** or
-**Clear Clicks on This Frame** changes only same-frame click evidence and causes
-no motion, ink, redraw, frame capture, zoom, or pan.
-
-The app constructs a direct affine pen-tip calibration from all four accepted
-observations first. Constant camera-pixel correction on the accepted cap map is
-used only when affine construction itself throws. All-corner residuals, RMS,
-covariance, and uncertainty remain diagnostics; their magnitude never rejects
-a model or blocks proposal creation. Exercise 1.4 has no holdouts and numerical
-fitting cannot request paper replacement or route to a no-redraw recovery.
-The fourth valid click atomically commits `TipCameraRegistration` and makes
-Exercise 2.1 current. A separate action appears only to retry a failed atomic commit.
-
-Exercise 1.4 therefore means the pen-tip calibration is ready within its
-recorded applicability. Exercise 2.1 validates that calibration once: the app previews the
-predicted cyan Drawing Border before motion, then shows observed white ink and orange
-residuals after Vision and retains that exact-frame comparison for later review.
-It does not claim a generally trained adaptive model. It does permit direct
-placed-vector drawing with the current map; automated coverage selection,
-candidate model fitting, and an accepted typed readiness assessment remain
-Roadmap work.
-
-An uncertain circle chord, Pen Down/Up outcome, or motion outcome blacklists
-that circle center/radius on the current paper and stops the workflow. Possible ink never causes automatic
-retry, redraw, resend, or continuation. Paper replacement is recorded only for
-an actual replacement or as the existing possible-ink recovery, never because
-of numerical fitting.
-
-## Tip authority and persistence
-
-`ToolContactObservation` is immutable evidence. It binds intended and settled
-machine poses, controller context, the 2 mm-radius/16-chord/100 mm/min-capped mark geometry, the
-actual current Down/Up actuation values, Pen Down/Up outcomes, tool and paper
-identities, exact pre/post frames, cap-map checks, asserted camera point,
-pointing uncertainty, presentation-transform revision, disposition, and
-consumed algorithm/artifact revisions.
-
-`TipCameraRegistration` maps machine coordinates directly to paper-contact
-pixels. It retains the chosen model form, affine transform, diagnostic
-residuals/covariance/uncertainty, applicability rectangle, all four observation
-identities and revisions, semantic optical/machine/tool/paper identities, and
-accepted revision. A diagnostic cap-to-tip pixel difference at one pose is not
-a durable camera-independent tool vector.
-
-`AcceptedLearningPathCheckpoint` is the atomic accepted-prefix envelope, including
-its machine and `AcceptedTipCalibrationCheckpoint` components. Tip authority
-is composed back into current authority after a matching read-only controller-
-context probe and a current frame with the same camera device and semantic
-optics. An ordinary binary replacement, process restart, or capture-session
-restart retains accepted Learning; it cannot establish current physical position.
-An unpowered carriage may move under gravity without changing MPos. Use
-**Re-establish Position from Camera** with the same camera and settled Pen Up
-before calibrated automatic drawing. The exact-frame cap observation either
-verifies the position or coherently rebases a supported translation without
-motion, new marks or Learning replay. Paper identity is split into a
-replaceable `PaperInstanceRevision` and the support/stock/contact-height
-`PaperContactPlaneRevision`. A new sheet explicitly placed on the unchanged
-contact plane rotates only the instance, clears sheet coverage and ink-specific
-state, and retains the pen-tip calibration. A changed contact plane rotates both and
-invalidates tip authority. Known pixel
-transforms and explicitly recovered machine-coordinate
-rebases may derive rebased authority with propagated uncertainty; a different
-camera device or semantic optical configuration and unknown
-optical, geometry, coordinate, tool, contact-profile, or LIVE/SIMULATED changes
-invalidate or quarantine it as defined by the Product Contract.
-
-A frame hash and metadata prove provenance only. Durable reprocessing requires
-a content-addressed locator for archived bytes.
-
-## Drawing validation
-
-Drawing Validation requires accepted Drawing Boundary evidence and the exact current
-`TipCameraRegistration` revision. Exercise 2.1 constructs one closed Drawing Border
-polyline through the four accepted circle centers, projects that exact drawing
-plan through the registration, and owns its own:
-
-- local pre-frame baseline and Pen-Up reveal MPos;
-- Drawing-Border-start travel and one drawing-plan owner for four orthogonal edges;
-- Pen-Up return to the same reveal pose;
-- strictly newer post-frame;
-- generic black/new-ink observation and residual.
-
-No Stage 1 scene artifact is reused as the Stage 2 baseline or observation pose.
-An attributable observed frame may become future refinement evidence, but it
-cannot silently promote a model. Ambiguous motion or possible ink never causes
-an automatic redraw.
+**Use Saved Learning** applies a compatible retained package. **Re-establish
+Position from Camera** revalidates position with the same camera and settled
+Pen Up. **New Sheet — Same Contact Plane** requires fresh coverage confirmation.
+**Contact Plane Changed** invalidates dependent tip authority.
+[Learning checkpoint and applicability contract](docs/PRODUCT_CONTRACT.md#applicability-and-durable-checkpoints)
 
 ## Drawing on the plotter
 
-**Active Learning** in the Drawing panel prepares a sealed coverage experiment of
-32 training lines and 16 reserved holdouts across four regions and four signed
-axis directions. Review and Run each suggested line; after terminal review use
-Prepare Next Drawing, then Next Experiment Trial. The software selects informative
-remaining locations, fits bounded spatial/direction cross-track candidates, and
-shows training and holdout comparisons. It resumes the same experiment from the
-drawing archive. Failed or ambiguous trials stop selection. Candidates remain
-diagnostic; automatic batch execution, corrected physical holdouts, and explicit
-model acceptance are still required before adaptive drawing readiness.
+Open **Drawing** to place a received revision or select a catalog drawing.
+**Pen & Material** sets the applicable ink width. Inspect the placed plan over
+the video and confirm that the current sheet covers the working extent.
+**Position Drawing** moves or scales the artwork frame. **Draw frame**
+adds planned ink along that frame. With current calibration, Drawing Border
+validation, sheet coverage and motion authorization, choose **Draw**. The
+run retains the plan, controller chronology and available observation evidence.
+The separate **Active Learning** workflow retains training and held-out trials
+for diagnostic model comparison.
+[Drawing contract](docs/PRODUCT_CONTRACT.md#direct-drawing-studio-boundary)
 
-Open the Portrait Studio application to import or capture a photo and develop a drawing.
-Explore, Prune, Rank and Fit & deploy are stages of the same Flow Edge workflow.
-Studio autosaves the artist's choices and adjustments. Send a selected revision
-to AdaptivePlotter to place it. Later edits leave that revision and its run evidence intact.
-
-Drawing also accepts the 11 deterministic catalog producers: line, polyline,
-rectangle, square, triangle, regular polygon, circle, ellipse, star, pyramid and
-elephant. **Pen & Material** identifies the applicable ink width; explicit material
-measurement and detail adaptation operate in Drawing, outside algorithm tuning.
-With current calibration, place the target on the video, resize it, rotate it,
-and inspect the same exact plan in Drawing and on the video. The complete artwork
-frame stays inside the current working region; Center aligns that authored frame
-including its margins, and Fit changes scale. Curves are deterministically tessellated before
-execution. Running still requires completed Exercise 2.1 validation, the current
-calibration, paper coverage, and explicit motion authorization. Learning
-completion does not establish adaptive training.
-
-The normal **Drawing Region** outline represents the admitted paper working
-extent inside the machine Boundary. **Position Drawing** temporarily replaces
-that outline with the artwork frame for body movement and uniform corner resizing;
-Apply or Cancel restores the paper extent while artwork retains its own placement.
-The edit control remains discoverable and explains unavailable prerequisites.
-**Fit Machine Boundary** and **Show Full Video** change only viewport framing,
-respect edit/frame locks, and never run automatically or change geometry.
-Paper is a separate operator fact: **Sheet Covers Target** binds the current sheet
-and exact frame to the full admitted working extent, which must be visible before
-confirmation. Hiding a guide does not revoke accepted coverage or alter a plan. **New Sheet — Same Contact
-Plane** preserves accepted calibration and completed Learning but requires fresh
-exact-frame coverage confirmation. Select **Draw frame** (initially off) only
-when this ordinary drawing should ink its independently placed artwork frame first.
-Guide visibility is independent of this ink option. **Contact Plane Changed** invalidates dependent tip calibration
-while retaining unrelated valid machine/camera Learning. If only active
-calibration was lost, **Use Saved Learning** can reapply a compatible retained
-package after its initial startup application.
-
-`DrawingPlanner` applies strict containment within the current working region to
-ordinary artwork, calibration and metric targets. Its immutable plan preserves
-separate strokes and checkpoints. `RunInterpreter` owns Pen-Up travel, lowering,
-every finite drawing segment, raising, Stop, and checkpoint progress as one
-operation. A completed run returns to the preselected observation pose, captures
-a newer exact frame, compares arbitrary planned polylines with new ink, and
-retains intended, observed, and residual overlays for review. Refusal,
-cancellation, ambiguity, or possible ink is terminal and never redraws.
-
-Drawing admission uses `DrawingRegionContainmentPolicy` with numerical epsilon;
-controller settlement uses the separate `MachinePositionAcceptancePolicy`.
-Representable Pen-Up moves between strokes are commanded even when their length
-is within settlement tolerance.
-
-Drawing Border validation and later run evidence are stored in a checksummed,
-append-only archive with fixed predeclared roles: ordinary drawing, training,
-reserved holdout, or evaluation holdout. These records may feed later model
-estimation, but they do not themselves promote a model. A typed readiness schema
-exists; no current workflow emits **Adaptive drawing ready** without all of its
-future declared coverage/model-comparison/holdout requirements.
+An outside-applicability plan can execute but invokes no Vision and records
+zero verified strokes as non-attributable. At `DOC-01`, extrapolated geometry
+could incorrectly become attributable. `FIX-01` established the current boundary.
+[Observation and comparison protocol](docs/DISCOVERY_AND_OBSERVED_TRIAL_PROTOCOL.md)
 
 ## Workbench and evidence
 
-The plotter window contains the video/simulation canvas and five dockable panels.
-Use **View** to show or hide Guided Learning, Video Settings, Motion, Active Learning
-or Drawing. Panels fill right, left, lower-right, then lower-left. A fifth replaces
-the oldest. Native dividers resize them.
-The far-right red **Achtung!** retains current typed Stop requests with all
-panes hidden. Motion displays coherent controller reports at about 5 Hz while
-visible, labels stale/disconnected values, and separates commanded pen state
-from reported values and historical outcomes.
+Stop and Voice stay in the toolbar when the Learning panel is hidden. Video
+Settings owns camera selection, viewport and scene overlay controls. Fit,
+zoom and pan change the visible camera rectangle. Controller acceptance,
+Idle/final MPos, camera pixels, Vision inference and operator assertions are
+separate facts. Only observed ink verifies a mark. Uncertain motion or
+possible ink requires explicit recovery and never triggers an automatic redraw.
+[Product contract](docs/PRODUCT_CONTRACT.md)
 
-Video Settings combines camera selection, adjacent Refresh, scene-analysis
-frames per second, viewport zoom/drag/region lock, and exactly two readable
-one-column global overlay cards: **Pen cap** and **Armature envelope**. Each card
-keeps persistent On/Off preference separate from typed status, reason, region,
-cadence, exact analyzed frame, and result age. The armature envelope is inferred
-from the detected cap and is not independently segmented. Selecting either
-overlay directly keeps bounded newest-only analysis running; there is no
-separate Analyze/Resume control.
-Automatic overlay computation does not dim, badge, or pause preview
-publication. A completed overlay remains visible over its matching displayed
-frame with its completed status while the next frame is analyzed, then the
-displayed-frame/overlay pair is replaced atomically. Entering or leaving
-Learning and other compatible presentation-context changes preserve the exact
-effective visible camera-pixel rectangle, including when Exercise 1.3 publishes
-learned fitted bounds; a source or camera-configuration change still resets it.
-Explicit Full, Fit, zoom, and pan actions remain authoritative. Exercise 1.4
-sparse-mark actions never change viewport zoom, pan, fitted region, preferred
-zoom, or focus. Locking the viewport admits only that camera-pixel subregion to
-generic scene-analysis scans without cropping or rewriting the exact stamped
-frame, and Exercise 1.3 does not rewrite that lock. A generic viewport region never
-constrains calibration or observed-trial measurements, and full-frame lock is
-canonicalized to default unlocked analysis.
+**Diagnostics** (⇧⌘D) exports owner revisions, transition and refusal history,
+selected/run plans and the displayed raw pixels when available. To inspect an
+existing native session:
 
-**Capture Pen Cap** freezes the current video frame for one click on the cap or
-its tape. Initial capture precedes Pen Up/Down calibration; later captures sit
-beside Guided Learning and remain available with Learning off. Changing appearance
-preserves accepted Pen/Boundary learning, while genuinely changed optical geometry
-requires only its dependent calibration. The detector uses compatible position
-predictions to search observed pixels. Transient cap loss keeps a settled workflow
-looking; completed four-mark evidence remains available for clicking and fitting.
-The two global overlays are **Pen cap** and **Armature envelope**.
+```sh
+python3 Scripts/inspect_running_app.py --output /tmp/plotter-inspection --export-diagnostics
+```
 
-Overlay preferences are operator-owned persisted choices. Camera lifecycle,
-workflow activity, errors, stale frames, suspension, and load shedding change
-status or renderability, never the selection. Scene, workflow, and simulator
-results have separate owners and are composed only when their frame and camera
-configuration exactly match. Stage 2 intended geometry, observed ink, and
-residuals are required contextual evidence rather than global toggles.
-
-The toolbar owns controller selection, Connect/Disconnect, Enable Motion, and
-compact status. Exercise Start, choices, Cancel, Stop, Restart, Redo, and Record
-Another Attempt stay with the exercise. A settled failed or cancelled attempt
-keeps Restart on its own review row but does not replace the next unmet exercise
-or its Start control. Buttons show a depressed press, pending spinner, and
-accepted/refused result. Repeated clicks cannot queue another in-flight request.
-Yes/No and ordinary commands use neutral system colors; Stop has a separate
-symbol and orange styling. Speech responses use the same current typed requests.
-Servo sliders edit locally and send the selected value on release; Confirm
-stays visible with its reason while the setpoint settles.
-
-Manual X distance, Y distance, and feed remain editable text fields initialized
-to 50 mm, 50 mm, and 500 mm/min. After Motion is enabled, camera, Vision,
-Learning, current-camera calibration, and visually confirmed pen pose do not
-disable the direction controls.
-
-Evidence claims remain separate:
-
-- build/test output is automated software evidence;
-- simulator output is deterministic nonphysical evidence;
-- controller acceptance and Idle/MPos are controller evidence;
-- a frame is exact captured-pixel evidence;
-- Vision geometry is an inference;
-- a click is an explicit operator assertion;
-- only observed physical ink proves a physical mark.
+Use a new output directory. Add `--pid` when multiple copies run or
+`--samples 12 --interval 5` for timestamped samples. The inspector reads the
+existing process and records partial evidence on failure. Native window and
+Accessibility capture require an unlocked console with the relevant permissions.
+Exit status is 0 for complete reports, 2 for no native sample and 3 for partial
+inspection or export failure.
+[Native diagnostic boundary](docs/SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md#runtime-owners)
 
 ## Portrait Studio development baseline
 
-`portrait-studio-baseline-2026-10-11` is the local annotated reference for the
-embedded Studio before separation. Its production source and package topology
-are unchanged from `ffd0c6c5a46d24c8e557535fae750ab84c7bf0ef`; the baseline
-adds documentation and comparison tests. The tag was created after review and
-validation at `035e922c7171abff540865c2261e7cad613f318a`, without publishing it or replacing the running app. The tagged commit
-is a reproducible software reference, not physical or native-interaction acceptance.
+`portrait-studio-baseline-2026-10-11` pins the embedded Studio before separation.
+Its production source matches `ffd0c6c5a46d24c8e557535fae750ab84c7bf0ef`.
+The baseline tests freeze the input hash, ordered geometry and program content
+hashes for Flow Edge, Contour and Sketch. Flow Edge is the current UI renderer.
 
-Flow Edge is the current portrait renderer. The tagged historical state also
-contains Contour and Sketch and predates the shared module extraction. Their frozen
-kernel comparisons remain useful regression references without making them current
-UI paths. The current owners and training loop are described in the
-[package topology](docs/SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md#package-topology)
-and [Studio guide](docs/PORTRAIT_STUDIO.md). Remaining human and performance acceptance
-is [Roadmap work](docs/ROADMAP.md#portrait-studio-remaining-acceptance).
-
-Run the frozen renderer comparison in the checkout under test:
-
-```bash
+```sh
 make portrait-baseline-check
 ```
 
-`PortraitBaselineTests` constructs `portrait-baseline-integer-face-96x128-v1`
-from integer grayscale bytes. It bypasses image decoding, Vision, cameras and
-user libraries. Each artist uses its native Balanced preset, front pose, a fixed
-0.4 mm nominal pen profile and a 75 by 100 field. The test freezes the input
-SHA-256, exact ordered stroke/point counts and `DrawingProgram.contentHash`,
-which includes canonical double geometry, IDs, style and provenance. It also
-checks repeatability. This covers this fixture and preset, not all photos,
-parameters, capture behavior, likeness or physical ink.
-
-The input grayscale-byte SHA-256 is
-`2493f5340ca94eb682cf54869c9d6ed85cdd9e8515fecb625175108eb1b66cdb`.
-Frozen expected outputs are:
-
-| Artist | Strokes | Points | Exact program SHA-256 |
-| --- | ---: | ---: | --- |
-| Flow Edge | 6 | 561 | `f25cf16b4a21f9f5fbf12cd125ac919fcf42a089728fe2066b2e7c365cbe603c` |
-| Contour | 12 | 181 | `9f0065a14f51efb4784030af95742604beae7e4efea46c4307a4fd7bab3ff529` |
-| Sketch | 8 | 73 | `0ddd07660e46aab1fb2c3b9c729a29d110852b6d9ff91c4cebc049c54f4b9042` |
-
-For a reviewable before/after comparison, check out the tag into a separate
-worktree and run the same target there and in the candidate checkout with distinct
-absolute `PORTRAIT_BASELINE_OUTPUT` directories. The target exports the input
-PGM, native options, complete program JSON and reports for all three artists:
-
-```bash
-PORTRAIT_BASELINE_OUTPUT=/absolute/path/to/baseline-output make portrait-baseline-check
-PORTRAIT_BASELINE_OUTPUT=/absolute/path/to/candidate-output make portrait-baseline-check
-diff -ru /absolute/path/to/baseline-output /absolute/path/to/candidate-output
-```
-
-The two commands run in their respective checkouts, one Swift executor at a time.
-Use fresh output directories and record `swift --version`, `sw_vers` and commit
-IDs beside the receipts. The recorded baseline toolchain is Apple Swift 6.1.2,
-macOS 15.8.1, x86_64, debug. Cross-toolchain or cross-architecture equality is
-unverified; investigate numerical drift without weakening the tagged reference.
-Exports regenerate observed output only: no command overwrites the expected
-hashes. A behavior change requires an explicit reviewed baseline revision, an
-explained geometry/provenance diff and new expected values; extraction alone
-must preserve the original values. Retain old baseline tags and source history.
-
-Repository acceptance additionally runs `make docs-check`,
-`make quick-test` and `git diff --check` through Blackdog.
-The separate [attended runbook](docs/ATTENDED_HARDWARE_RUNBOOK.md#6-portrait-studio--two-distinct-physical-plans)
-owns camera, operator and physical evidence; these software commands do not launch
-an app or establish that evidence.
+For before/after comparisons, set `PORTRAIT_BASELINE_OUTPUT` to distinct absolute
+directories in the tagged and candidate worktrees. The command exports the PGM,
+options, programs and reports. Use one test executor at a time and record commit,
+Swift and macOS versions. The baseline used Apple Swift 6.1.2, macOS 15.8.1,
+x86_64 and debug. The tagged results cover the fixed image and preset.
+[Current package topology](docs/SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md#package-topology)
 
 ## Build, test, and launch
 
@@ -603,28 +190,11 @@ observed-ink validation is implied. See [Current Evidence](docs/CURRENT_EVIDENCE
 
 ## Authoritative documents
 
-- [Document Routing](docs/INDEX.md) — exhaustive document inventory, authority,
-  and task-specific selection rules.
-- [Product Contract](docs/PRODUCT_CONTRACT.md) — product semantics, authority,
-  safety, evidence, calibration applicability, and Stage 2 dependency boundary.
-- [Discovery and Observed-Trial Protocol](docs/DISCOVERY_AND_OBSERVED_TRIAL_PROTOCOL.md)
-  — exact operating sequence and recovery.
-- [Learning Path Button Transitions](docs/LEARNING_PATH_BUTTON_TRANSITIONS.md) —
-  exact current control-to-state interaction map.
-- [Architecture](docs/SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md) — package and
-  runtime ownership as currently implemented.
-- [Episode Architecture Vocabulary](docs/EPISODE_ARCHITECTURE_VOCABULARY.md) —
-  sole target type-name and relationship definitions.
-- [Episode Architecture Execution Plan](docs/EPISODE_ARCHITECTURE_EXECUTION_PLAN.md)
-  — sole target architecture, migration ledger, observability contract, and
-  deletion/continuation gates.
-- [Attended Hardware Runbook](docs/ATTENDED_HARDWARE_RUNBOOK.md) — explicitly
-  authorized, attended physical verification.
-- [Current Evidence](docs/CURRENT_EVIDENCE.md) — what is actually verified.
-- [Roadmap](docs/ROADMAP.md) — unfinished work only.
-
-Git history and Blackdog replay artifacts preserve implementation history. They
-are not current product authority.
+Start at [Document Routing](docs/INDEX.md) for the product, operator, architecture
+and evidence authorities. The [Roadmap](docs/ROADMAP.md) lists unfinished work.
+[Current Evidence](docs/CURRENT_EVIDENCE.md) records verified outcomes.
+[Attended Hardware Runbook](docs/ATTENDED_HARDWARE_RUNBOOK.md) defines human-attended
+validation.
 
 ## Development contract
 

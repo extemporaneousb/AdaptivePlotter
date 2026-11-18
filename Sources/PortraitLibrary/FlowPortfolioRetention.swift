@@ -15,7 +15,104 @@ struct FlowPendingRetainedWrite: Sendable {
   var authoredCommitted = false
 }
 
+struct FlowPreparedDrawing {
+  let retentions: [DrawingLibraryPreparedRetention]
+  let publicationAssets: FlowRetainedAssets?
+}
+
+struct FlowRetainedAssets {
+  let blobs: Set<FlowPortfolioBlob>
+  let supportDigests: Set<ExchangeDigest>
+  let capsuleIDs: Set<UUID>
+  let assets: [DrawingLibraryClosureAsset]
+}
+
 extension FlowPortfolioStore {
+  @discardableResult package func applyPrune(candidateID: UUID, action: FlowPruneAction,
+    indices: [Int] = [], modelID: String? = nil, inheritedFromRevisionID: UUID? = nil,
+    probabilities: [Double]? = nil, threshold: Double? = nil, policy: String? = nil) async throws -> FlowPortfolioPruneRevision {
+    let value = try candidate(candidateID), prior = state.latestPrune(candidateID: candidateID)
+    guard Set(indices).count == indices.count, indices.allSatisfy({ (0..<value.strokeCount).contains($0) }) else {
+      throw FlowPortfolioError.invalid("Pruning must name distinct original stroke indices.")
+    }
+    var removed = Set(prior?.removedIndices ?? []), affected = Set(indices)
+    var undo = prior?.undoOperationIDs ?? [], redo = prior?.redoOperationIDs ?? []
+    var operationID: UUID?
+    let id = UUID()
+    switch action {
+    case .remove:
+      guard modelID == nil, !affected.isEmpty, affected.isDisjoint(with: removed) else {
+        throw FlowPortfolioError.invalid("Removal must name visible lines and be attributed to the human.")
+      }
+      removed.formUnion(affected); undo.append(id); redo = []
+    case .restore:
+      guard modelID == nil, !affected.isEmpty, affected.isSubset(of: removed) else {
+        throw FlowPortfolioError.invalid("Restoration must name removed original lines.")
+      }
+      removed.subtract(affected); undo.append(id); redo = []
+    case .modelProposal:
+      guard prior == nil, let modelID, !modelID.isEmpty else {
+        throw FlowPortfolioError.invalid("A learned mask is the initial proposal, before human pruning.")
+      }
+      guard let probabilities, probabilities.count == value.strokeCount,
+        probabilities.allSatisfy({ $0.isFinite && (0...1).contains($0) }),
+        let threshold, threshold.isFinite, (0.5...1).contains(threshold), policy == "threshold-keep-one-v1" else {
+        throw FlowPortfolioError.invalid("Learned pruning requires its exact probabilities, threshold and policy.")
+      }
+      var proposed = Set(probabilities.indices.filter { probabilities[$0] >= threshold })
+      if proposed.count == probabilities.count, let keep = probabilities.indices.min(by: { probabilities[$0] < probabilities[$1] }) { proposed.remove(keep) }
+      guard proposed == affected else { throw FlowPortfolioError.invalid("Learned mask differs from its retained inference policy.") }
+      removed = affected; undo = []; redo = []
+    case .inheritedSelection:
+      guard prior == nil, modelID == nil, let inheritedFromRevisionID,
+        let inherited = state.pruneRevisions.first(where: { $0.id == inheritedFromRevisionID }),
+        let parent = state.candidates.first(where: { $0.id == inherited.candidateID }),
+        parent.programHash == value.programHash, parent.sourceID == value.sourceID,
+        inherited.removedIndices == affected.sorted() else {
+        throw FlowPortfolioError.invalid("An inherited selection requires the exact earlier drawing and mask.")
+      }
+      removed = affected; undo = []; redo = []
+    case .completeTarget:
+      guard indices.isEmpty, modelID == nil else { throw FlowPortfolioError.invalid("A completed target is an explicit human judgment of the current mask.") }
+      affected = []
+    case .undo, .redo:
+      guard indices.isEmpty, modelID == nil else { throw FlowPortfolioError.invalid("Undo and redo select their recorded operation automatically.") }
+      let targetID = action == .undo ? undo.popLast() : redo.popLast()
+      guard let targetID, let target = state.pruneRevisions.first(where: { $0.id == targetID && $0.candidateID == candidateID }),
+        target.action == .remove || target.action == .restore else { throw FlowPortfolioError.unavailable("There is no edit to undo or redo.") }
+      operationID = targetID; affected = Set(target.affectedIndices)
+      let shouldRemove = (target.action == .remove) == (action == .redo)
+      if shouldRemove { removed.formUnion(affected) } else { removed.subtract(affected) }
+      if action == .undo { redo.append(targetID) } else { undo.append(targetID) }
+    }
+    // An empty target is valid curation evidence; export refuses it as a plot.
+    let revision = FlowPortfolioPruneRevision(id: id, createdAt: Date(), candidateID: candidateID,
+      parentRevisionID: prior?.id, action: action, affectedIndices: affected.sorted(), removedIndices: removed.sorted(),
+      modelID: modelID, operationID: operationID, inheritedFromRevisionID: inheritedFromRevisionID,
+      historicalRecord: nil, probabilities: probabilities, threshold: threshold, policy: policy, undoOperationIDs: undo, redoOperationIDs: redo)
+    let isHumanEdit = action != .modelProposal && action != .inheritedSelection
+    if isHumanEdit {
+      let began = DispatchTime.now().uptimeNanoseconds
+      _ = try await captureFeatures(candidateID: candidateID, id: revision.id, removedIndices: revision.removedIndices)
+      DrawingLibraryDiagnostics.shared.recordDuration("prune.features", since: began)
+    }
+    var next = state; next.pruneRevisions.append(revision)
+    if isHumanEdit {
+      next.currentCandidateID = candidateID; next.selectedSourceID = value.sourceID
+      next.currentRoundID = value.roundID; next.currentPruneRevisionID = id
+    }
+    if isHumanEdit && removed.count < value.strokeCount {
+      let began = DispatchTime.now().uptimeNanoseconds
+      let prepared = try await prepareDrawing(candidateID: candidateID, revision: revision, next: &next,
+        bundlesPublicationAssets: true)
+      DrawingLibraryDiagnostics.shared.recordDuration("prune.prepare", since: began)
+      let commitBegan = DispatchTime.now().uptimeNanoseconds
+      try await commitPrepared(prepared, next: next)
+      DrawingLibraryDiagnostics.shared.recordDuration("prune.commit", since: commitBegan)
+    } else { try await commit(next) }
+    return revision
+  }
+
   package func retainedDrawing(candidateID: UUID, revisionID: UUID? = nil) async throws -> Drawing {
     guard let candidate = state.candidates.first(where: { $0.id == candidateID }) else { throw FlowPortfolioError.unavailable("Choose a drawing first.") }
     let revision = revisionID.flatMap { id in state.pruneRevisions.first { $0.id == id && $0.candidateID == candidateID } }
@@ -33,18 +130,16 @@ extension FlowPortfolioStore {
     return try await storage.library.drawing(reference)
   }
 
-  /// Parent and child receive exact refs before one common publication commits
-  /// their geometry, dependencies and the domain action together.
+  /// Prepare exact parent and child refs before publishing their domain action.
   func prepareDrawing(candidateID: UUID, revision: FlowPortfolioPruneRevision?, next: inout FlowPortfolioSnapshot,
-    publicationAssets: [DrawingLibraryClosureAsset] = []) async throws -> [DrawingLibraryPreparedRetention] {
+    bundlesPublicationAssets: Bool = false) async throws -> FlowPreparedDrawing {
     pinCandidate(candidateID); defer { unpinCandidate(candidateID) }
     guard let index = next.candidates.firstIndex(where: { $0.id == candidateID }) else { throw FlowPortfolioError.unavailable("Drawing unavailable.") }
     let candidate = next.candidates[index]
     let existing: DrawingRef?
     if let revision {
       let prior = state.latestPrune(candidateID: candidateID)
-      // Reuse an exact retained revision when the explicit membership target did
-      // not change. This does not infer identity from geometry equality.
+      // Only an unchanged membership target can reuse the prior revision.
       existing = revision.drawing
         ?? (revision.removedIndices.isEmpty ? candidate.drawing : nil)
         ?? (prior?.removedIndices == revision.removedIndices ? prior?.drawing : nil)
@@ -54,7 +149,7 @@ extension FlowPortfolioStore {
       if let revision, let revisionIndex = next.pruneRevisions.firstIndex(where: { $0.id == revision.id }) {
         next.pruneRevisions[revisionIndex].drawing = existing
       } else { next.candidates[index].drawing = existing }
-      return []
+      return .init(retentions: [], publicationAssets: nil)
     }
     try await restoreHistoryCandidate(candidateID)
     if candidate.drawing == nil, temporaryDrawings[candidateID] == nil,
@@ -69,8 +164,7 @@ extension FlowPortfolioStore {
       temporaryDrawings[candidateID] = prepared
       if let input { drawingInputs[candidateID] = input }
     }
-    // A retained base already owns its exact input closure. Re-supplying the
-    // hot generation input only copies those same photo/raster assets again.
+    // The retained base already supplies its input closure.
     let closure: DrawingLibraryRetainedClosure = candidate.drawing == nil
       ? (drawingInputs[candidateID].map { DrawingLibraryRetainedClosure(input: $0) } ?? .empty) : .empty
     var prepared: [DrawingLibraryPreparedRetention] = []
@@ -95,23 +189,30 @@ extension FlowPortfolioStore {
     else if let temporary = temporaryDrawings[candidateID] { drawing = temporary }
     else if let historical = try await historicalDrawing(candidateID) { drawing = historical }
     else { throw FlowPortfolioError.unavailable("This generated drawing was temporary; its geometry is unavailable.") }
-    let retained: DrawingLibraryPreparedRetention
-    if drawing.reference == nil {
-      retained = try await storage.library.prepareRetention(drawing, title: candidate.title,
-        reason: revision == nil ? "chosen" : "committed-stroke-edit", closure: closure,
-        publicationAssets: publicationAssets, intent: .init(id: revision?.id ?? candidateID))
-    } else {
-      retained = try await storage.library.prepareRetention(drawing, title: candidate.title,
-        reason: revision == nil ? "chosen" : "committed-stroke-edit", closure: closure,
-        intent: .init(id: revision?.id ?? candidateID))
-    }
+    let assetsBegan = DispatchTime.now().uptimeNanoseconds
+    let publicationAssets = bundlesPublicationAssets && drawing.reference == nil
+      ? try await retainedAssets(durableAssets(next)) : nil
+    if bundlesPublicationAssets { DrawingLibraryDiagnostics.shared.recordDuration("prune.prepare.assets", since: assetsBegan) }
+    let childBegan = DispatchTime.now().uptimeNanoseconds
+    let retained = try await storage.library.prepareRetention(drawing, title: candidate.title,
+      reason: revision == nil ? "chosen" : "committed-stroke-edit", closure: closure,
+      publicationAssets: publicationAssets?.assets ?? [], intent: .init(id: revision?.id ?? candidateID))
+    if bundlesPublicationAssets { DrawingLibraryDiagnostics.shared.recordDuration("prune.prepare.child", since: childBegan) }
     prepared.append(retained)
     if let revision, let index = next.pruneRevisions.firstIndex(where: { $0.id == revision.id }) { next.pruneRevisions[index].drawing = retained.reference }
     else { next.candidates[index].drawing = retained.reference }
-    return prepared
+    return .init(retentions: prepared, publicationAssets: publicationAssets)
   }
-  func commitPrepared(_ prepared: [DrawingLibraryPreparedRetention], next: FlowPortfolioSnapshot) async throws {
-    if prepared.isEmpty {
+
+  private func retainedAssets(_ blobs: [FlowPortfolioBlob]) async throws -> FlowRetainedAssets {
+    let support = Set(featureSupportingAssets.keys), capsules = Set(featureCapsules.keys)
+    let features = try featureClosureAssets()
+    return .init(blobs: Set(blobs), supportDigests: support, capsuleIDs: capsules,
+      assets: try await storage.closureAssets(blobs) + features)
+  }
+
+  func commitPrepared(_ prepared: FlowPreparedDrawing, next: FlowPortfolioSnapshot) async throws {
+    if prepared.retentions.isEmpty {
       if next != state { try await commit(next) }
       return
     }
@@ -123,8 +224,14 @@ extension FlowPortfolioStore {
     try FlowPortfolioValidation.validate(next)
     let feedback = try await prepareFeedback(next: &next)
     let records = try graphRecords(next), publishedBlobs = durableAssets(next)
-    let assets = try await storage.closureAssets(publishedBlobs) + featureClosureAssets()
-    pendingRetainedWrite = .init(prepared: prepared, next: next, records: records, assets: assets, publishedBlobs: publishedBlobs, feedback: feedback, feedbackIntent: .init())
+    let assets: [DrawingLibraryClosureAsset]
+    if let reused = prepared.publicationAssets, reused.blobs == Set(publishedBlobs),
+      reused.supportDigests == Set(featureSupportingAssets.keys), reused.capsuleIDs == Set(featureCapsules.keys) {
+      assets = reused.assets
+    } else {
+      assets = try await retainedAssets(publishedBlobs).assets
+    }
+    pendingRetainedWrite = .init(prepared: prepared.retentions, next: next, records: records, assets: assets, publishedBlobs: publishedBlobs, feedback: feedback, feedbackIntent: .init())
     try await finishPendingRetainedWrite()
   }
   func finishPendingRetainedWrite() async throws {
@@ -141,9 +248,8 @@ extension FlowPortfolioStore {
     } else {
       _ = try await storage.library.commitRetentions(write.prepared, records: write.records, assets: write.assets)
     }
-    for record in write.records { committedRecords.insert(record.key) }
+    markPublished(write.records, assets: write.assets)
     storage.markPublished(write.publishedBlobs)
-    for asset in write.assets { featureSupportingAssets.removeValue(forKey: asset.descriptor.asset.object) }
     state = write.next; pendingRetainedWrite = nil
   }
   package func closeLibrary() async { await storage.library.closeLibrary() }

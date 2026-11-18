@@ -91,10 +91,7 @@ extension DrawingLibrary {
     }
   }
   package func publicationFiles(_ candidate: LibraryPublicationCandidate, database db: DrawingLibraryDatabase) throws -> VerifiedExchangeFiles {
-    let entries = try db.rows("SELECT f.path,f.digest,o.byte_length FROM dx_tx_file f JOIN dx_object o ON o.digest=f.digest WHERE f.transaction_id=? ORDER BY f.path", [candidate.transaction]).map { row -> LibraryExchangeStorageEntry in
-      guard let path = row[0], let hash = row[1], let size = row[2].flatMap(UInt64.init) else { throw DrawingLibraryError.invalidIdentity }
-      return .init(path: path, digest: try ExchangeDigest(hash), byteLength: size)
-    }
+    let entries = try LibraryExchangeCatalog.fileInventory(candidate.transaction, database: db)
     guard LibraryExchangeCatalog.inventoryDigest(entries) == candidate.package,
       entries.first(where: { $0.path == "data/exchange.json" })?.digest == candidate.index else { throw DrawingLibraryError.invalidIdentity }
     return try VerifiedExchangeFiles(catalogRoot: directoryURL, inventory: entries.map {

@@ -178,8 +178,10 @@ CONSUMER_SCAN_CLASSES = {
 }
 
 
+ISSUANCE_BINDING_FILE = "Sources/Drawing/DrawingJobIssuance.swift"
 ISSUANCE_REQUIRED_FILES = (
-    "Sources/PortraitCore/DrawingDestination.swift",
+    "Sources/Drawing/DrawingDestination.swift",
+    ISSUANCE_BINDING_FILE,
     "Sources/PortraitLibrary/DrawingDestinationService.swift",
     "Sources/PlotterRuntime/DrawingRunIntent.swift",
     "Sources/PlotterRuntime/DrawingRunEvidenceStore.swift",
@@ -211,7 +213,7 @@ def validate_drawing_issuance(sources: dict[str, str], *, consumer_only: bool = 
     for path, text in code.items():
         if re.search(r"\b(?:DrawingDestinationNonDeviceOwner|nonDeviceOwner)\b", text):
             raise ContractError(f"DX-13-ISSUANCE fake acceptance owner remains: {path}")
-        if path.startswith(("Sources/PortraitCore/", "Sources/PortraitLibrary/")) and re.search(r"^\s*import\s+PlotterUI\b", text, re.MULTILINE):
+        if path.startswith(("Sources/Drawing/", "Sources/PortraitCore/", "Sources/PortraitLibrary/")) and re.search(r"^\s*import\s+PlotterUI\b", text, re.MULTILINE):
             raise ContractError(f"DX-13-ISSUANCE forbidden PlotterUI import: {path}")
     operator = code["Sources/PlotterApp/OperatorWorkspace.swift"]
     functions = {name: body for name, _header, body in braced_functions(operator)}
@@ -273,13 +275,13 @@ def validate_drawing_issuance(sources: dict[str, str], *, consumer_only: bool = 
             raise ContractError("DX-13-ISSUANCE pre-stage authored Start RunID allocator remains")
         if name in {"start", "run"} and re.search(r"\bDrawingRunIntent\s*\(", body):
             raise ContractError("DX-13-ISSUANCE authored intent construction outside canonical raw stage")
-    core = "\n".join(text for path, text in code.items() if path.startswith("Sources/PortraitCore/"))
-    if not re.search(r"\bstruct\s+DrawingJobIssuance\b", core):
+    binding_source = code[ISSUANCE_BINDING_FILE]
+    if not re.search(r"\bstruct\s+DrawingJobIssuance\b", binding_source):
         raise ContractError("DX-13-ISSUANCE neutral DrawingJobIssuance binding missing")
     # The pre-receipt binding must not refer back to its eventual receipt digest.
-    if re.search(r"\b(?:finalReceiptDigest|receiptDigest)\b", core):
+    if re.search(r"\b(?:finalReceiptDigest|receiptDigest)\b", binding_source):
         # Limit this check to the actual binding declaration, not unrelated values.
-        match = re.search(r"\bstruct\s+DrawingJobIssuance\b[^\{]*\{([^}]+)\}", core, re.DOTALL)
+        match = re.search(r"\bstruct\s+DrawingJobIssuance\b[^\{]*\{([^}]+)\}", binding_source, re.DOTALL)
         if match and re.search(r"\b(?:finalReceiptDigest|receiptDigest)\b", match[1]):
             raise ContractError("DX-13-ISSUANCE circular final receipt binding")
     if consumer_only:

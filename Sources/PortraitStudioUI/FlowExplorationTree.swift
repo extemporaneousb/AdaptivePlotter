@@ -3,16 +3,14 @@ import DrawingLibrary
 import PortraitCore
 import PortraitLibrary
 
-/// A read-only navigation projection. Photo identity roots every source/region
-/// occurrence; refinement sets remain children of the drawing that spawned them.
 package struct FlowExplorationTree {
-  package enum ID: Hashable { case day(Date?), photo(PhotoRef), round(UUID), drawing(UUID) }
+  package enum ID: Hashable { case day(Date?), photo(PhotoRef), round(UUID), drawing(UUID), retained(PhotoRef) }
   package struct Photo {
     package let reference: PhotoRef
     package let title: String
     package let date: Date?
   }
-  package enum Value { case day(Date?), photo(Photo), round(FlowPortfolioRound), drawing(FlowPortfolioCandidate) }
+  package enum Value { case day(Date?), photo(Photo), round(FlowPortfolioRound), drawing(FlowPortfolioCandidate), retained(PhotoRef) }
   package struct Node: Identifiable {
     package let id: ID
     package let value: Value
@@ -25,8 +23,10 @@ package struct FlowExplorationTree {
     package var id: ID { node.id }
   }
   package let roots: [Node]
+  package let disclosures: Set<ID>
+  private let parents: [ID: ID]
 
-  package init(photos: [DrawingLibraryPhotoEntry], document: FlowPortfolioSnapshot?, groupByDate: Bool,
+  package init(photos: [DrawingLibraryPhotoEntry], document: FlowPortfolioSnapshot?, groupByDate: Bool, hierarchical: Bool = false, includesRetainedDrawings: Bool = false,
     calendar: Calendar = .current) {
     let sources = document?.sources ?? [], rounds = document?.rounds ?? [], candidates = document?.candidates ?? []
     let entries = Dictionary(photos.map { ($0.reference, $0) }, uniquingKeysWith: { _, newest in newest })
@@ -35,32 +35,19 @@ package struct FlowExplorationTree {
     let candidateIndex = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
     let sourcePhotos = Dictionary(uniqueKeysWithValues: sources.compactMap { source in source.photo.map { (source.id, $0) } })
     let sourceNumbers = Dictionary(uniqueKeysWithValues: sources.enumerated().map { ($0.element.id, $0.offset + 1) })
-    let roundsByPhoto = Dictionary(grouping: rounds.filter { sourcePhotos[$0.sourceID] != nil }, by: { sourcePhotos[$0.sourceID]! })
+    let roundsByPhoto = Dictionary(grouping: rounds.compactMap { round in
+      sourcePhotos[round.sourceID].map { ($0, round) }
+    }, by: \.0)
+    let drawingsByPhoto = hierarchical ? [:] : Dictionary(grouping: candidates.compactMap { drawing in
+      sourcePhotos[drawing.sourceID].map { ($0, drawing) }
+    }, by: \.0)
     var photoNodes: [Node] = []
     for reference in allPhotos {
       let entry = entries[reference], photoSources = sourceGroups[reference]?.map(\.1) ?? []
-      let photoRounds = roundsByPhoto[reference] ?? []
-      let roundIDs = Set(photoRounds.map(\.id))
-      var refinements: [UUID: [FlowPortfolioRound]] = [:], broad: [FlowPortfolioRound] = []
-      for round in photoRounds {
-        if let parentID = round.parentCandidateID, let parent = candidateIndex[parentID], roundIDs.contains(parent.roundID) {
-          refinements[parentID, default: []].append(round)
-        } else { broad.append(round) }
-      }
-      var visited = Set<UUID>()
-      func setNode(_ round: FlowPortfolioRound) -> Node? {
-        guard visited.insert(round.id).inserted else { return nil }
-        let drawings = round.candidateIDs.compactMap { id -> Node? in
-          guard let candidate = candidateIndex[id] else { return nil }
-          return Node(id: .drawing(id), value: .drawing(candidate), children: (refinements[id] ?? []).compactMap(setNode))
-        }
-        return Node(id: .round(round.id), value: .round(round), children: drawings)
-      }
-      var children = broad.compactMap(setNode)
-      // Retain reachable history even if an old, incomplete ancestry is orphaned.
-      children += photoRounds.compactMap(setNode)
-      // Catalog metadata, including an explicit clear, overrides stale source
-      // occurrences that have not been reopened since the Photo was renamed.
+      var children = hierarchical
+        ? Self.hierarchy((roundsByPhoto[reference] ?? []).map(\.1), candidates: candidateIndex)
+        : (drawingsByPhoto[reference] ?? []).map { Node(id: .drawing($0.1.id), value: .drawing($0.1)) }
+      if includesRetainedDrawings { children.append(Node(id: .retained(reference), value: .retained(reference))) }
       let rawTitle = entry.map { $0.metadata.title } ?? photoSources.first?.title
       let fallback = photoSources.first.map { "Photo \(sourceNumbers[$0.id] ?? 1)" } ?? "Photo"
       let title = PortraitPhotoDisplayName.title(rawTitle, date: entry?.sortDate, fallback: fallback)
@@ -77,6 +64,7 @@ package struct FlowExplorationTree {
       }
       return Self.key(lhs.reference) < Self.key(rhs.reference)
     }
+    let roots: [Node]
     if groupByDate {
       var groups: [Node] = []
       for photo in photoNodes {
@@ -87,6 +75,36 @@ package struct FlowExplorationTree {
       }
       roots = groups
     } else { roots = photoNodes }
+    self.roots = roots
+    var disclosures = Set<ID>(), parents: [ID: ID] = [:]
+    var pending = roots
+    while let node = pending.popLast() {
+      if !node.isGroup, !node.children.isEmpty { disclosures.insert(node.id) }
+      for child in node.children { parents[child.id] = node.id }
+      pending.append(contentsOf: node.children)
+    }
+    self.disclosures = disclosures
+    self.parents = parents
+  }
+
+  private static func hierarchy(_ rounds: [FlowPortfolioRound], candidates: [UUID: FlowPortfolioCandidate]) -> [Node] {
+    let roundIDs = Set(rounds.map(\.id))
+    var refinements: [UUID: [FlowPortfolioRound]] = [:], broad: [FlowPortfolioRound] = []
+    for round in rounds {
+      if let parentID = round.parentCandidateID, let parent = candidates[parentID], roundIDs.contains(parent.roundID) {
+        refinements[parentID, default: []].append(round)
+      } else { broad.append(round) }
+    }
+    var visited = Set<UUID>()
+    func setNode(_ round: FlowPortfolioRound) -> Node? {
+      guard visited.insert(round.id).inserted else { return nil }
+      let drawings = round.candidateIDs.compactMap { id -> Node? in
+        guard let candidate = candidates[id] else { return nil }
+        return Node(id: .drawing(id), value: .drawing(candidate), children: (refinements[id] ?? []).compactMap(setNode))
+      }
+      return Node(id: .round(round.id), value: .round(round), children: drawings)
+    }
+    return (broad + rounds).compactMap(setNode)
   }
   private static func key(_ ref: PhotoRef) -> String { ref.issuer.uuidString + ref.revision.uuidString + ref.digest.description }
 
@@ -102,14 +120,10 @@ package struct FlowExplorationTree {
     return result
   }
   package func path(to id: ID) -> [ID]? {
-    func find(_ node: Node, ancestors: [ID]) -> [ID]? {
-      let path = ancestors + [node.id]
-      if node.id == id { return path }
-      for child in node.children { if let found = find(child, ancestors: path) { return found } }
-      return nil
-    }
-    for root in roots { if let found = find(root, ancestors: []) { return found } }
-    return nil
+    guard parents[id] != nil || roots.contains(where: { $0.id == id }) else { return nil }
+    var path = [id]
+    while let parent = parents[path[path.count - 1]] { path.append(parent) }
+    return path.reversed()
   }
 }
 
@@ -123,6 +137,7 @@ package struct FlowExplorationExpansion {
   package mutating func toggle(_ id: FlowExplorationTree.ID) {
     if !expanded.insert(id).inserted { expanded.remove(id) }
   }
+  package mutating func expandAll(in tree: FlowExplorationTree) { expanded.formUnion(tree.disclosures) }
   package mutating func collapseAll(intent: UInt64? = nil) {
     expanded.removeAll(); collapsedIntent = intent; collapseRevision &+= 1
   }
@@ -131,7 +146,7 @@ package struct FlowExplorationExpansion {
     if let afterCollapseRevision, afterCollapseRevision != collapseRevision { return false }
     if let automaticIntent, collapsedIntent == automaticIntent { return false }
     guard let id, let path = tree.path(to: id) else { return false }
-    expanded.formUnion(path)
+    expanded.formUnion(path.filter(tree.disclosures.contains))
     return true
   }
 }

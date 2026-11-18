@@ -14,6 +14,7 @@ package struct FlowAuthoringView: View {
   package var handoffTitle = "Export Drawing"
   package var handoff: ((Drawing) async -> String?)? = nil
   package var embedded = false
+  private let showsSidebar: Bool
   package var photoSelected: (PhotoRef?) -> Void = { _ in }
   @State private var showingCamera = false
   @Environment(\.drawingPresentationPolicy) private var presentationPolicy
@@ -23,10 +24,10 @@ package struct FlowAuthoringView: View {
 
   package init(model: FlowAuthoringModel, camera: PortraitStudioModel,
     selectCamera: @escaping () async -> String? = { nil }, handoffTitle: String = "Export Drawing",
-    handoff: ((Drawing) async -> String?)? = nil, embedded: Bool = false, photoSelected: @escaping (PhotoRef?) -> Void = { _ in }) {
+    handoff: ((Drawing) async -> String?)? = nil, embedded: Bool = false, showsSidebar: Bool = true, photoSelected: @escaping (PhotoRef?) -> Void = { _ in }) {
     self.model = model; self.camera = camera; self.selectCamera = selectCamera
     self.handoffTitle = handoffTitle; self.handoff = handoff
-    self.photoSelected = photoSelected; self.embedded = embedded
+    self.photoSelected = photoSelected; self.embedded = embedded; self.showsSidebar = showsSidebar
   }
 
   package var body: some View {
@@ -37,22 +38,15 @@ package struct FlowAuthoringView: View {
           .font(.caption.weight(.semibold)).foregroundStyle(.orange).padding(.bottom, 6)
       }
       Divider()
-      GeometryReader { geometry in
-        HSplitView {
-          portfolioSidebar.frame(minWidth: 280, idealWidth: 340,
-            maxWidth: min(480, max(340, geometry.size.width - 720)))
-          VStack(alignment: .leading, spacing: 12) {
-            stageBar
-            FlowAuthoringTrainingFeedback(model: model)
-            switch model.stage {
-            case .explore: exploration
-            case .prune: pruning
-            case .rank: rankings
-            case .fit: fitting
-            }
-          }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity)
+      if showsSidebar {
+        GeometryReader { geometry in
+          HSplitView {
+            FlowAuthoringSidebar(model: model, photoSelected: { photoSelected($0) })
+              .frame(minWidth: 280, idealWidth: 340, maxWidth: min(480, max(340, geometry.size.width - 720)))
+            drawingStages
+          }
         }
-      }
+      } else { drawingStages }
       Divider()
       HStack {
         if model.isBusy { ProgressView().controlSize(.small) }
@@ -108,7 +102,18 @@ package struct FlowAuthoringView: View {
     }.disabled(model.isBusy || model.needsRecovery).controlSize(.regular)
   }
 
-  private var portfolioSidebar: some View { FlowAuthoringSidebar(model: model, photoSelected: { photoSelected($0) }) }
+  private var drawingStages: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      stageBar
+      FlowAuthoringTrainingFeedback(model: model)
+      switch model.stage {
+      case .explore: exploration
+      case .prune: pruning
+      case .rank: rankings
+      case .fit: fitting
+      }
+    }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
 
   private var stageBar: some View {
     HStack {

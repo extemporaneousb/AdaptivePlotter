@@ -28,8 +28,9 @@ package struct DrawingLibraryRoute: Codable, Equatable, Sendable {
   package var collection: DrawingLibraryCollection?
   package var branchParent: DrawingRef?
   package var activeCollection: DrawingLibraryCollection { collection ?? .photos }
-  package mutating func showDrawing(_ reference: DrawingRef) {
-    collection = .drawings; photo = nil; input = nil; branchParent = nil; drawing = reference
+  package mutating func showDrawing(_ reference: DrawingRef, forPhoto photo: PhotoRef? = nil) {
+    collection = photo == nil ? .drawings : .photos
+    self.photo = photo; input = nil; branchParent = nil; drawing = reference
   }
   @discardableResult package mutating func selectPhoto(_ reference: PhotoRef?) -> Bool {
     guard photo != reference else { return false }
@@ -55,6 +56,15 @@ package struct DrawingLibraryRoute: Codable, Equatable, Sendable {
       return .input(input)
     }
     return photo.map(DrawingLibraryDrawingScope.photo) ?? .all
+  }
+  package func resolvingParent(_ reference: DrawingRef, in library: DrawingLibrary) async throws -> Self {
+    var next = self
+    next.showDrawing(reference, forPhoto: photo)
+    guard photo != nil else { return next }
+    let parent = try await library.drawing(reference)
+    do { try await next.validate(parent, in: library) }
+    catch DrawingExchangeError.mismatchedParent { next.showDrawing(reference) }
+    return next
   }
   package func validate(_ value: Drawing, in library: DrawingLibrary) async throws {
     if activeCollection == .drawings { return }

@@ -75,12 +75,14 @@ package final class PortraitSketchCollection {
     parentIntentID: UUID, editIntentID: UUID) async throws -> Drawing {
     try admit(); defer { finished() }
     try base.capabilities.require(.edit)
-    let all = base.program.strokes.map(\.id), kept = Set(keptStrokeIDs)
+    let started = DispatchTime.now().uptimeNanoseconds
+    defer { DrawingLibraryDiagnostics.shared.recordDuration("retainedEdit.save", since: started) }
+    let all = Set(base.program.strokes.map(\.id)), kept = Set(keptStrokeIDs)
     guard !kept.isEmpty else { throw DrawingExchangeError.allStrokesRemoved }
     guard kept.count == keptStrokeIDs.count else { throw DrawingExchangeError.duplicateStroke }
-    guard kept.isSubset(of: Set(all)) else { throw DrawingExchangeError.unknownStroke }
-    let unchanged = kept == Set(all)
-    if !unchanged { _ = try DrawingStrokeMembership.apply(.membership(keptStrokeIDs), to: base.program, universe: base.program) }
+    guard kept.isSubset(of: all) else { throw DrawingExchangeError.unknownStroke }
+    let unchanged = kept == all
+    let parentBegan = DispatchTime.now().uptimeNanoseconds
     try await library.open()
     let exact: Drawing
     if let ref = base.reference {
@@ -93,17 +95,22 @@ package final class PortraitSketchCollection {
     try Task.checkCancellation()
     let parent = try await library.prepareRetention(exact, reason: unchanged ? "save" : "required-edit-parent",
       intent: .init(id: parentIntentID))
+    DrawingLibraryDiagnostics.shared.recordDuration("retainedEdit.parent", since: parentBegan)
     let selected: DrawingRef
     if unchanged {
       _ = try await library.commitRetention(parent)
       selected = parent.reference
     } else {
+      let childBegan = DispatchTime.now().uptimeNanoseconds
       let child = try parent.drawing.applying(.membership(keptStrokeIDs), to: parent.reference, programID: ProgramID(editIntentID))
       let prepared = try await library.prepareRetention(child, reason: "committed-stroke-edit", intent: .init(id: editIntentID))
+      DrawingLibraryDiagnostics.shared.recordDuration("retainedEdit.child", since: childBegan)
       _ = try await library.commitRetentions([parent, prepared])
       selected = prepared.reference
     }
+    let reopenBegan = DispatchTime.now().uptimeNanoseconds
     let saved = try await library.drawing(selected)
+    DrawingLibraryDiagnostics.shared.recordDuration("retainedEdit.readBack", since: reopenBegan)
     guard saved.reference == selected else { throw DrawingExchangeError.mismatchedParent }
     try saved.capabilities.require(.edit)
     return saved

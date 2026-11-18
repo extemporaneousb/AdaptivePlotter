@@ -7,12 +7,15 @@ extension DrawingLibrary {
   package func prepareBatchPublication(_ packages:[ValidatedExchangePackage],roots:[DrawingRef],assets:[DrawingLibraryClosureAsset],publicationID:UUID)throws->(package:ValidatedExchangePackage,temporaryRoot:URL?) {
     let began = DispatchTime.now().uptimeNanoseconds
     defer { DrawingLibraryDiagnostics.shared.recordDuration("retention.batch", since: began) }
-    func inventory(_ package:ValidatedExchangePackage)->[String] {
-      package.files.entries.values.map{$0.path+":"+$0.digest.description+":"+String($0.byteLength)}.sorted()
+    func matchesInventory(_ lhs: ValidatedExchangePackage, _ rhs: ValidatedExchangePackage) -> Bool {
+      let entries = rhs.files.entries
+      return lhs.files.entries.count == entries.count && lhs.files.entries.allSatisfy { path, entry in
+        entries[path]?.digest == entry.digest && entries[path]?.byteLength == entry.byteLength
+      }
     }
     let indexedAssets = Dictionary((assets.isEmpty ? [] : packages.first?.index.known?.assets ?? [])
       .map { ($0.asset.object, $0) }, uniquingKeysWith: { first, _ in first })
-    if let first=packages.first,packages.allSatisfy({inventory($0)==inventory(first)}),
+    if let first=packages.first,packages.dropFirst().allSatisfy({ matchesInventory($0, first) }),
       assets.allSatisfy({ asset in
         first.files.entries["data/objects/sha256/"+asset.descriptor.asset.object.description]?.digest == asset.descriptor.asset.object
           && indexedAssets[asset.descriptor.asset.object] == asset.descriptor
@@ -23,7 +26,7 @@ extension DrawingLibrary {
       return(first,nil)
     }
     if packages.isEmpty {
-      let extra=try packageWithAssets(nil,assets:assets,publicationID:publicationID)
+      let extra=try prepareDomainPublication(assets:assets,publicationID:publicationID)
       return(extra.package,extra.temporaryRoot)
     }
     let temporary=FileManager.default.temporaryDirectory.appendingPathComponent("drawing-batch-"+UUID().uuidString.lowercased(),isDirectory:true)
@@ -64,13 +67,7 @@ extension DrawingLibrary {
     let index:[String:Any] = ["profile":"adaptiveplotter.exchange/1","requiredFeatures":[String](),"kind":"drawing","roots":try JSONSerialization.jsonObject(with:encoder.encode(roots)),"includedAsOf":ISO8601DateFormatter().string(from:Date()),"assets":try JSONSerialization.jsonObject(with:encoder.encode(descriptors.values.sorted{$0.asset.object.description<$1.asset.object.description})),"attempts":[String](),"assessments":[String](),"localPublication":publicationID.uuidString.lowercased()]
     let bytes=try JSONSerialization.data(withJSONObject:index,options:[.sortedKeys,.withoutEscapingSlashes])
     try file("data/exchange.json",bytes:bytes,digest:.hash(bytes))
-    let bagit=Data("BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n".utf8)
-    let manifest=Data(paths.keys.sorted().map{paths[$0]!.description+"  "+$0+"\n"}.joined().utf8)
-    try bagit.write(to:bag.appendingPathComponent("bagit.txt"))
-    try manifest.write(to:bag.appendingPathComponent("manifest-sha256.txt"))
-    try Data((ExchangeDigest.hash(bagit).description+"  bagit.txt\n"+ExchangeDigest.hash(manifest).description+"  manifest-sha256.txt\n").utf8).write(to:bag.appendingPathComponent("tagmanifest-sha256.txt"))
-    let staged=try DrawingExchangeCarrier.stageDirectory(bag,stagingParent:temporary)
-    let admitted=try ExchangeAdmission.validate(staged,producerValidators:producerValidators)
+    let admitted = try admitLocalBag(bag, stagingParent: temporary, manifest: paths)
     success=true;return(admitted,temporary)
   }
 }

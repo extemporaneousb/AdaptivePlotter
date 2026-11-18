@@ -385,6 +385,12 @@ enum FlowTrainingReader {
       let replaced = Set(values.compactMap(\.supersedesID))
       guard values.filter({ !replaced.contains($0.id) }).count == 1 else { throw FlowPortfolioError.invalid("Divergent ranking revision scope.") }
     }
+    var pruneByID: [UUID: FlowPortfolioPruneRevision] = [:]
+    for value in prunes {
+      guard pruneByID.updateValue(value, forKey: value.id) == nil else {
+        throw FlowPortfolioError.invalid("Duplicate pruning revision.")
+      }
+    }
     let pruneBranches = Dictionary(grouping: prunes, by: { $0.candidateID.uuidString + ":" + ($0.parentRevisionID?.uuidString ?? "root") })
     guard pruneBranches.values.allSatisfy({ $0.count == 1 }) else { throw FlowPortfolioError.invalid("Divergent pruning revision scope.") }
     for values in Dictionary(grouping: prunes, by: \.candidateID).values {
@@ -393,7 +399,7 @@ enum FlowTrainingReader {
       var seen = Set<UUID>(), current: FlowPortfolioPruneRevision? = head
       while let value = current {
         guard seen.insert(value.id).inserted else { throw FlowPortfolioError.invalid("Pruning cycle.") }
-        current = value.parentRevisionID.flatMap { parent in values.first { $0.id == parent } }
+        current = value.parentRevisionID.flatMap { pruneByID[$0] }.flatMap { $0.candidateID == head.candidateID ? $0 : nil }
       }
       guard seen.count == values.count else { throw FlowPortfolioError.invalid("Disconnected pruning supervision.") }
     }
@@ -417,7 +423,7 @@ enum FlowTrainingReader {
     let compared = Set(rankings.flatMap { $0.tiers.flatMap { $0 } })
     var labelsByCandidate: [UUID: [FlowArtistStrokeLabel]] = [:]
     for (candidateID, selectedID) in manifest.selectedPruneIDs {
-      guard let selected = prunes.first(where: { $0.id == selectedID && $0.candidateID == candidateID }) else {
+      guard let selected = pruneByID[selectedID], selected.candidateID == candidateID else {
         // Attributed model/inherited masks are not human supervision.
         guard let feature = features[selectedID]?.1, feature.candidateID == candidateID else { continue }
         continue
@@ -429,7 +435,7 @@ enum FlowTrainingReader {
       } else {
         var decisions: [Int: FlowArtistStrokeLabel] = [:]
         for operation in selected.undoOperationIDs {
-          guard let edit = prunes.first(where: { $0.id == operation && $0.candidateID == candidateID }), edit.action == .remove || edit.action == .restore else { throw FlowPortfolioError.invalid("Pinned pruning operation missing.") }
+          guard let edit = pruneByID[operation], edit.candidateID == candidateID, edit.action == .remove || edit.action == .restore else { throw FlowPortfolioError.invalid("Pinned pruning operation missing.") }
           for index in edit.affectedIndices { decisions[index] = .init(index: index, removed: edit.action == .remove, provenance: edit.action == .remove ? .remove : .restore) }
         }
         labelsByCandidate[candidateID] = decisions.keys.sorted().compactMap { decisions[$0] }

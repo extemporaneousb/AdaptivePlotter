@@ -8,6 +8,31 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Studio catalog recovery and native pruning, 2026-11-17
+
+The stable Desktop shortcut still resolved to the older split-sidebar release.
+On a disposable copy of the recovered catalog, its native Drawing view saved
+two individual deletes in approximately 6.2 and 4.4 seconds from click to
+the accessible saved-revision status. The earlier staged release measured
+3.6 seconds first and 1.3 seconds repeated in the offscreen Flow model on
+the 157-stroke candidate from this catalog. Native and model values use
+different observation boundaries.
+
+The same repaired fixture on the updated Flow model measured 2.86 seconds
+first and 0.94 seconds repeated. A separate offscreen retained Drawing draft
+profile measured 0.16–0.37 milliseconds for removal and 0.98–1.00 seconds for
+Done on the 157-stroke retained version. Both profiles checked exact kept
+geometry after cold reopen. The measured paths did not reproduce 20 seconds.
+
+The live catalog contained five Flow headers and overlapping entity ordinals.
+The commit journal identified each row's session. Combining all five graphs
+exceeded the existing feedback-read budget, so recovery kept the most recently
+committed session and backed up the complete original directory. The kept graph
+cold opened with 200 candidates, 37 rounds, 25 choices, 180 prune revisions and
+one active fit. The backup holds the older workflow graphs. Canonical Drawing,
+Photo, assessment, object and transaction tables were verified unchanged before
+installing the repaired database under the Library writer lease.
+
 ## Pruning fixed save cost, 2026-11-17
 
 Pruning still paid for repeated admission and repackaging of the Drawing's

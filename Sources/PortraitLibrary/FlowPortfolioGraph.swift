@@ -136,11 +136,24 @@ extension FlowPortfolioStore {
   func graphRecords(_ next: FlowPortfolioSnapshot, includingPreviews: Bool = true) throws -> [DrawingLibraryRecord] {
     var records: [DrawingLibraryRecord] = []
     func add<T: Codable & Equatable & Identifiable>(_ values: [T], previous: [T], _ name: String,
-      refs: (T) -> [DrawingRef] = { _ in [] }, photos: (T) -> [PhotoRef] = { _ in [] }, assets: (T) -> [FlowPortfolioBlob] = { _ in [] }) throws where T.ID == UUID {
+      refs: (T) -> [DrawingRef] = { _ in [] }, photos: (T) -> [PhotoRef] = { _ in [] },
+      assets: (T) -> [FlowPortfolioBlob] = { _ in [] },
+      feedback: ((T) -> FlowPortfolioFeedbackReference?)? = nil) throws where T.ID == UUID {
+      guard values != previous else { return }
+      let profile = kind(name), encoder = DrawingArtifactCoding.encoder()
       let prior = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
       for (ordinal, value) in values.enumerated() where prior[value.id] != value {
-        let bytes = try DrawingArtifactCoding.encoder().encode(FlowLibraryEntity(profile: kind(name), ordinal: ordinal, value: value))
-        records.append(.init(kind: kind(name), id: value.id, payload: bytes, drawings: refs(value), photos: photos(value),
+        let drawings = refs(value), payload: Data
+        if let exact = feedback?(value) {
+          payload = try encoder.encode(FlowLibraryEntity(profile: profile, ordinal: ordinal,
+            value: FlowFeedbackNavigation(id: value.id, feedback: exact, drawing: drawings.first)))
+        } else {
+          guard feedback == nil || name == "prune" else {
+            throw FlowPortfolioError.invalid("Human feedback must have an exact canonical reference.")
+          }
+          payload = try encoder.encode(FlowLibraryEntity(profile: profile, ordinal: ordinal, value: value))
+        }
+        records.append(.init(kind: profile, id: value.id, payload: payload, drawings: drawings, photos: photos(value),
           assets: try assets(value).map { try ExchangeDigest($0.sha256) }))
       }
     }
@@ -152,27 +165,11 @@ extension FlowPortfolioStore {
         guard let location = value.authoringClosureLocation, let manifest = value.authoringClosure else { return [] }
         return [manifest] + location.parts
       })
-    func feedbackNavigation<T: Codable & Equatable & Identifiable>(_ values: [T], previous: [T], _ name: String,
-      pointer: (T) -> FlowPortfolioFeedbackReference?, drawing: (T) -> DrawingRef? = { _ in nil }) throws where T.ID == UUID {
-      let prior = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
-      for (ordinal, value) in values.enumerated() where prior[value.id] != value {
-        let payload: Data
-        if let exact = pointer(value) {
-          payload = try DrawingArtifactCoding.encoder().encode(FlowLibraryEntity(profile: kind(name), ordinal: ordinal,
-            value: FlowFeedbackNavigation(id: value.id, feedback: exact, drawing: drawing(value))))
-        } else {
-          // Nonhuman model proposals/inherited masks remain attributed navigation,
-          // never interpreted as an independent human assessment.
-          guard name == "prune" else { throw FlowPortfolioError.invalid("Human feedback must have an exact canonical reference.") }
-          payload = try DrawingArtifactCoding.encoder().encode(FlowLibraryEntity(profile: kind(name), ordinal: ordinal, value: value))
-        }
-        records.append(.init(kind: kind(name), id: value.id, payload: payload, drawings: drawing(value).map { [$0] } ?? []))
-      }
-    }
-    try feedbackNavigation(next.choices, previous: state.choices, "choice", pointer: { $0.feedback })
-    try feedbackNavigation(next.pruneRevisions, previous: state.pruneRevisions, "prune", pointer: { $0.feedback }, drawing: { $0.drawing })
+    try add(next.choices, previous: state.choices, "choice", feedback: { $0.feedback })
+    try add(next.pruneRevisions, previous: state.pruneRevisions, "prune",
+      refs: { $0.drawing.map { [$0] } ?? [] }, feedback: { $0.feedback })
     try add(next.presentations, previous: state.presentations, "presentation")
-    try feedbackNavigation(next.rankings, previous: state.rankings, "ranking", pointer: { $0.feedback })
+    try add(next.rankings, previous: state.rankings, "ranking", feedback: { $0.feedback })
     try add(next.trainingSnapshots, previous: state.trainingSnapshots, "training")
     for (id, bytes) in frozenTrainingViews where !committedRecords.contains(.init(kind: kind("frozen-view"), id: id)) {
       records.append(.init(kind: kind("frozen-view"), id: id, payload: bytes))
@@ -227,11 +224,15 @@ extension FlowPortfolioStore {
     publishedPhotoIDs.formUnion(write.next.sources.map(\.id))
     newPhotoMetadataSources.subtract(write.next.sources.map(\.id))
     storage.markPublished(write.publishedBlobs)
-    for record in write.records { committedRecords.insert(record.key) }
+    markPublished(write.records, assets: write.assets)
     for record in write.records where record.kind == kind("frozen-view") { frozenTrainingViews.removeValue(forKey: record.id) }
-    for asset in write.assets { featureSupportingAssets.removeValue(forKey: asset.descriptor.asset.object) }
     state = write.next; pendingGraphWrite = nil
     try await refreshPhotoMetadata()
+  }
+
+  func markPublished(_ records: [DrawingLibraryRecord], assets: [DrawingLibraryClosureAsset]) {
+    committedRecords.formUnion(records.lazy.map(\.key))
+    for asset in assets { featureSupportingAssets.removeValue(forKey: asset.descriptor.asset.object) }
   }
 
   package func featureCapsule(candidateID: UUID, revisionID: UUID? = nil) async throws -> FlowPortfolioFeatureCapsule {
@@ -251,19 +252,12 @@ extension FlowPortfolioStore {
     pinCandidate(candidateID); defer { unpinCandidate(candidateID) }
     if let capsule = featureCapsules[id] { return capsule }
     guard let candidate = state.candidates.first(where: { $0.id == candidateID }) else { throw FlowPortfolioError.unavailable("Drawing metadata is unavailable.") }
-    let program = try await candidateProgram(candidateID), raster = try await candidateRaster(candidateID)
+    let root = id == candidateID ? nil : try await featureCapsule(candidateID: candidateID)
+    let drawing = try await candidateDrawing(candidateID)
+    let program = drawing.program, raster = try await candidateRaster(candidateID)
     let removed = Set(removedIndices)
-    let drawing: Drawing
-    if let temporary = temporaryDrawings[candidateID] { drawing = temporary }
-    else if let reference = candidate.drawing { drawing = try await storage.library.drawing(reference) }
-    else if let historical = try await historicalDrawing(candidateID) { drawing = historical }
-    else { throw FlowPortfolioError.unavailable("Exact producer receipt is unavailable for feature extraction.") }
-    guard drawing.program == program else { throw FlowPortfolioError.invalid("Feature producer/program mismatch.") }
     let producer = try featureSupport(drawing.producer.originalJSON)
-    let configuration = try DrawingArtifactCoding.encoder().encode(FlowFeatureExtractorConfiguration.current)
-    let extractor = try featureSupport(configuration)
-    let root: FlowPortfolioFeatureCapsule?
-    if id == candidateID { root = nil } else { root = try await featureCapsule(candidateID: candidateID) }
+    let extractor = try featureSupport(DrawingArtifactCoding.encoder().encode(FlowFeatureExtractorConfiguration.current))
     let capsule = FlowPortfolioFeatureCapsule(profile: "adaptiveplotter.flow-features/3", id: id,
       candidateID: candidateID, sourceID: candidate.sourceID, programDigest: .init(program.contentHash), rootFeatures: try root?.asset, strokeIDs: program.strokes.map(\.id), recipe: candidate.recipe,
       producer: .init(id: drawing.producer.id, version: drawing.producer.version, record: producer, nativeVerified: drawing.capabilities.producerVerified),
@@ -316,7 +310,6 @@ extension FlowPortfolioStore {
     let refs = Set(state.sources.compactMap(\.photo))
     if revision != photoMetadataProjectionRevision || refs != photoMetadataProjectionRefs {
       photoMetadataProjectionValues = try await storage.library.photoMetadata(Array(refs))
-      photoMetadataProjectionRevision = revision; photoMetadataProjectionRefs = refs
     }
     let values = photoMetadataProjectionValues
     for index in state.sources.indices {

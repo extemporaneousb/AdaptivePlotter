@@ -26,6 +26,15 @@ package final class DrawingLibraryBrowserModel {
   package private(set) var isBusy = false
   package private(set) var isClosed = false
   package private(set) var error: String?
+  private var editedNames: [DrawingRef: String] = [:]
+  package func editedName(of drawing: DrawingRef) -> String? { editedNames[drawing] }
+  func rename(_ drawing: DrawingRef, to name: String) {
+    let pending = sketches.updateDrawingName(drawing, title: name.isEmpty ? nil : name)
+    Task {
+      if let failure = await pending.value { report(failure) }
+      else { editedNames[drawing] = name }
+    }
+  }
   @ObservationIgnored private var requestRevision: UInt64 = 0
   @ObservationIgnored private var selectionTask: Task<Void, Never>?
   package init(sketches: PortraitSketchCollection) { self.sketches = sketches }
@@ -35,7 +44,7 @@ package final class DrawingLibraryBrowserModel {
     await sketches.load()
     if !isClosed { error = sketches.error }
   }
-  package func restore(_ route: DrawingLibraryRoute, isStillCurrent: @escaping @MainActor () -> Bool = { true }) async {
+  package func restore(_ route: DrawingLibraryRoute, loadBrowseEntries: Bool = true, isStillCurrent: @escaping @MainActor () -> Bool = { true }) async {
     guard !isClosed, !sketches.isClosing, !Task.isCancelled, isStillCurrent() else { return }
     let selected = route.drawing
     requestRevision &+= 1; let revision = requestRevision
@@ -43,11 +52,13 @@ package final class DrawingLibraryBrowserModel {
     isBusy = true
     defer { if current(revision) { isBusy = false } }
     do {
-      let scope = try await route.validatedScope(in: sketches.library)
-      guard current(revision), isStillCurrent(), !Task.isCancelled else { return }
-      await sketches.load(scope: scope)
-      guard current(revision), isStillCurrent(), !Task.isCancelled else { return }
-      if let failure = sketches.error { error = failure; return }
+      if loadBrowseEntries {
+        let scope = try await route.validatedScope(in: sketches.library)
+        guard current(revision), isStillCurrent(), !Task.isCancelled else { return }
+        await sketches.load(scope: scope)
+        guard current(revision), isStillCurrent(), !Task.isCancelled else { return }
+        if let failure = sketches.error { error = failure; return }
+      }
       if let ref = selected {
         let value = try await sketches.library.drawing(ref)
         try await route.validate(value, in: sketches.library)
@@ -219,18 +230,23 @@ package struct DrawingLibraryBrowser: View {
   @State private var namingReference: DrawingRef?
   private let close: () -> Void
   private let embedded: Bool
+  private let detailOnly: Bool
+  private let browsedDrawing: DrawingLibraryEntry?
+  private struct Request: Equatable { let scope: DrawingLibraryScopeKey; let drawing: DrawingRef? }
+  private var request: Request { .init(scope: route.scopeKey, drawing: detailOnly ? route.drawing : nil) }
   @State private var model: DrawingLibraryBrowserModel
   package init(sketches: PortraitSketchCollection, close: @escaping () -> Void, handoff: DrawingBrowserHandoff? = nil,
     route: Binding<DrawingLibraryRoute> = .constant(.init()), openStudio: @escaping (PhotoRef) async -> String? = { _ in nil },
     review: @escaping (Drawing) -> AnyView = { _ in AnyView(EmptyView()) },
-    model: DrawingLibraryBrowserModel? = nil, embedded: Bool = false) {
+    model: DrawingLibraryBrowserModel? = nil, embedded: Bool = false, detailOnly: Bool = false, browsedDrawing: DrawingLibraryEntry? = nil) {
     self.sketches = sketches; self.close = close; self.handoff = handoff
     _route = route; self.openStudio = openStudio; self.review = review
-    self.embedded = embedded
+    self.embedded = embedded; self.detailOnly = detailOnly; self.browsedDrawing = browsedDrawing
     _model = State(initialValue: model ?? DrawingLibraryBrowserModel(sketches: sketches))
   }
   package var body: some View {
     VStack(alignment: .leading, spacing: 12) {
+      if !detailOnly {
       HStack {
         Text(embedded ? "Photos and retained drawings" : "Library").font(.title2)
         Picker("Collection", selection: showsPhotos) { Text("Photos").tag(true); Text("Drawings").tag(false) }
@@ -239,26 +255,31 @@ package struct DrawingLibraryBrowser: View {
           Button("All Drawings") { sketches.clearSelection(); route.collection = .drawings; route.branchParent = nil; route.photo = nil; route.input = nil; route.drawing = nil }
         }
         Spacer()
-        Button("Import Drawing", systemImage: "square.and.arrow.down") { Task { await importDrawing() } }
+        Button("Import Drawing", systemImage: "square.and.arrow.down") { Task { await importPublication(result: false) } }
           .accessibilityIdentifier("drawing.library.import").disabled(model.isBusy)
-        Button("Import Result", systemImage: "tray.and.arrow.down") { Task { await importResult() } }
+        Button("Import Result", systemImage: "tray.and.arrow.down") { Task { await importPublication(result: true) } }
           .accessibilityIdentifier("drawing.library.importResult").disabled(model.isBusy)
         if !embedded { Button("Close") { model.close(); close() }
           .keyboardShortcut(.escape, modifiers: presentationPolicy.modalUnavailableReason == nil ? [] : [.command])
           .accessibilityIdentifier("drawing.library.close") }
       }
+      }
       if let draft = model.editor {
         DrawingMembershipEditor(model: draft, completion: {
           if model.finishEdit(draft), let reference = sketches.selected?.reference {
-            route.showDrawing(reference)
-            let destination = route
-            Task { await model.restore(destination, isStillCurrent: { route == destination }) }
+            if detailOnly { route.drawing = reference }
+            else {
+              route.showDrawing(reference)
+              let destination = route
+              Task { await model.restore(destination, isStillCurrent: { route == destination }) }
+            }
           }
         }, cancel: { model.dismissEditor() })
       } else { HSplitView {
-        if showsPhotos.wrappedValue {
+        if !detailOnly, showsPhotos.wrappedValue {
           DrawingLibrarySourceView(sketches: sketches, route: $route, openStudio: openStudio).frame(minWidth: 420)
         }
+        if !detailOnly {
         VStack {
           Text("\(sketches.entries.count) retained Drawings loaded").font(.caption).foregroundStyle(.secondary)
           List(sketches.error == nil ? sketches.entries : [], id: \.reference, selection: Binding(
@@ -270,18 +291,19 @@ package struct DrawingLibraryBrowser: View {
             }.disabled(model.isBusy)
           if sketches.hasMore { Button("Load More") { Task { await model.loadMore() } }.disabled(model.isBusy) }
         }.frame(minWidth: 230)
+        }
         ScrollView { VStack(alignment: .leading, spacing: 12) {
-          if let drawing = sketches.selected, let ref = drawing.reference {
+          if let drawing = sketches.selected, let ref = drawing.reference, !detailOnly || route.drawing == ref {
             TextField("Drawing name (optional)", text: Binding(get: { drawingName }, set: { value in
               drawingName = value
               guard namingReference == ref else { return }
-              let pending = sketches.updateDrawingName(ref, title: value.isEmpty ? nil : value)
-              Task { if let failure = await pending.value { model.report(failure) } }
+              model.rename(ref, to: value)
             }))
               .accessibilityIdentifier("drawing.library.name")
               .task(id: ref) {
                 namingReference = nil
-                drawingName = sketches.entries.first(where: { $0.reference == ref })?.title ?? ""
+                let entry = browsedDrawing?.reference == ref ? browsedDrawing : sketches.entries.first { $0.reference == ref }
+                drawingName = model.editedName(of: ref) ?? entry?.title ?? ""
                 namingReference = ref
               }
             Text("\(drawing.program.strokes.count) strokes").foregroundStyle(.secondary)
@@ -308,12 +330,26 @@ package struct DrawingLibraryBrowser: View {
             }.disabled(model.isBusy)
             if case .present(let parent) = drawing.parent {
               Button("Parent Drawing") {
-                route.showDrawing(parent)
-                _ = model.select(parent)
+                if detailOnly {
+                  let opening = route
+                  Task {
+                    do {
+                      let target = try await opening.resolvingParent(parent, in: sketches.library)
+                      if route == opening, !Task.isCancelled { route = target }
+                    } catch {
+                      if route == opening, !Task.isCancelled { model.report(error.localizedDescription) }
+                    }
+                  }
+                } else {
+                  route.showDrawing(parent)
+                  _ = model.select(parent)
+                }
               }
             }
-            Button("Child Drawings") {
-              route.collection = .children; route.branchParent = ref; route.photo = nil; route.input = nil; route.drawing = nil
+            if !detailOnly {
+              Button("Child Drawings") {
+                route.collection = .children; route.branchParent = ref; route.photo = nil; route.input = nil; route.drawing = nil
+              }
             }
             if drawing.producer.id == "adaptiveplotter.historical-import", drawing.producer.version == "1" {
               HistoricalRunsView(receipt: drawing.producer.originalJSON)
@@ -326,38 +362,28 @@ package struct DrawingLibraryBrowser: View {
       if model.isBusy { ProgressView().controlSize(.small) }
       if let error = model.error { Text(error).foregroundStyle(.red) }
       else if let error = sketches.error { Text("Library unavailable: " + error).foregroundStyle(.red) }
-    }.padding().frame(minWidth: 760, minHeight: 500).accessibilityIdentifier("drawing.library.browser")
-      .task(id: route.scopeKey) {
-        let requested = route
-        await model.restore(requested, isStillCurrent: { route.scopeKey == requested.scopeKey })
+    }.padding().frame(minWidth: detailOnly ? 420 : 760, minHeight: 500).accessibilityIdentifier("drawing.library.browser")
+      .task(id: request) {
+        let opening = request
+        await model.restore(route, loadBrowseEntries: !detailOnly || browsedDrawing?.reference != opening.drawing,
+          isStillCurrent: { request == opening })
       }
-      .onChange(of: sketches.selected?.reference) { _, ref in if let ref { route.drawing = ref } }
+      .onChange(of: sketches.selected?.reference) { _, ref in if !detailOnly, let ref { route.drawing = ref } }
       .onDisappear { if !embedded { model.close() } else { model.dismissEditor() } }
       .onChange(of: presentationPolicy.modalUnavailableReason) { _, reason in if reason != nil { activePanel?.cancel(nil) } }
   }
-  private func importDrawing() async {
+  private func importPublication(result: Bool) async {
     if let reason = presentationPolicy.modalUnavailableReason { model.report(reason); return }
     let opening = route
-    let panel = NSOpenPanel(); panel.title = "Import Drawing"
+    let panel = NSOpenPanel(); panel.title = result ? "Import Returned Result" : "Import Drawing"
     activePanel = panel; defer { activePanel = nil }
     panel.canChooseFiles = true; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
     guard await panel.begin() == .OK, let url = panel.url else { return }
     guard route == opening, !Task.isCancelled, !model.isClosed else { return }
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    await model.importDrawings(from: url, route: $route)
-  }
-  private func importResult() async {
-    if let reason = presentationPolicy.modalUnavailableReason { model.report(reason); return }
-    let opening = route
-    let panel = NSOpenPanel(); panel.title = "Import Returned Result"
-    activePanel = panel; defer { activePanel = nil }
-    panel.canChooseFiles = true; panel.canChooseDirectories = true; panel.allowsMultipleSelection = false
-    guard await panel.begin() == .OK, let url = panel.url else { return }
-    guard route == opening, !Task.isCancelled, !model.isClosed else { return }
-    let scoped = url.startAccessingSecurityScopedResource()
-    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    await model.importResult(from: url, route: $route)
+    if result { await model.importResult(from: url, route: $route) }
+    else { await model.importDrawings(from: url, route: $route) }
   }
   private func exportResult(_ reference: DrawingLibraryResultRef) async {
     if let reason = presentationPolicy.modalUnavailableReason { model.report(reason); return }

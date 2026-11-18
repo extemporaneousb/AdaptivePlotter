@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -35,6 +36,28 @@ def semantic(row):
                 pass
         return item
     return tuple(value(item) for item in row)
+
+
+def require_settled(root):
+    staging = root / 'exchange-staging'
+    transaction = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+    private_stage = re.compile(r'\.(?:preparing|cleanup)-' + transaction + '-' + transaction)
+    if staging.exists() or staging.is_symlink():
+        require(staging.is_dir() and not staging.is_symlink(), f'Invalid exchange staging directory: {root}')
+        for path in staging.iterdir():
+            require(private_stage.fullmatch(path.name), f'Unreconciled exchange staging entry: {path}')
+
+
+def verify_flow_graphs(authoritative, received):
+    graphs = []
+    for db in (authoritative, received):
+        rows = list(db.execute("SELECT kind,id,payload FROM domain_record WHERE kind LIKE 'adaptiveplotter.flow-%/2' ORDER BY kind,id"))
+        headers = sum(kind == 'adaptiveplotter.flow-session/2' for kind, _, _ in rows)
+        require(not rows or headers == 1, 'Flow graph requires exactly one session header')
+        graphs.append([semantic(row) for row in rows])
+    first, second = graphs
+    require(not first or not second or first == second,
+            'Divergent Flow graphs require selecting one complete authoring history before reconciliation')
 
 
 def verify(db, root):
@@ -68,6 +91,7 @@ def reconcile(authoritative, received, output):
             lock = os.open(root / 'library-writer.lock', os.O_RDONLY | os.O_NOFOLLOW)
             leases.append(lock)
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            require_settled(root)
         sources = []
         snapshots = partial / 'source-snapshots'
         snapshots.mkdir()
@@ -84,6 +108,7 @@ def reconcile(authoritative, received, output):
             verify(target, root)
             sources.append(target)
             receipt[label + 'SnapshotSHA256'] = sha(snapshots / (label + '.sqlite'))
+        verify_flow_graphs(*sources)
         dest = sqlite3.connect(partial / 'drawing-library.sqlite')
         connections.append(dest)
         sources[0].backup(dest)

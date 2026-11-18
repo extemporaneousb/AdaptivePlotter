@@ -203,7 +203,7 @@ extension DrawingLibrary {
     let batch = DrawingLibraryRecordBatch(records: [], removing: [], drawingRetention: [mutation])
     let request = try domainRequest(batch, assets: [])
     if try catalog.domainReceipt(intent.id, request: request) != nil { return }
-    let prepared = try packageWithAssets(nil, assets: [], publicationID: intent.id)
+    let prepared = try prepareDomainPublication(assets: [], publicationID: intent.id)
     defer { try? FileManager.default.removeItem(at: prepared.temporaryRoot) }
     _ = try catalog.publish(prepared.package, domainCommit: .init(intent: intent.id, request: request, batch: batch, retained: []))
   }

@@ -2,145 +2,6 @@ import Foundation
 import OSLog
 import PlotterModel
 
-public enum MachineConnectionState: String, Codable, Hashable, Sendable {
-  case disconnected
-  case connecting
-  case connected
-  case probing
-  case moving
-  case actuatingPen
-  case blocked
-}
-
-/// One received controller status line. Reading this value never changes its age.
-/// This is controller telemetry, not physical pen, paper, or ink evidence.
-public struct ControllerStatusSample: Codable, Hashable, Sendable {
-  public let report: ControllerStatusReport
-  public let receivedAt: RuntimeTimestamp
-  public let sequence: UInt64
-
-  public init(report: ControllerStatusReport, receivedAt: RuntimeTimestamp, sequence: UInt64) {
-    self.report = report
-    self.receivedAt = receivedAt
-    self.sequence = sequence
-  }
-}
-
-public struct MachineSnapshot: Codable, Hashable, Sendable {
-  public let connection: MachineConnectionState
-  public let latestStatusSample: ControllerStatusSample?
-  public let link: MachineLinkDescriptor
-  public let lastProbe: PassiveProbeResult?
-  public let blockers: [MachineBlocker]
-  public let controllerState: ControllerState?
-  public let position: MachinePosition?
-  public let pins: ControllerPins
-  /// Last controller-commanded pen state. This is not visual proof of the physical pen pose.
-  public let penState: PenState
-  public let motionGuardState: MotionGuardState
-  public let stickyAmbiguity: MotionAmbiguity?
-  public let operationInFlight: Bool
-  public let lastMotionOutcome: MotionOutcome?
-  public let lastDrawingStrokeOutcome: DrawingStrokeOutcome?
-  public let lastPenOutcome: PenOutcome?
-  public let lastAlarmClearOutcome: ControllerAlarmClearOutcome?
-  public let jogCancellationInFlight: Bool
-  public let lastJogCancelOutcome: JogCancelOutcome?
-  public let controllerAxisFeedLimits: ControllerAxisFeedLimits?
-
-  public init(
-    connection: MachineConnectionState,
-    link: MachineLinkDescriptor,
-    lastProbe: PassiveProbeResult?,
-    blockers: [MachineBlocker],
-    controllerState: ControllerState? = nil,
-    position: MachinePosition? = nil,
-    pins: ControllerPins = ControllerPins(rawValue: ""),
-    penState: PenState = .unknown,
-    motionGuardState: MotionGuardState = .inactive,
-    stickyAmbiguity: MotionAmbiguity? = nil,
-    operationInFlight: Bool = false,
-    lastMotionOutcome: MotionOutcome? = nil,
-    lastDrawingStrokeOutcome: DrawingStrokeOutcome? = nil,
-    lastPenOutcome: PenOutcome? = nil,
-    lastAlarmClearOutcome: ControllerAlarmClearOutcome? = nil,
-    jogCancellationInFlight: Bool = false,
-    lastJogCancelOutcome: JogCancelOutcome? = nil,
-    controllerAxisFeedLimits: ControllerAxisFeedLimits? = nil,
-    latestStatusSample: ControllerStatusSample? = nil
-  ) {
-    self.connection = connection
-    self.latestStatusSample = latestStatusSample
-    self.link = link
-    self.lastProbe = lastProbe
-    self.blockers = blockers
-    self.controllerState = controllerState
-    self.position = position
-    self.pins = pins
-    self.penState = penState
-    self.motionGuardState = motionGuardState
-    self.stickyAmbiguity = stickyAmbiguity
-    self.operationInFlight = operationInFlight
-    self.lastMotionOutcome = lastMotionOutcome
-    self.lastDrawingStrokeOutcome = lastDrawingStrokeOutcome
-    self.lastPenOutcome = lastPenOutcome
-    self.lastAlarmClearOutcome = lastAlarmClearOutcome
-    self.jogCancellationInFlight = jogCancellationInFlight
-    self.lastJogCancelOutcome = lastJogCancelOutcome
-    self.controllerAxisFeedLimits = controllerAxisFeedLimits
-  }
-}
-
-extension MachineSnapshot {
-  public var controllerAlarmClearReadiness: ControllerAlarmClearReadiness {
-    guard blockers.contains(where: {
-      if case .controllerAlarm = $0 { return true }
-      return false
-    }) else { return .unavailable }
-
-    if let lastAlarmClearOutcome {
-      switch lastAlarmClearOutcome {
-      case .refused(.axisLimitAsserted(let pins)):
-        return .blockedByAxisLimit(pins)
-      case .refused(.currentLimitStateUnknown(_)), .unconfirmed(_), .acknowledged:
-        return .limitStateUnknown
-      case .refused(.controllerNoLongerAlarmed(_)), .refused(.noCurrentAlarmEvidence):
-        return .unavailable
-      case .refused(.noSerialDeviceSelected), .refused(.operationInFlight),
-        .refused(.stickyAmbiguity(_)), .controllerRejected(_):
-        break
-      }
-    }
-
-    guard lastProbe?.link == link, let status = lastProbe?.latestStatusReport,
-      status.controllerState.isAlarm
-    else { return .limitStateUnknown }
-    if status.controllerPins.hasAxisLimitAsserted {
-      return .blockedByAxisLimit(status.controllerPins.rawValue)
-    }
-    return .armed
-  }
-}
-
-public enum SerialSelectionResult: Sendable, Equatable {
-  case selected(MachineLinkDescriptor)
-  case blocked(MachineBlocker)
-
-  public static func resolve(
-    _ descriptors: [MachineLinkDescriptor],
-    selectedIdentifier: String? = nil
-  ) -> SerialSelectionResult {
-    if let selectedIdentifier,
-      let selected = descriptors.first(where: { $0.identifier == selectedIdentifier })
-    {
-      return .selected(selected)
-    }
-    if descriptors.isEmpty { return .blocked(.noSerialDevice) }
-    if descriptors.count == 1, let only = descriptors.first { return .selected(only) }
-    return .blocked(.multipleSerialDevices(descriptors))
-  }
-}
-
 public actor MachineController {
   private static let workflowTelemetryLogger = Logger(
     subsystem: "com.adaptiveplotter.runtime",
@@ -148,6 +9,14 @@ public actor MachineController {
   )
 
   public static let maximumCompletionTimeoutNanoseconds: UInt64 = 120_000_000_000
+
+  /// GRBL/grblHAL realtime Jog Cancel. This is deliberately not the feed-hold
+  /// byte (`!`) and not an emergency-stop claim.
+  public static let encodeJogCancel = Data([0x85])
+
+  /// GRBL/grblHAL alarm-lock override. This is not homing, reset, motion,
+  /// position recovery, or motion authorization.
+  public static let encodeControllerAlarmClear = Data("$X\n".utf8)
 
   private enum ActiveOperation {
     case passiveProbe
@@ -161,33 +30,6 @@ public actor MachineController {
   private enum JogCancellationProgress {
     case transmitting
     case transmitted
-  }
-
-  private struct WireRelativeJog {
-    let delta: Vector2<MachineSpace>
-    let feedMMPerMinute: Double
-    let xText: String
-    let yText: String
-    let feedText: String
-
-    var bytes: Data {
-      var components = ["$J=G91", "G21"]
-      if delta.dx != 0 { components.append("X\(xText)") }
-      if delta.dy != 0 { components.append("Y\(yText)") }
-      components.append("F\(feedText)")
-      return Data((components.joined(separator: " ") + "\n").utf8)
-    }
-
-    var request: RelativeJogRequest {
-      RelativeJogRequest(delta: delta, feedMMPerMinute: feedMMPerMinute)
-    }
-  }
-
-  struct ControllerMotionTiming: Equatable, Sendable {
-    let maximumXFeedMMPerMinute: Double
-    let maximumYFeedMMPerMinute: Double
-    let xAccelerationMMPerSecondSquared: Double
-    let yAccelerationMMPerSecondSquared: Double
   }
 
   private let link: any MachineLink
@@ -787,7 +629,7 @@ public actor MachineController {
       }
     } catch let error as MachineLinkError {
       releaseWireWrite()
-      let reason = ambiguityForCancelWriteError(error)
+      let reason = ambiguityForWriteError(error)
       setAmbiguous(reason)
       resolveCancelWriteWaiters()
       return finishJogCancel(.ambiguous(reason))
@@ -856,7 +698,7 @@ public actor MachineController {
       return finishMotion(request: request, outcome: .refused(.operationInFlight))
     }
 
-    let admissionDeadline = addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
+    let admissionDeadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
     switch await requestMotionStatus(deadline: admissionDeadline) {
     case .status:
       if let refusal = validateFreshControllerStatus() {
@@ -892,7 +734,7 @@ public actor MachineController {
         RawMachineIO(direction: .transmit, bytes: command, timestamp: timestamp())
       )
     } catch let error as MachineLinkError {
-      return finishMotion(request: request, outcome: outcomeForWriteError(error))
+      return finishMotion(request: request, outcome: ambiguous(ambiguityForWriteError(error)))
     } catch {
       return finishMotion(
         request: request,
@@ -919,7 +761,7 @@ public actor MachineController {
       controllerMotionTiming: controllerMotionTiming,
       graceNanoseconds: completionGraceNanoseconds
     )
-    let deadline = addingClamped(clock.nowNanoseconds(), timeout)
+    let deadline = Self.addingClamped(clock.nowNanoseconds(), timeout)
     while clock.nowNanoseconds() < deadline {
       let statusResult = await requestMotionStatus(deadline: deadline)
       switch statusResult {
@@ -1037,7 +879,7 @@ public actor MachineController {
       return finishDrawingStroke(request: request, outcome: .refused(.operationInFlight))
     }
 
-    let admissionDeadline = addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
+    let admissionDeadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
     switch await requestMotionStatus(deadline: admissionDeadline) {
     case .status:
       if let refusal = validateFreshControllerStatus() {
@@ -1083,7 +925,7 @@ public actor MachineController {
     } catch let error as MachineLinkError {
       return finishDrawingStroke(
         request: request,
-        outcome: drawingStrokeOutcomeForWriteError(error)
+        outcome: ambiguousDrawingStroke(ambiguityForWriteError(error))
       )
     } catch {
       return finishDrawingStroke(
@@ -1116,7 +958,7 @@ public actor MachineController {
       controllerMotionTiming: controllerMotionTiming,
       graceNanoseconds: completionGraceNanoseconds
     )
-    let deadline = addingClamped(clock.nowNanoseconds(), timeout)
+    let deadline = Self.addingClamped(clock.nowNanoseconds(), timeout)
     while clock.nowNanoseconds() < deadline {
       switch await requestMotionStatus(deadline: deadline) {
       case .status(let report):
@@ -1258,7 +1100,7 @@ public actor MachineController {
     }
     do { _ = try await link.discardPendingInput() }
     catch { return fail(.transport("polyline admission input: \(error)")) }
-    let admissionDeadline = addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
+    let admissionDeadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
     switch await requestMotionStatus(deadline: admissionDeadline, inspectEntireReceipt: true) {
     case .status:
       if let refusal = validateFreshControllerStatus() {
@@ -1273,10 +1115,10 @@ public actor MachineController {
     // separate from the pure cost estimate and include command overhead.
     var timeout: UInt64 = completionGraceNanoseconds
     for wire in wires {
-      timeout = addingClamped(timeout, Self.completionTimeoutNanoseconds(for: wire.request,
+      timeout = Self.addingClamped(timeout, Self.completionTimeoutNanoseconds(for: wire.request,
         controllerMotionTiming: controllerMotionTiming, graceNanoseconds: queryTimeoutNanoseconds))
     }
-    let deadline = addingClamped(started, timeout)
+    let deadline = Self.addingClamped(started, timeout)
     var submitted = 0
     var acknowledged = 0
     var rejectionAfterPrefix: String?
@@ -1545,7 +1387,7 @@ public actor MachineController {
     var parser = GRBLParser()
     var sawParserReport = false
     var receivedBytes = 0
-    let fenceDeadline = min(deadline, addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds))
+    let fenceDeadline = min(deadline, Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds))
     func consume(_ receipts: [MachineLinkReadReceipt]) -> (Bool, MotionAmbiguity?) {
       var fenced = false
       for receipt in receipts {
@@ -1657,7 +1499,7 @@ public actor MachineController {
       )
     }
 
-    let admissionDeadline = addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
+    let admissionDeadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
     switch await requestMotionStatus(deadline: admissionDeadline) {
     case .status:
       if let refusal = validateFreshPenStatus(command) {
@@ -1692,7 +1534,7 @@ public actor MachineController {
       return finishPen(
         command: command,
         profile: profile,
-        outcome: penOutcomeForWriteError(error)
+        outcome: ambiguousPen(ambiguityForWriteError(error))
       )
     } catch {
       return finishPen(
@@ -1723,7 +1565,7 @@ public actor MachineController {
       return finishPen(
         command: command,
         profile: profile,
-        outcome: penOutcomeForWriteError(error)
+        outcome: ambiguousPen(ambiguityForWriteError(error))
       )
     } catch {
       return finishPen(
@@ -1755,142 +1597,6 @@ public actor MachineController {
       return finishPen(command: command, profile: profile, outcome: ambiguousPen(reason))
     }
   }
-
-  public static func encodePenActuation(
-    _ command: PenCommand,
-    profile: PenActuationProfile
-  ) -> Data {
-    profile.actuationBytes(for: command)
-  }
-
-  public static func encodePenSettle(
-    profile: PenActuationProfile
-  ) -> Data {
-    profile.settleBytes
-  }
-
-  public static func completionTimeoutNanoseconds(
-    for request: RelativeJogRequest,
-    graceNanoseconds: UInt64 = 1_000_000_000
-  ) -> UInt64 {
-    completionTimeoutNanoseconds(
-      for: request,
-      controllerMotionTiming: nil,
-      graceNanoseconds: graceNanoseconds
-    )
-  }
-
-  static func completionTimeoutNanoseconds(
-    for request: RelativeJogRequest,
-    controllerMotionTiming: ControllerMotionTiming?,
-    graceNanoseconds: UInt64 = 1_000_000_000
-  ) -> UInt64 {
-    guard let wire = makeWireRelativeJog(request).wire else {
-      return min(graceNanoseconds, maximumCompletionTimeoutNanoseconds)
-    }
-    let travelSeconds = estimatedTravelSeconds(
-      wire: wire,
-      controllerMotionTiming: controllerMotionTiming
-    )
-    let travelNanoseconds = travelSeconds * 1_000_000_000
-    guard travelNanoseconds.isFinite,
-      travelNanoseconds < Double(maximumCompletionTimeoutNanoseconds)
-    else {
-      return maximumCompletionTimeoutNanoseconds
-    }
-    let boundedTravel = UInt64(max(0, travelNanoseconds.rounded(.up)))
-    return min(
-      addingClamped(boundedTravel, graceNanoseconds),
-      maximumCompletionTimeoutNanoseconds
-    )
-  }
-
-  static func controllerMotionTiming(
-    from exchanges: [PassiveProbeExchange]
-  ) -> ControllerMotionTiming? {
-    var settings: [String: Double] = [:]
-    for exchange in exchanges where exchange.query == .configuration {
-      for line in exchange.lines {
-        guard case .configuration(let key, let value) = line.kind,
-          let number = Double(value), number.isFinite, number > 0
-        else { continue }
-        settings[key] = number
-      }
-    }
-    guard let maximumXFeed = settings["$110"],
-      let maximumYFeed = settings["$111"],
-      let xAcceleration = settings["$120"],
-      let yAcceleration = settings["$121"]
-    else { return nil }
-    return ControllerMotionTiming(
-      maximumXFeedMMPerMinute: maximumXFeed,
-      maximumYFeedMMPerMinute: maximumYFeed,
-      xAccelerationMMPerSecondSquared: xAcceleration,
-      yAccelerationMMPerSecondSquared: yAcceleration
-    )
-  }
-
-  private static func controllerAxisFeedLimits(
-    from exchanges: [PassiveProbeExchange]
-  ) -> ControllerAxisFeedLimits? {
-    var settings: [String: Double] = [:]
-    for exchange in exchanges where exchange.query == .configuration {
-      for line in exchange.lines {
-        guard case .configuration(let key, let value) = line.kind,
-          let number = Double(value), number.isFinite, number > 0
-        else { continue }
-        settings[key] = number
-      }
-    }
-    guard let maximumXFeed = settings["$110"],
-      let maximumYFeed = settings["$111"]
-    else { return nil }
-    return ControllerAxisFeedLimits(
-      maximumXFeedMMPerMinute: maximumXFeed,
-      maximumYFeedMMPerMinute: maximumYFeed
-    )
-  }
-
-  private static func estimatedTravelSeconds(
-    wire: WireRelativeJog,
-    controllerMotionTiming: ControllerMotionTiming?
-  ) -> Double {
-    let limits = try! DrawingControllerMotionLimits(
-      maximumXFeedMMPerMinute: controllerMotionTiming?.maximumXFeedMMPerMinute,
-      maximumYFeedMMPerMinute: controllerMotionTiming?.maximumYFeedMMPerMinute,
-      xAccelerationMMPerSecondSquared: controllerMotionTiming?.xAccelerationMMPerSecondSquared,
-      yAccelerationMMPerSecondSquared: controllerMotionTiming?.yAccelerationMMPerSecondSquared)
-    return DrawingMotionCost.isolatedMoveSeconds(dx: wire.delta.dx, dy: wire.delta.dy,
-      feedMMPerMinute: wire.feedMMPerMinute, limits: limits)
-  }
-
-  /// A requested move may be omitted only when both axes round to zero in the
-  /// same encoder used for controller admission. Settlement tolerance does not
-  /// define whether distinct planned stroke starts require Pen-Up travel.
-  static func relativeJogRoundsToZero(_ request: RelativeJogRequest) -> Bool {
-    makeWireRelativeJog(request).refusal == .zeroDelta
-  }
-
-  public static func encodeRelativeJog(_ request: RelativeJogRequest) -> Data {
-    makeWireRelativeJog(request).wire?.bytes ?? Data()
-  }
-
-  public static func encodeDrawingStroke(_ request: DrawingStrokeRequest) -> Data {
-    encodeRelativeJog(
-      RelativeJogRequest(
-        delta: request.delta,
-        feedMMPerMinute: request.feedMMPerMinute
-      )
-    )
-  }
-
-  /// GRBL/grblHAL realtime Jog Cancel. This is deliberately not the feed-hold
-  /// byte (`!`) and not an emergency-stop claim.
-  public static let encodeJogCancel = Data([0x85])
-
-  /// GRBL/grblHAL alarm-lock override. This is not homing, reset, motion,
-  /// position recovery, or motion authorization.
-  public static let encodeControllerAlarmClear = Data("$X\n".utf8)
 
   private func ensureConnected() async throws -> Bool {
     if connection == .connected || connection == .probing || connection == .moving
@@ -2007,7 +1713,8 @@ public actor MachineController {
     guard penState == .up
       || (penState == .unknown && request.permitsUnknownPenStateAsPossibleInk)
     else { return .penNotUp(penState) }
-    if let maximumFeed = controllerMaximumFeed(for: wire),
+    if let controllerAxisFeedLimits,
+      let maximumFeed = Self.controllerMaximumFeed(for: wire, axisLimits: controllerAxisFeedLimits),
       wire.feedMMPerMinute > maximumFeed
     {
       return .feedExceedsMaximum(
@@ -2026,7 +1733,9 @@ public actor MachineController {
     guard connection == .connected else { return .notConnected }
     guard motionGuardState == .active else { return .motionGuardInactive }
     guard penState == .down else { return .penNotDown(penState) }
-    guard let maximumFeed = controllerMaximumFeed(for: wire) else {
+    guard let controllerAxisFeedLimits,
+      let maximumFeed = Self.controllerMaximumFeed(for: wire, axisLimits: controllerAxisFeedLimits)
+    else {
       return .controllerFeedCapabilityUnknown
     }
     if wire.feedMMPerMinute > maximumFeed {
@@ -2087,57 +1796,6 @@ public actor MachineController {
       return .relevantLimitAsserted(pins.rawValue)
     }
     return nil
-  }
-
-  private func controllerMaximumFeed(for wire: WireRelativeJog) -> Double? {
-    guard let axisLimits = controllerAxisFeedLimits else { return nil }
-    let xMagnitude = abs(wire.delta.dx)
-    let yMagnitude = abs(wire.delta.dy)
-    let scale = max(xMagnitude, yMagnitude)
-    guard scale.isFinite, scale > 0 else { return nil }
-    let scaledMagnitude = hypot(xMagnitude / scale, yMagnitude / scale)
-    guard scaledMagnitude.isFinite, scaledMagnitude > 0 else { return nil }
-
-    var pathLimits: [Double] = []
-    let xComponent = (xMagnitude / scale) / scaledMagnitude
-    let yComponent = (yMagnitude / scale) / scaledMagnitude
-    if xComponent > 0 {
-      pathLimits.append(axisLimits.maximumXFeedMMPerMinute / xComponent)
-    }
-    if yComponent > 0 {
-      pathLimits.append(axisLimits.maximumYFeedMMPerMinute / yComponent)
-    }
-    return pathLimits.min()
-  }
-
-  private static func makeWireRelativeJog(
-    _ request: RelativeJogRequest
-  ) -> (wire: WireRelativeJog?, refusal: MotionRefusal?) {
-    guard request.delta.dx.isFinite, request.delta.dy.isFinite else {
-      return (nil, .nonFiniteDelta)
-    }
-    guard request.feedMMPerMinute.isFinite else {
-      return (nil, .nonPositiveFeed(request.feedMMPerMinute))
-    }
-    let x = MachineWirePrecision.number(request.delta.dx)
-    let y = MachineWirePrecision.number(request.delta.dy)
-    let feed = MachineWirePrecision.number(request.feedMMPerMinute)
-    guard let x, let y, let feed else { return (nil, .nonFiniteDelta) }
-    guard x.value != 0 || y.value != 0 else { return (nil, .zeroDelta) }
-    guard feed.value > 0 else { return (nil, .nonPositiveFeed(feed.value)) }
-    guard let delta = try? Vector2<MachineSpace>(dx: x.value, dy: y.value) else {
-      return (nil, .nonFiniteDelta)
-    }
-    return (
-      WireRelativeJog(
-        delta: delta,
-        feedMMPerMinute: feed.value,
-        xText: x.text,
-        yText: y.text,
-        feedText: feed.text
-      ),
-      nil
-    )
   }
 
   private static func drawingStrokeRefusal(
@@ -2244,7 +1902,7 @@ public actor MachineController {
 
   private func awaitCommandAcknowledgementReceipt(context: String) async -> CommandAcknowledgementReceipt {
     var parser = GRBLParser()
-    let deadline = addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
+    let deadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
     var receivedBytes = 0
     var received: [MachineLinkReadReceipt] = []
     func result(_ result: AcknowledgementResult, line: String? = nil) -> CommandAcknowledgementReceipt {
@@ -2329,7 +1987,7 @@ public actor MachineController {
     var parser = GRBLParser()
     var receivedBytes = 0
     var receivedChunks = 0
-    let queryDeadline = min(deadline, addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds))
+    let queryDeadline = min(deadline, Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds))
     do {
       while clock.nowNanoseconds() < queryDeadline {
         guard receivedBytes < maximumRawReceiveBytesPerQuery,
@@ -2410,55 +2068,7 @@ public actor MachineController {
     try await clock.sleep(nanoseconds: min(statusPollIntervalNanoseconds, deadline - now))
   }
 
-  private func outcomeForWriteError(_ error: MachineLinkError) -> MotionOutcome {
-    switch error {
-    case .writeTimedOut(let written, let total):
-      if written > 0 {
-        return ambiguous(.partialWrite(bytesWritten: written, totalBytes: total))
-      }
-      return ambiguous(.writeTimedOut(bytesWritten: written, totalBytes: total))
-    case .writeCancelled(let written, let total):
-      if written > 0 {
-        return ambiguous(.partialWrite(bytesWritten: written, totalBytes: total))
-      }
-      return ambiguous(.writeCancelled(bytesWritten: written, totalBytes: total))
-    case .writeFailed(let written, let total, let reason):
-      return ambiguous(writeFailureAmbiguity(written: written, total: total, reason: reason))
-    case .disconnected, .notOpen:
-      invalidateConnectionKnowledge()
-      return ambiguous(.disconnected)
-    default:
-      return ambiguous(.transport(String(describing: error)))
-    }
-  }
-
-  private func drawingStrokeOutcomeForWriteError(
-    _ error: MachineLinkError
-  ) -> DrawingStrokeOutcome {
-    switch error {
-    case .writeTimedOut(let written, let total):
-      if written > 0 {
-        return ambiguousDrawingStroke(.partialWrite(bytesWritten: written, totalBytes: total))
-      }
-      return ambiguousDrawingStroke(.writeTimedOut(bytesWritten: written, totalBytes: total))
-    case .writeCancelled(let written, let total):
-      if written > 0 {
-        return ambiguousDrawingStroke(.partialWrite(bytesWritten: written, totalBytes: total))
-      }
-      return ambiguousDrawingStroke(.writeCancelled(bytesWritten: written, totalBytes: total))
-    case .writeFailed(let written, let total, let reason):
-      return ambiguousDrawingStroke(
-        writeFailureAmbiguity(written: written, total: total, reason: reason)
-      )
-    case .disconnected, .notOpen:
-      invalidateConnectionKnowledge()
-      return ambiguousDrawingStroke(.disconnected)
-    default:
-      return ambiguousDrawingStroke(.transport(String(describing: error)))
-    }
-  }
-
-  private func ambiguityForCancelWriteError(_ error: MachineLinkError) -> MotionAmbiguity {
+  private func ambiguityForWriteError(_ error: MachineLinkError) -> MotionAmbiguity {
     switch error {
     case .writeTimedOut(let written, let total):
       if written > 0 {
@@ -2480,28 +2090,6 @@ public actor MachineController {
     }
   }
 
-  private func penOutcomeForWriteError(_ error: MachineLinkError) -> PenOutcome {
-    switch error {
-    case .writeTimedOut(let written, let total):
-      if written > 0 {
-        return ambiguousPen(.partialWrite(bytesWritten: written, totalBytes: total))
-      }
-      return ambiguousPen(.writeTimedOut(bytesWritten: written, totalBytes: total))
-    case .writeCancelled(let written, let total):
-      if written > 0 {
-        return ambiguousPen(.partialWrite(bytesWritten: written, totalBytes: total))
-      }
-      return ambiguousPen(.writeCancelled(bytesWritten: written, totalBytes: total))
-    case .writeFailed(let written, let total, let reason):
-      return ambiguousPen(writeFailureAmbiguity(written: written, total: total, reason: reason))
-    case .disconnected, .notOpen:
-      invalidateConnectionKnowledge()
-      return ambiguousPen(.disconnected)
-    default:
-      return ambiguousPen(.transport(String(describing: error)))
-    }
-  }
-
   private func writeFailureAmbiguity(
     written: Int,
     total: Int,
@@ -2515,7 +2103,6 @@ public actor MachineController {
     case .cancelled:
       return .writeCancelled(bytesWritten: written, totalBytes: total)
     case .disconnected:
-      invalidateConnectionKnowledge()
       return .disconnected
     case .operatingSystem(let code, let operation):
       return .transport("\(operation) failed with operating-system code \(code)")
@@ -2687,7 +2274,7 @@ public actor MachineController {
     var validator = PassiveReplyValidator(query: query)
     var rawReceiveBytes = 0
     var rawReceiveChunks = 0
-    let deadline = addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
+    let deadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
 
     do {
       try await serializedWrite(bytes)
@@ -2892,12 +2479,8 @@ public actor MachineController {
       )
     }
     lastProbe = result
-    controllerAxisFeedLimits = blockers.isEmpty
-      ? Self.controllerAxisFeedLimits(from: exchanges)
-      : nil
-    controllerMotionTiming = blockers.isEmpty
-      ? Self.controllerMotionTiming(from: exchanges)
-      : nil
+    let configuration = blockers.isEmpty ? Self.controllerMotionConfiguration(from: exchanges) : (nil, nil)
+    (controllerAxisFeedLimits, controllerMotionTiming) = configuration
     return result
   }
 
@@ -2975,91 +2558,4 @@ public actor MachineController {
       }
     }
   }
-}
-
-private enum PassiveReplyDecision {
-  case continueReading
-  case complete
-  case invalid(String)
-  case alarm(String)
-  case controllerError(String)
-}
-
-private struct PassiveReplyValidator {
-  private static let coordinateReportNames: Set<String> = [
-    "G54", "G55", "G56", "G57", "G58", "G59", "G28", "G30", "G92", "TLO", "PRB",
-  ]
-
-  let query: PassiveQuery
-  private var hasExpectedEvidence = false
-
-  init(query: PassiveQuery) {
-    self.query = query
-  }
-
-  mutating func consume(_ line: ParsedControllerLine) -> PassiveReplyDecision {
-    switch line.kind {
-    case .alarm:
-      return .alarm(line.text)
-    case .error:
-      return .controllerError(line.text)
-    case .status(let status) where status.controllerState == .alarm:
-      return .alarm(line.text)
-    default:
-      break
-    }
-
-    if query == .status {
-      switch line.kind {
-      case .status(let status):
-        guard status.controllerState.isRecognized else {
-          return .invalid("status report has an empty or unrecognized controller state")
-        }
-        return .complete
-      case .acknowledgement:
-        return .invalid("status query received terminal acknowledgement instead of status")
-      default:
-        return .continueReading
-      }
-    }
-
-    if isExpectedEvidence(line.kind) { hasExpectedEvidence = true }
-    guard line.kind == .acknowledgement else { return .continueReading }
-    guard hasExpectedEvidence else {
-      return .invalid("terminal acknowledgement arrived before expected \(query.rawValue) report")
-    }
-    return .complete
-  }
-
-  private func isExpectedEvidence(_ kind: ControllerLineKind) -> Bool {
-    switch (query, kind) {
-    case (.buildInfo, .bracketReport(let name?, let value)):
-      return name.caseInsensitiveCompare("VER") == .orderedSame && !value.isEmpty
-    case (.parserState, .bracketReport(let name?, let value)):
-      return name.caseInsensitiveCompare("GC") == .orderedSame && !value.isEmpty
-    case (.configuration, .configuration(let key, let value)):
-      let digits = key.dropFirst()
-      return key.first == "$" && !digits.isEmpty && digits.allSatisfy(\.isNumber)
-        && Double(value)?.isFinite == true
-    case (.coordinateOffsets, .bracketReport(let name?, let value)):
-      return Self.coordinateReportNames.contains(name.uppercased())
-        && Self.isValidCoordinateReport(name: name, value: value)
-    default:
-      return false
-    }
-  }
-
-  private static func isValidCoordinateReport(name: String, value: String) -> Bool {
-    let name = name.uppercased()
-    if name == "TLO" { return Double(value)?.isFinite == true }
-    let coordinateText = value.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
-    let components = coordinateText.split(separator: ",", omittingEmptySubsequences: false)
-    guard components.count >= 3 else { return false }
-    return components.prefix(3).allSatisfy { Double($0)?.isFinite == true }
-  }
-}
-
-private func addingClamped(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
-  let (sum, overflow) = lhs.addingReportingOverflow(rhs)
-  return overflow ? UInt64.max : sum
 }

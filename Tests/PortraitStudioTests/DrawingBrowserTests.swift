@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import DrawingLibrary
+import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 import PortraitStudioUI
@@ -36,6 +37,59 @@ struct DrawingBrowserTests {
     #expect(!browser.finishEdit(editor))
     #expect(try await library.drawings().entries.count == 3)
     browser.close(); await sketches.shutdown(); await library.closeLibrary()
+  }
+
+  @Test("The photo-scoped Drawing detail restores exact saved revisions without browsing or changing the Flow selection")
+  func exactPhotoDetailRoute() async throws {
+    let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let authoring = FlowAuthoringModel(directory: root, library: library, purpose: .validationFixture)
+    await authoring.open()
+    let bytes = FlowAuthoringFixture.image(4)
+    await authoring.addPhoto(data: bytes, title: "Photo A")
+    let store = try #require(authoring.store)
+    let source = try #require(authoring.selectedSource)
+    let photo = try #require(source.photo)
+    let frozenPhoto = try await store.sourcePhoto(source.id)
+    let options = PortraitAnalysisOptions(cropToFace: true, removeBackground: false,
+      manualRegion: .init(x: 0.125, y: 0.125, width: 0.75, height: 0.75))
+    let round = try await store.beginRound(sourceID: source.id, recipes: [.standard], analysisOptions: options)
+    let production = try await FlowAuthoringRenderer().produce(data: bytes, recipe: .standard, strokeStyle: authoring.strokeStyle,
+      nominalPenWidthMM: nil, photo: frozenPhoto, analysisOptions: options)
+    try #require(production.artifacts.drawingInput?.photo.reference == photo)
+    try #require(production.drawing.program.strokes.count > 1)
+    let candidate = try await store.completeCandidate(roundID: round.id, slot: 0, production: production,
+      previewPNG: FlowAuthoringRenderer.preview(production.drawing.program))
+    try await store.finishRound(round.id)
+    await authoring.browseCandidate(candidate.id, prune: true)
+    let original = try #require(try await authoring.retainedDrawing().reference)
+    let line = try #require(authoring.program?.strokes.first?.id)
+    await authoring.edit(.remove, ids: [line])
+    let pruned = try #require(try await authoring.retainedDrawing().reference)
+    try #require(original != pruned)
+    let prunedValue = try await library.drawing(pruned)
+    #expect(prunedValue.parent == .present(original))
+    let baseline = authoring.document
+    let matching = try await library.drawings(in: .photo(photo)).entries.map(\.reference)
+    #expect(matching.contains(original) && matching.contains(pruned))
+    let sketches = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel(sketches: sketches)
+    var route = DrawingLibraryRoute()
+    for reference in [original, pruned, original] {
+      route.showDrawing(reference, forPhoto: photo)
+      await browser.restore(DrawingLibraryRoute.restored(route.encoded), loadBrowseEntries: false)
+      #expect(sketches.selected?.reference == reference)
+      #expect(sketches.entries.isEmpty)
+      #expect(authoring.document == baseline)
+    }
+    route.showDrawing(pruned, forPhoto: photo)
+    let parentRoute = try await route.resolvingParent(original, in: library)
+    #expect(parentRoute.photo == photo && parentRoute.drawing == original)
+    let unrelated = try await library.retain(DrawingEditFixture.value(), reason: "Unrelated parent route fixture")
+    let unscoped = try await route.resolvingParent(unrelated.reference, in: library)
+    #expect(unscoped.photo == nil && unscoped.drawing == unrelated.reference)
+    browser.close()
+    #expect(await authoring.shutdown()); await sketches.shutdown(); await library.closeLibrary()
   }
 
   @Test("Dismissal and a later equal-geometry selection refuse stale editor completion")

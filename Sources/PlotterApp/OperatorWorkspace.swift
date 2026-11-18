@@ -16,69 +16,6 @@ private extension PlotterBoundaryDirection {
   }
 }
 
-enum FixedCameraOpticalSettlingPolicy {
-  // Image-pair ink alignment has its own policy. Cap acquisition below keeps
-  // exact identities and observed spread, with no numerical spread veto.
-  // Controller settlement remains independently authoritative.
-  static let alignmentSearchRadiusPixels = 3
-  static let maximumAlignmentShiftPixels = 2
-  static let requiredCentroidFrameCount = 3
-  static let maximumBackgroundMeanAbsoluteDifference: Double = 4
-
-  static func newestCompatibleCapSample(
-    _ samples: [StableWorkflowCapInspection]
-  ) throws -> StableWorkflowCapInspection {
-    guard samples.count == requiredCentroidFrameCount else {
-      throw LearningPathOperationError.requiredState(
-        "Pen-cap settlement requires exactly \(requiredCentroidFrameCount) exact frames."
-      )
-    }
-    for sample in samples {
-      guard
-        sample.inspection.measurement.frameID
-          == sample.inspection.displayedFrame.frame.id,
-        sample.inspection.measurement.cameraConfigurationID
-          == sample.inspection.displayedFrame.frame.cameraConfigurationID,
-        sample.inspection.measurement.frameSHA256
-          == sample.inspection.displayedFrame.frame.contentSHA256
-      else {
-        throw LearningPathOperationError.requiredState(
-          "Pen-cap settlement result did not belong to its exact displayed frame."
-        )
-      }
-    }
-    for (previous, current) in zip(samples, samples.dropFirst()) {
-      guard
-        previous.inspection.displayedFrame.source == current.inspection.displayedFrame.source,
-        previous.inspection.displayedFrame.frame.cameraConfigurationID
-          == current.inspection.displayedFrame.frame.cameraConfigurationID
-      else {
-        throw LearningPathOperationError.requiredState(
-          "Camera source or configuration changed during cap settlement."
-        )
-      }
-      guard
-        current.inspection.displayedFrame.frame.captureNanoseconds
-          > previous.inspection.displayedFrame.frame.captureNanoseconds
-      else {
-        throw LearningPathOperationError.freshFrameUnavailable
-      }
-    }
-    let maximumSpread =
-      samples.enumerated().flatMap { leftIndex, left in
-        samples.dropFirst(leftIndex + 1).map {
-          left.cap.trackingPoint.distance(to: $0.cap.trackingPoint)
-        }
-      }.max() ?? 0
-    let newest = samples[samples.index(before: samples.endIndex)]
-    return StableWorkflowCapInspection(
-      inspection: newest.inspection,
-      cap: newest.cap,
-      centroidSpreadPixels: maximumSpread
-    )
-  }
-}
-
 struct VideoAnalysisRegionLock: Hashable, Sendable {
   let source: FrameSourceIdentity
   let cameraConfigurationID: CameraConfigurationID
@@ -123,264 +60,6 @@ enum JogDirection: String, CaseIterable, Identifiable, Sendable {
   case yPositive
 
   var id: Self { self }
-
-  var shortLabel: String {
-    switch self {
-    case .xNegative: "X−"
-    case .xPositive: "X+"
-    case .yNegative: "Y−"
-    case .yPositive: "Y+"
-    }
-  }
-}
-
-enum ContextualStopTarget: Hashable, Sendable {
-  case exerciseMotion(
-    capabilityID: ContextualStopCapabilityID,
-    operationOwner: ContextualMotionOwnerID,
-    ownerID: LearningPathItemID,
-    action: LearningMotionAction
-  )
-  case borderValidation(
-    capabilityID: ContextualStopCapabilityID, operationOwner: ContextualMotionOwnerID)
-  case positionRecovery(capabilityID: ContextualStopCapabilityID)
-  case sparseTipBatch(
-    capabilityID: ContextualStopCapabilityID,
-    attemptID: ExerciseAttemptID
-  )
-  case sparseTipBatchSegment(
-    capabilityID: ContextualStopCapabilityID,
-    operationOwner: ContextualMotionOwnerID,
-    location: BlacklistedToolContactLocation
-  )
-
-  var capabilityID: ContextualStopCapabilityID {
-    switch self {
-    case .exerciseMotion(let capabilityID, _, _, _),
-      .borderValidation(let capabilityID, _),
-      .positionRecovery(let capabilityID),
-      .sparseTipBatch(let capabilityID, _),
-      .sparseTipBatchSegment(let capabilityID, _, _):
-      capabilityID
-    }
-  }
-
-  var operationOwner: ContextualMotionOwnerID? {
-    switch self {
-    case .exerciseMotion(_, let owner, _, _),
-      .borderValidation(_, let owner),
-      .sparseTipBatchSegment(_, let owner, _):
-      owner
-    case .sparseTipBatch, .positionRecovery:
-      nil
-    }
-  }
-}
-
-/// Semantic identity for every supervised Learning Path travel. These values
-/// cross admission, Stop ownership, settlement, telemetry, and presentation;
-/// callers cannot silently invent a new lifecycle action with display text.
-enum LearningMotionAction: Hashable, Sendable {
-  case cameraCalibrationSample(index: Int, total: Int)
-  case returnFromCameraCalibration
-  case returnToAcceptedCameraCenter
-  case sparseTipApproach(ToolContactCalibrationPosition)
-  case sparseTipCircleStart(ToolContactCalibrationPosition)
-  case sparseTipBatchReveal
-  case moveToDrawingBorderStart
-  case confirmDrawingBorderStart
-  case returnToLocalRevealPose
-
-  var title: String {
-    switch self {
-    case .cameraCalibrationSample(let index, let total):
-      "Current-Camera Calibration Sample \(index) of \(total)"
-    case .returnToAcceptedCameraCenter: "Return Pen Up to Accepted Center"
-    case .returnFromCameraCalibration: "Return from Current-Camera Calibration"
-    case .sparseTipApproach(let position):
-      "Sparse Tip Mark \(position.sparseTipBatchLocationTitle) Approach"
-    case .sparseTipCircleStart(let position):
-      "Sparse Tip Circle \(position.sparseTipBatchLocationTitle) Start"
-    case .sparseTipBatchReveal: "Reveal Four Corner Tip Circles"
-    case .moveToDrawingBorderStart: "Move to Drawing Border Start"
-    case .confirmDrawingBorderStart: "Confirm Drawing Border Start"
-    case .returnToLocalRevealPose: "Return to Local Reveal Pose"
-    }
-  }
-}
-
-private extension ToolContactCalibrationPosition {
-  var sparseTipBatchLocationTitle: String {
-    switch self {
-    case .center: "Center"
-    case .negativeX: "Minimum-X / Minimum-Y Corner"
-    case .positiveY: "Minimum-X / Maximum-Y Corner"
-    case .positiveX: "Maximum-X / Maximum-Y Corner"
-    case .negativeY: "Maximum-X / Minimum-Y Corner"
-    }
-  }
-}
-
-enum ContextualMotionOwnerID: Hashable, Sendable {
-  case liveOperation(UUID)
-  case simulated(PlotterCausalSimulatorOperation)
-}
-
-struct ContextualStopPresentation: Hashable, Sendable {
-  let capabilityID: ContextualStopCapabilityID
-  let title: String
-  let detail: String
-}
-
-struct ContextualStopAuditRecord: Hashable, Sendable {
-  let capabilityID: ContextualStopCapabilityID
-  let actor: String
-  let action: String
-  let disposition: JogCancelIntent
-  let outcome: String
-}
-
-private struct ContextualStopDispositionLatch: Hashable, Sendable {
-  let capabilityID: ContextualStopCapabilityID
-  let intent: JogCancelIntent
-  let actor: String
-}
-
-private enum ContextualStopLifecycleState: Hashable {
-  case available
-  case latched(ContextualStopDispositionLatch, cancellationRequestInProgress: Bool)
-
-  var latch: ContextualStopDispositionLatch? {
-    switch self {
-    case .available: nil
-    case .latched(let latch, _): latch
-    }
-  }
-
-  var cancellationRequestInProgress: Bool {
-    if case .latched(_, let inProgress) = self { return inProgress }
-    return false
-  }
-}
-
-private enum PlotterRetainedStopHandle {
-  case boundary(Task<Void, Never>)
-  case batch(Task<Void, Never>)
-  case motion(Task<MotionOutcome, Never>)
-  case drawing(Task<DrawingStrokeOutcome, Never>)
-  case drawingPlan(Task<DrawingPlanOutcome, Never>)
-  case simulated(Task<PlotterCausalSimulatorOperationOutcome, Never>)
-
-  func settle() async {
-    switch self {
-    case .boundary(let task): await task.value
-    case .batch(let task): await task.value
-    case .motion(let task): _ = await task.value
-    case .drawing(let task): _ = await task.value
-    case .drawingPlan(let task): _ = await task.value
-    case .simulated(let task): _ = await task.value
-    }
-  }
-
-  func cancelBatch() {
-    guard case .batch(let task) = self else { return }
-    task.cancel()
-  }
-
-  var drawingMayHaveInk: Bool {
-    switch self {
-    case .drawing, .drawingPlan, .simulated: true
-    case .boundary, .batch, .motion: false
-    }
-  }
-}
-
-private struct PlotterRetainedStopSegment {
-  let target: ContextualStopTarget
-  let owner: PlotterRetainedStopHandle
-}
-
-private struct PlotterRetainedStopRegistration {
-  let target: ContextualStopTarget
-  let owner: PlotterRetainedStopHandle
-  var segment: PlotterRetainedStopSegment? = nil
-  var possibleInkLocation: BlacklistedToolContactLocation? = nil
-  var state: ContextualStopLifecycleState = .available
-
-  var presentationSignature: PlotterRetainedStopPresentationSignature {
-    PlotterRetainedStopPresentationSignature(target: target, state: state)
-  }
-}
-
-/// Only the root capability and its public cancellation lifecycle are projected.
-/// Sparse-tip segment owners and the possible-ink slot remain runtime safety
-/// state and must not make an unchanged Stop button rebuild Learning.
-private struct PlotterRetainedStopPresentationSignature: Hashable {
-  let target: ContextualStopTarget
-  let state: ContextualStopLifecycleState
-}
-
-enum LearningPathOperationError: LocalizedError, Sendable {
-  case freshFrameUnavailable
-  case controllerRefused(String)
-  case controllerCancelled(String)
-  case controllerAmbiguous(String)
-  case controllerFailed(String)
-  case possibleInk(String)
-  case controllerContextChanged(ControllerCheckpointContextComparison)
-  case inkRejected(String)
-  case requiredState(String)
-
-  var errorDescription: String? {
-    switch self {
-    case .freshFrameUnavailable:
-      "A strictly newer exact camera frame was unavailable."
-    case .controllerRefused(let detail), .controllerCancelled(let detail),
-      .controllerAmbiguous(let detail), .controllerFailed(let detail), .possibleInk(let detail),
-      .inkRejected(let detail), .requiredState(let detail):
-      detail
-    case .controllerContextChanged(let comparison):
-      "Controller context changed during calibration: \(comparison.actionableDescription) The sample was discarded without motion retry."
-    }
-  }
-}
-
-enum WorkflowFailureKind: String, Codable, Hashable, Sendable {
-  case refused
-  case unclear
-  case ambiguous
-  case cancelled
-  case failed
-  case possibleInk
-}
-
-struct WorkflowFailure: Error, Hashable, Sendable {
-  let kind: WorkflowFailureKind
-  let detail: String
-  let recovery: WorkflowTelemetryRecovery
-
-  static func failed(_ detail: String) -> Self {
-    Self(kind: .failed, detail: detail, recovery: .resolveNamedFailure)
-  }
-
-  static func refused(_ detail: String) -> Self {
-    Self(kind: .refused, detail: detail, recovery: .resolveNamedFailure)
-  }
-
-  static func ambiguous(_ detail: String) -> Self {
-    Self(kind: .ambiguous, detail: detail, recovery: .resolveNamedFailure)
-  }
-
-  var attemptDisposition: ExerciseAttemptDisposition {
-    switch kind {
-    case .refused: .refused(detail)
-    case .unclear: .unclear(detail)
-    case .ambiguous, .possibleInk: .ambiguous(detail)
-    case .cancelled: .cancelled
-    case .failed: .failed(detail)
-    }
-  }
-
 }
 
 typealias CurrentCameraCalibrationPhase = PlotterCameraCalibrationPhase
@@ -441,36 +120,6 @@ private struct DrawnToolContactEvidence: Sendable {
   let preMarkFrame: ExactTipCalibrationFrame
   let preMarkCapEstimate: ToolCapAnchorEstimate
   let capMapPredictionAtMark: Point2<CameraPixelSpace>
-}
-
-struct LiveSceneInspection: Sendable {
-  let displayedFrame: DisplayedFrame
-  let measurement: PlotterSceneMeasurement
-}
-
-struct StableWorkflowCapInspection: Sendable {
-  let inspection: LiveSceneInspection
-  let cap: PenCapMeasurement
-  let centroidSpreadPixels: Double
-
-  init(inspection: LiveSceneInspection, cap: PenCapMeasurement,
-    centroidSpreadPixels: Double = 0) {
-    self.inspection = inspection
-    self.cap = cap
-    self.centroidSpreadPixels = centroidSpreadPixels
-  }
-}
-
-struct StableWorkflowCapCaptureRequest: Sendable {
-  let newerThanNanoseconds: UInt64
-  var searchCenter: Point2<CameraPixelSpace>? = nil
-  var diagnosticContext: TrackingAcquisitionContext? = nil
-}
-
-protocol StableWorkflowCapCapturePort: Sendable {
-  func captureStableWorkflowCap(
-    _ request: StableWorkflowCapCaptureRequest
-  ) async throws -> StableWorkflowCapInspection
 }
 
 struct ProtocolPoseSettlement: Hashable, Sendable {
@@ -882,7 +531,6 @@ final class PlotterApplicationRuntime:
     static let feedMMPerMinute = "500"
     /// Finite GRBL wire segment used only for renewal under one logical owner.
     /// Reaching this distance is never a Boundary Discovery result.
-    static let boundaryWireSegmentMM = 50.0
     static let boundaryFeedMMPerMinute =
       PlotterMotionThroughput.applicationXYFeedMMPerMinute
   }
@@ -1548,9 +1196,6 @@ final class PlotterApplicationRuntime:
   private(set) var blacklistedToolContactLocations: Set<BlacklistedToolContactLocation> {
     get { tipCalibrationRuntime.blacklistedLocations }
     set { tipCalibrationRuntime.replaceBlacklistedLocations(newValue) }
-  }
-  var explicitRegistrationCapAnchorEvidence: [MachineCameraCorrespondenceProvenance] {
-    get { cameraCalibrationRuntime.correspondenceEvidence }
   }
   var cameraCalibrationRuntimePhase: CurrentCameraCalibrationPhase? {
     get { cameraCalibrationRuntime.phase }
@@ -2734,13 +2379,6 @@ final class PlotterApplicationRuntime:
     await drawingEvidenceReloadTask?.value
     let archive = try await drawingEvidencePort.deleteReview(recordID: recordID)
     installDrawingEvidenceArchive(archive)
-    commitSemanticPresentationChange(invalidatesActionSurface: false)
-  }
-
-  func dismissDrawingAttemptReview(runID: RunID) async throws {
-    drawingEvidenceReloadTask?.cancel()
-    await drawingEvidenceReloadTask?.value
-    installDrawingEvidenceArchive(try await drawingEvidencePort.dismissAttemptReview(runID: runID))
     commitSemanticPresentationChange(invalidatesActionSurface: false)
   }
 
@@ -4071,49 +3709,9 @@ final class PlotterApplicationRuntime:
     return String(format: "%.2f s", Double(now - frame.captureNanoseconds) / 1_000_000_000)
   }
 
-  var captureThroughputText: String {
-    let diagnostics = videoVisionDiagnostics?.capture ?? cameraSnapshot?.diagnostics ?? .zero
-    let held = diagnostics.previewPublicationPaused
-      ? " · preview publication paused by calibration image analysis"
-      : ""
-    let deliveryLimit: String = switch diagnostics.deliveryLimitOutcome {
-    case .notRequested: ""
-    case .applied(let rate):
-      " · device delivery capped at \(String(format: "%.0f", rate)) FPS"
-    case .unapplied(let requested, let reason):
-      " · device cap \(String(format: "%.0f", requested)) FPS unapplied (\(reason))"
-    }
-    return
-      "received \(diagnostics.receivedFrameCount) · preview \(diagnostics.previewMaterializedFrameCount) · exact \(diagnostics.exactMaterializedFrameCount) · analysis hashes \(diagnostics.analysisContentHashComputationCount) · exact hashes \(diagnostics.exactContentHashComputationCount) · serialization hashes \(diagnostics.serializationContentHashComputationCount)\(deliveryLimit)\(held)"
-  }
-
-  var visionThroughputText: String {
-    let snapshot = visionAnalysisSnapshot
-    let cadence: String
-    switch snapshot.state {
-    case .stopped: cadence = "stopped"
-    case .running(let value): cadence = "target \(value.rawValue) frames per second"
-    }
-    guard let diagnostics = videoVisionDiagnostics?.pipeline else {
-      return "\(cadence) · diagnostics not refreshed"
-    }
-    let duration = diagnostics.latestResult.map {
-      String(format: "%.1f ms", Double($0.analysisDurationNanoseconds) / 1_000_000)
-    } ?? "no timing"
-    return "\(cadence) · analyzed \(diagnostics.analyzedFrameCount) · superseded \(diagnostics.supersededFrameCount) · \(duration)"
-  }
-
   var videoAnalysisIsActive: Bool {
     if case .running = visionAnalysisSnapshot.phase.state { return true }
     return false
-  }
-
-  var videoAnalysisRegionText: String {
-    guard let lock = videoAnalysisRegionLock else {
-      return "Full frame · unlocked/default analysis"
-    }
-    let region = lock.region
-    return "x \(region.x), y \(region.y), \(region.width) × \(region.height) px · locked"
   }
 
   var currentOperationText: String {
@@ -4191,17 +3789,8 @@ final class PlotterApplicationRuntime:
     return "not reported by controller"
   }
 
-  var motionPermissionText: String {
-    manualMotionRuntimePresentation.jogControlsUnavailableReason == nil
-      ? "request eligible" : "unavailable"
-  }
-
   var motionGuardIsActive: Bool {
     sessionMotionAuthorized
-  }
-
-  var motionGuardStateText: String {
-    motionGuardIsActive ? "active" : "inactive"
   }
 
   private var activePenInteractionNeedsControllerSetup: Bool {
@@ -5200,149 +4789,31 @@ final class PlotterApplicationRuntime:
     let currentPendingPointSelection = pendingPointSelection.flatMap {
       actionSurface.acceptsPendingPointSelection($0) ? $0 : nil
     }
-    var candidates: [PlotterUIActionCandidate] = []
-    func appendApplicationCandidate(
-      id: PlotterUIActionID,
-      title: String,
-      intent: PlotterUIIntent,
-      unavailableReason: String? = nil,
-      owner: String
-    ) {
-      candidates.append(uiCandidate(
-        id: id,
-        title: title,
-        intent: intent,
-        unavailableReason: unavailableReason,
-        owner: owner
-      ))
-    }
-    appendApplicationCandidate(
-      id: PlotterAppUIActionID.controllerRefresh,
-      title: "Refresh controllers",
-      intent: .controller(controller.request(.refreshSerialDevices)),
-      owner: "PlotterControllerSessionRuntime"
-    )
-    for device in controller.serialDevices {
-      appendApplicationCandidate(
-        id: PlotterAppUIActionID.controllerDevice(device.identifier),
-        title: "Select \(device.displayName)",
-        intent: .controller(controller.request(.selectSerialDevice(.init(
-          identifier: device.identifier,
-          displayName: device.displayName,
-          bsdPath: device.bsdPath,
-          transport: device.transport.rawValue
-        )))),
-        unavailableReason: controller.selectionUnavailableReason,
-        owner: "PlotterControllerSessionRuntime"
-      )
-    }
-    appendApplicationCandidate(
-      id: PlotterAppUIActionID.controllerConnection,
-      title: controller.connectionAction.title,
-      intent: .controller(controller.request(.toggleConnection)),
-      unavailableReason: controller.connectionUnavailableReason,
-      owner: "PlotterControllerSessionRuntime"
-    )
-    appendApplicationCandidate(
-      id: PlotterAppUIActionID.controllerMotion,
-      title: controller.motionAuthorized ? "Disable Motion" : "Enable Motion & Raise Pen",
-      intent: .controller(controller.request(.toggleMotionAuthorization)),
-      unavailableReason: controller.motionAuthorizationUnavailableReason,
-      owner: "PlotterControllerSessionRuntime"
-    )
-    appendApplicationCandidate(
-      id: PlotterAppUIActionID.controllerClearAlarm,
-      title: "Clear Alarm",
-      intent: .controller(controller.request(.clearAlarm)),
-      unavailableReason: controller.alarmClearUnavailableReason,
-      owner: "PlotterControllerSessionRuntime"
-    )
-    appendApplicationCandidate(
-      id: PlotterAppUIActionID.observationRefresh,
-      title: "Refresh cameras",
-      intent: .observation(observation.request(.refresh)),
-      owner: "PlotterObservationConfigurationRuntime"
-    )
-    for role in WorkbenchCameraRole.allCases {
-      appendApplicationCandidate(
-        id: PlotterAppUIActionID.observationCameraRole(role),
-        title: role == .portrait ? "Use portrait camera" : "Show on Plotter Video",
-        intent: .observation(observation.request(.selectCameraRole(role))),
-        unavailableReason: observation.sourceChangeUnavailableReason,
-        owner: "PlotterObservationConfigurationRuntime"
-      )
-    }
-    appendApplicationCandidate(
-      id: PlotterAppUIActionID.observationSimulated,
-      title: "Use simulated source",
-      intent: .observation(observation.request(.selectSource(.simulated, cameraID: nil))),
-      unavailableReason: observation.sourceChangeUnavailableReason,
-      owner: "PlotterObservationConfigurationRuntime"
-    )
-    for camera in observation.cameraDevices {
-      appendApplicationCandidate(
-        id: PlotterAppUIActionID.observationCamera(camera.id.rawValue),
-        title: "Use \(camera.name)",
-        intent: .observation(observation.request(.selectSource(
-          .live,
-          cameraID: camera.id.rawValue
-        ))),
-        unavailableReason: observation.sourceChangeUnavailableReason,
-        owner: "PlotterObservationConfigurationRuntime"
-      )
-    }
-    appendApplicationCandidate(
-      id: PlotterAppUIActionID.observationDiagnostics,
-      title: "Refresh observation diagnostics",
-      intent: .observation(observation.request(.requestDiagnostics)),
-      owner: "PlotterObservationConfigurationRuntime"
-    )
-    for cadence in VisionAnalysisCadence.allCases {
-      appendApplicationCandidate(
-        id: PlotterAppUIActionID.observationCadence(cadence),
-        title: "Set analysis cadence to \(cadence.displayValue)",
-        intent: .observation(observation.request(.setCadence(
-          framesPerSecond: cadence.rawValue
-        ))),
-        unavailableReason: observation.frameMode == .live ? nil : "SIMULATED owns its cadence.",
-        owner: "PlotterObservationConfigurationRuntime"
-      )
-    }
-    for overlay in UserSceneOverlay.allCases {
-      let enabled = !observation.enabledOverlays.contains(overlay)
-      appendApplicationCandidate(
-        id: PlotterAppUIActionID.observationOverlay(overlay.rawValue, enabled: enabled),
-        title: "\(enabled ? "Enable" : "Disable") \(overlay.rawValue) overlay",
-        intent: .observation(observation.request(.setOverlay(
-          identifier: overlay.rawValue,
-          enabled: enabled
-        ))),
-        owner: "PlotterObservationConfigurationRuntime"
-      )
-    }
-    appendApplicationCandidate(
+    var candidates = controllerActionCandidates(controller)
+    candidates += observationActionCandidates(observation)
+    candidates.append(uiCandidate(
       id: PlotterAppUIActionID.paperNewSheet,
       title: "New sheet on current contact plane",
       intent: .paper(.newSheetOnCurrentPlane),
       unavailableReason: paperManagementUnavailableReason,
       owner: "PlotterApplicationRuntime"
-    )
+    ))
     for replacingSheet in [false, true] {
-      appendApplicationCandidate(
+      candidates.append(uiCandidate(
         id: PlotterAppUIActionID.paperConfirmation(replacingSheet: replacingSheet),
         title: "Confirm paper",
         intent: .paper(.confirmCoverage(replacingSheet: replacingSheet)),
         unavailableReason: paperConfirmationUnavailableReason(replacingSheet: replacingSheet),
         owner: "PlotterApplicationRuntime"
-      )
+      ))
     }
-    appendApplicationCandidate(
+    candidates.append(uiCandidate(
       id: PlotterAppUIActionID.paperContactPlane,
       title: "Paper contact plane changed",
       intent: .paper(.contactPlaneChanged),
       unavailableReason: paperManagementUnavailableReason,
       owner: "PlotterApplicationRuntime"
-    )
+    ))
     candidates.append(uiCandidate(
       id: PlotterAppUIActionID.learningMode,
       title: learningModePresentation.actionTitle,
@@ -5351,7 +4822,10 @@ final class PlotterApplicationRuntime:
       owner: "PlotterPointSelectionRuntime"
     ))
     candidates.append(contentsOf: manualUIActions(draft: manualDraft, presentation: manual).map {
-      uiCandidate(action: $0, owner: "PlotterManualMotionRuntime")
+      uiCandidate(
+        id: $0.id, title: $0.title, intent: $0.intent, unavailableReason: $0.unavailableReason,
+        owner: "PlotterManualMotionRuntime"
+      )
     })
     if penInteractionCompleted {
       let isCapturing = capReidentificationAttemptID != nil
@@ -5375,128 +4849,14 @@ final class PlotterApplicationRuntime:
         owner: "PlotterPointSelectionRuntime"
       ))
     }
-    candidates.append(uiCandidate(
-      id: PlotterAppUIActionID.drawingDraft(drawingTargetIsVisible ? .hideTarget : .showTarget),
-      title: drawingTargetIsVisible ? "Hide Drawing Target" : "Show Drawing Target",
-      intent: .drawingDraft(drawingTargetIsVisible ? .hideTarget : .showTarget),
-      unavailableReason: nil,
-      owner: "PlotterDrawingDraftRuntime"
-    ))
-    do {
-      for control in drawing.coverageControls {
-        candidates.append(uiCandidate(
-          id: PlotterAppUIActionID.drawingDraft(control.intent), title: control.title,
-          intent: .drawingDraft(control.intent), unavailableReason: control.unavailableReason,
-          owner: "PlotterDrawingDraftRuntime"))
-      }
-      for id in [DrawingCatalogEntryID.metricSquare40, .metricRectangle40x20] {
-        let intent = PlotterDrawingDraftIntent.selectCatalogItem(id)
-        candidates.append(uiCandidate(
-          id: PlotterAppUIActionID.drawingDraft(intent),
-          title: DrawingProgramCatalog.entry(for: id).displayName,
-          intent: .drawingDraft(intent),
-          unavailableReason: drawing.authoringUnavailableReason,
-          owner: "PlotterDrawingDraftRuntime"))
-      }
-      if let pendingDrawingProgram {
-        let intent = PlotterDrawingDraftIntent.selectProgram(pendingDrawingProgram)
-        candidates.append(uiCandidate(
-          id: PlotterAppUIActionID.drawingDraft(intent),
-          title: "Use Portrait",
-          intent: .drawingDraft(intent),
-          unavailableReason: drawing.authoringUnavailableReason,
-          owner: "PlotterDrawingDraftRuntime"
-        ))
-      }
-      for record in drawing.residualRecords {
-        let intent = PlotterDrawingDraftIntent.selectResidualRecord(record.recordID, selected: !record.isSelected)
-        candidates.append(uiCandidate(id: PlotterAppUIActionID.drawingDraft(intent),
-          title: "Select archived \(record.title)", intent: .drawingDraft(intent),
-          unavailableReason: nil, owner: "PlotterDrawingDraftRuntime"))
-      }
-      let analyzeIntent = PlotterDrawingDraftIntent.analyzeSelectedResiduals
-      candidates.append(uiCandidate(id: PlotterAppUIActionID.drawingDraft(analyzeIntent),
-        title: "Analyze for Learning", intent: .drawingDraft(analyzeIntent),
-        unavailableReason: drawing.residualRecords.contains(where: \.isSelected) ? nil : "Select an archived drawing first.",
-        owner: "PlotterDrawingDraftRuntime"))
-      let borderIntent = PlotterDrawingDraftIntent.setDrawBorder(!drawing.drawBorder)
-      candidates.append(uiCandidate(id: PlotterAppUIActionID.drawingDraft(borderIntent),
-        title: "Draw frame", intent: .drawingDraft(borderIntent),
-        unavailableReason: drawing.authoringUnavailableReason, owner: "PlotterDrawingDraftRuntime"))
-      let fitIntent = PlotterDrawingDraftIntent.fitInDrawableRegion
-      candidates.append(uiCandidate(id: PlotterAppUIActionID.drawingDraft(fitIntent),
-        title: "Fit Target", intent: .drawingDraft(fitIntent),
-        unavailableReason: drawing.authoringUnavailableReason, owner: "PlotterDrawingDraftRuntime"))
-      let centerIntent = PlotterDrawingDraftIntent.centerInDrawableRegion
-      candidates.append(uiCandidate(
-        id: PlotterAppUIActionID.drawingDraft(centerIntent),
-        title: "Center Target",
-        intent: .drawingDraft(centerIntent),
-        unavailableReason: drawing.authoringUnavailableReason,
-        owner: "PlotterDrawingDraftRuntime"
-      ))
-      if let pendingDrawingPlacement {
-        let placementIntent = PlotterDrawingDraftIntent.placeAtCameraPoint(
-          pendingDrawingPlacement
-        )
-        candidates.append(uiCandidate(
-          id: PlotterAppUIActionID.drawingDraft(placementIntent),
-          title: "Apply exact-frame drawing placement",
-          intent: .drawingDraft(placementIntent),
-          unavailableReason: drawing.canvas.placement.placementIsEnabled
-            ? nil : drawing.runState.detail,
-          owner: "PlotterDrawingDraftRuntime"
-        ))
-      }
-      let paperIntent = PlotterDrawingDraftIntent.assertPaperCoverage
-      candidates.append(uiCandidate(
-        id: PlotterAppUIActionID.drawingDraft(paperIntent),
-        title: "Assert sheet covers outline",
-        intent: .drawingDraft(paperIntent),
-        unavailableReason: paperAcceptanceUnavailableReason,
-        owner: "PlotterDrawingDraftRuntime"
-      ))
-      let allowedScale = drawing.canvas.placement.allowedScale
-      let minimumScaleStep = Int(ceil(allowedScale.lowerBound * 100))
-      let maximumScaleStep = Int(floor(allowedScale.upperBound * 100))
-      // A program change may clamp to a fractional bound between slider steps.
-      // Preserve that exact bound in the projection instead of rounding it out
-      // of the runtime's admissible range and disabling the Size control.
-      var scales: Set<Double> = [allowedScale.lowerBound, allowedScale.upperBound]
-      if minimumScaleStep <= maximumScaleStep {
-        scales.formUnion((minimumScaleStep...maximumScaleStep).prefix(2_000).map { Double($0) / 100 })
-      }
-      candidates.append(contentsOf: scales.sorted().map { scale in
-        let intent = PlotterDrawingDraftIntent.setUniformScale(scale)
-        return uiCandidate(
-          id: PlotterAppUIActionID.drawingDraft(intent),
-          title: "Set scale \(scale)",
-          intent: .drawingDraft(intent),
-          unavailableReason: drawing.authoringUnavailableReason,
-          owner: "PlotterDrawingDraftRuntime"
-        )
-      })
-      candidates.append(contentsOf: (-180...180).map { degrees in
-        let intent = PlotterDrawingDraftIntent.setRotationDegrees(Double(degrees))
-        return uiCandidate(
-          id: PlotterAppUIActionID.drawingDraft(intent),
-          title: "Set rotation \(degrees) degrees",
-          intent: .drawingDraft(intent),
-          unavailableReason: drawing.authoringUnavailableReason,
-          owner: "PlotterDrawingDraftRuntime"
-        )
-      })
-      candidates.append(contentsOf: drawing.controls.map { control in
-        uiCandidate(
-          id: PlotterAppUIActionID.drawingRun(control.intent),
-          title: control.title,
-          intent: .drawingRun(control.intent),
-          unavailableReason: control.isEnabled ? nil : drawing.runState.detail,
-          owner: "PlotterDrawingRunRuntime"
-        )
-      })
-    }
-    candidates.append(contentsOf: actionSurfacePresentation.completedComparisonReview.controls.map {
+    candidates += drawingActionCandidates(
+      drawing,
+      targetIsVisible: drawingTargetIsVisible,
+      pendingProgram: pendingDrawingProgram,
+      pendingPlacement: pendingDrawingPlacement,
+      paperAcceptanceUnavailableReason: paperAcceptanceUnavailableReason
+    )
+    candidates.append(contentsOf: actionSurface.completedComparisonReview.controls.map {
       control in
       let intent: PlotterUIRetainedComparisonIntent =
         control.intent == .reviewComparison ? .reviewExactFrame : .resumeLivePreview
@@ -5674,45 +5034,6 @@ final class PlotterApplicationRuntime:
     currentVideoPreviewProjection = projection
     currentVideoPreviewBindingSemanticRevision = semanticPresentationRevision
     return projection
-  }
-
-  private func uiCandidate(
-    action: PlotterUIAction,
-    owner: String,
-    reachability: PlotterUIActionReachability = .global
-  ) -> PlotterUIActionCandidate {
-    uiCandidate(
-      id: action.id,
-      title: action.title,
-      intent: action.intent,
-      unavailableReason: action.unavailableReason,
-      owner: owner,
-      reachability: reachability
-    )
-  }
-
-  private func uiCandidate(
-    id: PlotterUIActionID,
-    title: String,
-    intent: PlotterUIIntent,
-    unavailableReason: String?,
-    owner: String,
-    reachability: PlotterUIActionReachability = .global
-  ) -> PlotterUIActionCandidate {
-    PlotterUIActionCandidate(
-      id: id,
-      title: title,
-      intent: intent,
-      reachability: reachability,
-      requirements: unavailableReason.map {
-        [PlotterUIRequirement(
-          id: "\(id.rawValue).availability",
-          isSatisfied: false,
-          owner: owner,
-          remedy: $0
-        )]
-      } ?? []
-    )
   }
 
   private func plotterUILearningOwnerID(_ item: LearningPathItemID) -> String {
@@ -10634,28 +9955,6 @@ final class PlotterApplicationRuntime:
     markSemanticPresentationChanged()
   }
 
-  var workbenchStatusText: String {
-    if let actionableError { return actionableError }
-    if !sessionEstablished {
-      return frameMode == .simulated
-        ? "Press Connect to start the nonphysical learning simulator session."
-        : "Select the remembered controller and press Connect."
-    }
-    if !sessionMotionAuthorized {
-      return frameMode == .simulated
-        ? "Simulator connected. Enable Motion before this action."
-        : "Plotter connected. Enable Motion before this action."
-    }
-    return switch manualControllerPenState {
-    case .raised:
-      "Motion enabled; manual controls will move with the commanded pen Up."
-    case .lowered:
-      "Motion enabled; manual controls will draw with the commanded pen Down."
-    case .unknown:
-      "Motion enabled; manual controls may move with possible ink because pen state is unknown."
-    }
-  }
-
   private var manualEpisodeModeText: String {
     switch manualControllerPenState {
     case .raised: "travel — commanded Pen Up"
@@ -13667,12 +12966,6 @@ final class PlotterApplicationRuntime:
     }
   }
 
-  var currentPenInteractionAggregate: LatestStateAggregate<PenInteractionAttemptEvidence>? {
-    currentPenInteractionSnapshot.flatMap {
-      try? LatestStateAggregate(history: $0.acceptedHistory)
-    }
-  }
-
   private func recordComparisonAttempt(
     assessment: BorderValidationAssessment?,
     disposition: ExerciseAttemptDisposition
@@ -15443,89 +14736,6 @@ final class PlotterApplicationRuntime:
       value.isFinite
     else { return nil }
     return value
-  }
-
-  private func actionableDescription(_ error: any Error) -> String {
-    if let cameraError = error as? CameraCaptureError {
-      return cameraError.actionableDescription
-    }
-    if let localized = error as? LocalizedError,
-      let description = localized.errorDescription
-    {
-      return description
-    }
-    return String(describing: error)
-  }
-
-  private func workflowFailure(for error: any Error) -> WorkflowFailure {
-    let detail = actionableDescription(error)
-    guard let operationError = error as? LearningPathOperationError else {
-      return WorkflowFailure(kind: .failed, detail: detail, recovery: .resolveNamedFailure)
-    }
-    switch operationError {
-    case .controllerRefused:
-      return WorkflowFailure(kind: .refused, detail: detail, recovery: .resolveNamedFailure)
-    case .controllerCancelled:
-      return WorkflowFailure(kind: .cancelled, detail: detail, recovery: .none)
-    case .controllerAmbiguous:
-      return WorkflowFailure(kind: .ambiguous, detail: detail, recovery: .resolveNamedFailure)
-    case .possibleInk:
-      return WorkflowFailure(kind: .possibleInk, detail: detail, recovery: .resolveNamedFailure)
-    case .inkRejected:
-      return WorkflowFailure(kind: .unclear, detail: detail, recovery: .resolveNamedFailure)
-    case .freshFrameUnavailable, .controllerFailed, .controllerContextChanged, .requiredState:
-      return WorkflowFailure(kind: .failed, detail: detail, recovery: .resolveNamedFailure)
-    }
-  }
-
-  private func operationError(
-    for outcome: MotionOutcome,
-    action: String
-  ) -> LearningPathOperationError {
-    switch outcome {
-    case .refused(let refusal): .controllerRefused(refusal.actionableDescription)
-    case .ambiguous(let ambiguity): .controllerAmbiguous(ambiguity.actionableDescription)
-    case .cancelled:
-      .controllerCancelled(
-        "\(action) was stopped or cancelled before an arrival artifact could be accepted.")
-    case .acceptedThenCompleted:
-      .controllerFailed(
-        "\(action) completed before its active-operation handle was returned.")
-    }
-  }
-
-  private func operationError(
-    for outcome: DrawingStrokeOutcome,
-    possibleInk: Bool
-  ) -> LearningPathOperationError {
-    switch outcome {
-    case .refused(let refusal): .controllerRefused(String(describing: refusal))
-    case .ambiguous(let ambiguity):
-      possibleInk
-        ? .possibleInk(ambiguity.actionableDescription)
-        : .controllerAmbiguous(ambiguity.actionableDescription)
-    case .cancelled(_, let penRaiseOutcome):
-      possibleInk
-        ? .possibleInk("Drawing was cancelled; Pen Up outcome: \(penRaiseOutcome)")
-        : .controllerCancelled("Drawing was cancelled before contact authority existed.")
-    case .completed:
-      .controllerFailed("Drawing completed before its active-operation handle was returned.")
-    }
-  }
-
-  private func operationError(
-    for outcome: PenOutcome,
-    possibleInk: Bool
-  ) -> LearningPathOperationError {
-    switch outcome {
-    case .refused(let refusal): .controllerRefused(String(describing: refusal))
-    case .ambiguous(let ambiguity):
-      possibleInk
-        ? .possibleInk(ambiguity.actionableDescription)
-        : .controllerAmbiguous(ambiguity.actionableDescription)
-    case .commandedAndSettled:
-      .controllerFailed("A settled Pen outcome reached a failure-only conversion path.")
-    }
   }
 
   private func recordWorkflowTelemetry(_ event: WorkflowTelemetryEvent) async {

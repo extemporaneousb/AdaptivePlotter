@@ -8,7 +8,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_episode_cutover import ContractError, validate_ea09_learning_authority, validate_drawing_issuance, ISSUANCE_REQUIRED_FILES, ISSUANCE_FOCUSED_SUITES
+from check_episode_cutover import (
+    ContractError,
+    ISSUANCE_BINDING_FILE,
+    ISSUANCE_FOCUSED_SUITES,
+    ISSUANCE_REQUIRED_FILES,
+    validate_drawing_issuance,
+    validate_ea09_learning_authority,
+)
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -345,7 +352,7 @@ class DrawingIssuanceCutoverTests(unittest.TestCase):
     """Scanner fixtures, never an alternate execution or staging implementation."""
     def fixture(self) -> dict[str, str]:
         sources = {path: "struct RetainedOwner {}" for path in ISSUANCE_REQUIRED_FILES}
-        sources["Sources/PortraitCore/DrawingDestination.swift"] = "struct DrawingJobIssuance { let job: JobRef }"
+        sources[ISSUANCE_BINDING_FILE] = "struct DrawingJobIssuance { let job: JobRef }"
         sources["Sources/PlotterRuntime/DrawingRunIntent.swift"] = "struct DrawingRunIntentBody {} struct DrawingRunIssuanceProposal {}"
         sources["Sources/PlotterRuntime/DrawingRunEvidenceStore.swift"] = "actor DrawingRunEvidenceStore { func stageIntent(_ proposal: DrawingRunIssuanceProposal) { let run = RunID(); let intent = DrawingRunIntent() } }"
         sources["Sources/PlotterApp/OperatorWorkspace.swift"] = """
@@ -397,7 +404,7 @@ struct NativeDrawingAdmission: Admission {
         mutations = (
             ("Sources/PortraitLibrary/DrawingDestinationService.swift", "protocol DrawingDestinationNonDeviceOwner {}"),
             ("Sources/PortraitLibrary/DrawingDestinationService.swift", "let nonDeviceOwner: Owner?"),
-            ("Sources/PortraitCore/DrawingDestination.swift", "import PlotterUI"),
+            (ISSUANCE_BINDING_FILE, "import PlotterUI"),
             ("Sources/PortraitLibrary/DrawingDestinationService.swift", "import PlotterUI"),
             ("Sources/PlotterEpisodeRuntime/PlotterDrawingRunRuntime.swift", "func start() { let id = RunID() }"),
             ("Sources/PlotterEpisodeRuntime/PlotterDrawingRunRuntime.swift", "func run() { let intent = DrawingRunIntent() }"),
@@ -464,7 +471,7 @@ struct NativeDrawingAdmission: Admission {
 
     def test_pre_receipt_binding_is_not_circular(self) -> None:
         sources = self.fixture()
-        sources["Sources/PortraitCore/DrawingDestination.swift"] = "struct DrawingJobIssuance { let finalReceiptDigest: Digest }"
+        sources[ISSUANCE_BINDING_FILE] = "struct DrawingJobIssuance { let finalReceiptDigest: Digest }"
         with self.assertRaisesRegex(ContractError, "circular"):
             validate_drawing_issuance(sources)
 

@@ -1948,36 +1948,6 @@ public actor PlotterDrawingRunRuntime {
     return recordID == owner.recordID
   }
 
-  private func retainPublicationIncomplete(
-    _ record: DrawingRunEvidenceRecord,
-    owner: ActiveRun,
-    detail: String
-  ) {
-    let recoveryID = PlotterDrawingRunPublicationRecoveryCapabilityID()
-    update(owner, environment: .live) { state in
-      state.phase = .terminal
-      state.active = nil
-      state.pendingRecord = record
-      state.evidencePersistence = .failed(
-        recordID: record.recordID,
-        recoveryCapabilityID: recoveryID,
-        detail: detail
-      )
-      state.terminal = PlotterDrawingRunTerminal(
-        runID: owner.runID,
-        planIdentity: owner.plan.identity,
-        disposition: .publicationIncomplete,
-        record: record
-      )
-      if let post = state.postFrame {
-        state.review = .available(
-          runID: owner.runID,
-          frame: post.plotterExactFrameReference
-        )
-      }
-    }
-  }
-
   private func preEffectRefusal(
     for owner: ActiveRun,
     requiresPenUp: Bool = true

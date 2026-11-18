@@ -205,7 +205,7 @@ struct PortraitStudioWorkspaceLayoutTests {
     let normalized = (rendered + nativeLabels).map(normalize)
     let diagnostic = "stage=\(stage.rawValue) size=\(size) native=\(nativeLabels) rendered=\(rendered)"
     print("FLOW_AUTHORING_HOSTED_LAYOUT \(diagnostic)")
-    for label in ["Drawing", "Branches"] + coreLabels(stage) {
+    for label in ["Drawing", "Photos & Drawings"] + coreLabels(stage) {
       #expect(normalized.contains { $0.contains(normalize(label)) }, "Core action '\(label)' is not visibly rendered: \(diagnostic)")
     }
 

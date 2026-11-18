@@ -18,6 +18,14 @@ public struct StagedExchangePackage: Sendable {
 }
 public enum DrawingExchangeCarrier {
   static let bagit = Data("BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n".utf8)
+
+  package static func writeManifests(for payload: [String: ExchangeDigest], in bag: URL) throws {
+    let manifest = Data(payload.sorted { $0.key < $1.key }.map { "\($0.value)  \($0.key)\n" }.joined().utf8)
+    let tags = Data("\(ExchangeDigest.hash(bagit))  bagit.txt\n\(ExchangeDigest.hash(manifest))  manifest-sha256.txt\n".utf8)
+    try bagit.write(to: bag.appendingPathComponent("bagit.txt"), options: .atomic)
+    try manifest.write(to: bag.appendingPathComponent("manifest-sha256.txt"), options: .atomic)
+    try tags.write(to: bag.appendingPathComponent("tagmanifest-sha256.txt"), options: .atomic)
+  }
   public static func stageDirectory(_ source: URL, stagingParent: URL, limits: ExchangeCarrierLimits = .init(),
     cancelled: @Sendable () -> Bool = { false }) throws -> StagedExchangePackage {
     try stage(stagingParent: stagingParent, limits: limits, cancelled: cancelled) { stage, counters in
@@ -161,8 +169,13 @@ public enum DrawingExchangeCarrier {
       let data = try entry.fingerprint.open().read(maximum: limits.maximumRecordBytes)
       counters.materialized(path: path, bytes: data.count); return data
     }
-    guard try bytes("bagit.txt") == bagit else { throw DrawingExchangeError.malformed("Exact BagIt header") }
-    let payload = try manifest(bytes("manifest-sha256.txt")), tags = try manifest(bytes("tagmanifest-sha256.txt"))
+    try verifyManifests(entries, read: bytes)
+    return entries
+  }
+
+  static func verifyManifests(_ entries: [String: VerifiedExchangeFile], read: (String) throws -> Data) throws {
+    guard try read("bagit.txt") == bagit else { throw DrawingExchangeError.malformed("Exact BagIt header") }
+    let payload = try manifest(read("manifest-sha256.txt")), tags = try manifest(read("tagmanifest-sha256.txt"))
     guard payload.keys.allSatisfy({ $0.hasPrefix("data/") }), !payload.isEmpty,
       !tags.keys.contains("tagmanifest-sha256.txt"), tags["bagit.txt"] != nil, tags["manifest-sha256.txt"] != nil,
       tags.keys.allSatisfy({ !$0.hasPrefix("data/") && $0 != "fetch.txt" && !$0.hasPrefix("manifest-") || $0 == "manifest-sha256.txt" }),
@@ -171,7 +184,6 @@ public enum DrawingExchangeCarrier {
     for (path, digest) in payload.merging(tags, uniquingKeysWith: { a, _ in a }) {
       guard entries[path]?.digest == digest else { throw DrawingExchangeError.digestMismatch(path) }
     }
-    return entries
   }
   static func manifest(_ data: Data) throws -> [String: ExchangeDigest] {
     guard let text = String(data: data, encoding: .utf8), !text.hasPrefix("\u{feff}"), text.hasSuffix("\n") else { throw DrawingExchangeError.malformed("Manifest UTF-8/LF") }

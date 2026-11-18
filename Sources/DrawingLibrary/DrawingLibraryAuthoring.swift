@@ -5,11 +5,9 @@ extension DrawingLibrary {
   package func preparePublication(_ frozen: FrozenDrawingRecord, closure: DrawingLibraryRetainedClosure,
     database: DrawingLibraryDatabase?, publicationAssets: [DrawingLibraryClosureAsset] = []) throws -> (package: ValidatedExchangePackage, temporaryRoot: URL) {
     guard closure.assets.count + closure.records.count + publicationAssets.count <= 10_000 else { throw DrawingExchangeError.limit("Authored closure count") }
-    let name = "build"
     let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-library-" + UUID().uuidString.lowercased(), isDirectory: true)
     try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    let build = temporary.appendingPathComponent(name,isDirectory:true)
-    try FileManager.default.createDirectory(at:build,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+    var bag = temporary.appendingPathComponent("bag", isDirectory: true)
     var succeeded = false
     defer { if !succeeded { try? FileManager.default.removeItem(at: temporary) } }
     var inventory: [String: ExchangeCatalogFile] = [:]
@@ -23,11 +21,11 @@ extension DrawingLibrary {
     func file(_ path: String, bytes: Data) throws {
       guard bytes.count <= 256 * 1024 * 1024 - declaredBytes else { throw DrawingExchangeError.limit("Authored closure bytes") }
       declaredBytes += bytes.count
-      let target = build.appendingPathComponent(path)
-      try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      try bytes.write(to: target, options: .atomic)
       let value = ExchangeCatalogFile(path: path, storagePath: path, digest: .hash(bytes), byteLength: UInt64(bytes.count))
       if let old = inventory[path], old.digest != value.digest { throw DrawingExchangeError.digestMismatch("Authored path collision") }
+      let target = bag.appendingPathComponent(path)
+      try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      try bytes.write(to: target, options: .atomic)
       inventory[path] = value
     }
     func addDependency(_ source:VerifiedExchangeFiles) throws {
@@ -68,17 +66,13 @@ extension DrawingLibrary {
       try file("data/objects/sha256/" + asset.descriptor.asset.object.description, bytes: asset.bytes)
     }
     for record in closure.records {
-      let path: String, digest: ExchangeDigest
-      switch record.reference {
-      case .drawing(let ref): path = "data/drawings/" + ref.issuer.uuidString.lowercased() + "/" + ref.revision.uuidString.lowercased() + "/drawing.json"; digest = ref.digest
-      case .photo(let ref): path = "data/photos/" + ref.issuer.uuidString.lowercased() + "/" + ref.revision.uuidString.lowercased() + "/photo.json"; digest = ref.digest
-      case .input(let ref): path = "data/inputs/" + ref.issuer.uuidString.lowercased() + "/" + ref.revision.uuidString.lowercased() + "/input.json"; digest = ref.digest
+      guard ExchangeDigest.hash(record.originalJSON) == record.reference.libraryReference.digest else {
+        throw DrawingExchangeError.digestMismatch("Authored dependency record")
       }
-      guard ExchangeDigest.hash(record.originalJSON) == digest else { throw DrawingExchangeError.digestMismatch("Authored dependency record") }
-      try file(path, bytes: record.originalJSON)
+      try file(record.reference.path, bytes: record.originalJSON)
     }
     if case .present(let input) = frozen.drawing.input {
-      let path = "data/inputs/" + input.issuer.uuidString.lowercased() + "/" + input.revision.uuidString.lowercased() + "/input.json"
+      let path = DrawingLibraryClosureRecord.Reference.input(input).path
       if let included = inventory[path] {
         // Parent or explicit supplied closure already carries this exact input.
         // Final admission still proves its complete photo/raster/mask closure.
@@ -94,60 +88,47 @@ extension DrawingLibrary {
     try file("data/objects/sha256/" + program.object.description, bytes: frozen.originalProgramJSON)
     try file("data/objects/sha256/" + producer.object.description, bytes: frozen.drawing.producer.originalJSON)
     let ref = frozen.reference
-    try file("data/drawings/" + ref.issuer.uuidString.lowercased() + "/" + ref.revision.uuidString.lowercased() + "/drawing.json", bytes: frozen.originalJSON)
-    func indexJSON(_ assets: [ExchangeAssetDescriptor]) throws -> Data {
-    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    try file(DrawingLibraryClosureRecord.Reference.drawing(ref).path, bytes: frozen.originalJSON)
+    func indexJSON(_ assets: some Sequence<ExchangeAssetDescriptor>) throws -> Data {
+      let encoder = DrawingArtifactCoding.encoder()
       let object: [String: Any] = ["profile": "adaptiveplotter.exchange/1", "requiredFeatures": [String](), "kind": "drawing",
         "roots": try JSONSerialization.jsonObject(with: encoder.encode([ref])), "includedAsOf": ISO8601DateFormatter().string(from: Date()),
-        "assets": try JSONSerialization.jsonObject(with: encoder.encode(assets)), "attempts": [String](), "assessments": [String]()]
+        "assets": try JSONSerialization.jsonObject(with: encoder.encode(assets.sorted { $0.asset.object.description < $1.asset.object.description })),
+        "attempts": [String](), "assessments": [String]()]
       return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
-    let provisional = try indexJSON(descriptors.values.sorted { $0.asset.object.description < $1.asset.object.description })
-    try file("data/exchange.json", bytes: provisional)
-    let resolver = try VerifiedExchangeFiles(catalogRoot: build, inventory: Array(inventory.values))
-    _ = try resolver.record(at: "data/exchange.json")
-    let selected: VerifiedExchangeFiles
-    if !requiresSelection {
-      // Every dependency came from an exact selected parent/input closure.
-      // There is no caller-supplied inventory to trim. Copy it directly and
-      // admit the final bag once below; the resolver alone grants no proof.
-      selected = resolver
-    } else {
+    let indexPath = "data/exchange.json"
+    if requiresSelection {
+      let provisional = try indexJSON(descriptors.values)
+      try file(indexPath, bytes: provisional)
+      let resolver = try VerifiedExchangeFiles(catalogRoot: bag, inventory: Array(inventory.values))
       _ = try ExchangeAdmission.selectDrawing(originalIndexJSON: provisional, selected: ref, files: resolver, producerValidators: producerValidators)
-      selected = try resolver.selectedVerifiedFiles()
+      let selected = try resolver.selectedVerifiedFiles()
+      bag = temporary.appendingPathComponent("selected", isDirectory: true)
+      try DrawingExchangeCarrier.preserveDirectory(selected, to: bag)
+      inventory = inventory.filter { selected.entries[$0.key] != nil }
     }
-    var finalInventory = selected.entries.values.compactMap { inventory[$0.path] }.filter { $0.path != "data/exchange.json" }
     for asset in publicationAssets {
       try asset.descriptor.asset.validate(asset.bytes, maximumBytes: DrawingExchangeLimits.maximumProgramBytes)
       try descriptor(asset.descriptor)
       let path = "data/objects/sha256/" + asset.descriptor.asset.object.description
-      if !finalInventory.contains(where: { $0.path == path }) {
-        try file(path, bytes: asset.bytes)
-        finalInventory.append(inventory[path]!)
-      }
+      if inventory[path] == nil { try file(path, bytes: asset.bytes) }
     }
-    let objects = Set(finalInventory.filter { $0.path.hasPrefix("data/objects/sha256/") }.map(\.digest))
-    let finalIndex = try indexJSON(objects.compactMap { descriptors[$0] }.sorted { $0.asset.object.description < $1.asset.object.description })
-    let finalPath = "final-exchange.json"
-    try finalIndex.write(to: build.appendingPathComponent(finalPath), options: .atomic)
-    finalInventory.append(.init(path: "data/exchange.json", storagePath: finalPath, digest: .hash(finalIndex), byteLength: UInt64(finalIndex.count)))
-    let finalFiles = try VerifiedExchangeFiles(catalogRoot: build, inventory: finalInventory)
-    _ = try finalFiles.record(at: "data/exchange.json")
-    // The final staged bag below receives full admission, including its index.
-    // A selected admission here would repeat semantic work without granting
-    // any authority used before that full admission.
-    let bag = temporary.appendingPathComponent("bag", isDirectory: true)
-    try DrawingExchangeCarrier.preserveDirectory(finalFiles, to: bag)
-    let bagit = Data("BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n".utf8)
-    try bagit.write(to: bag.appendingPathComponent("bagit.txt"))
-    let manifest = Data(finalInventory.sorted { $0.path < $1.path }.map { $0.digest.description + "  " + $0.path + "\n" }.joined().utf8)
-    try manifest.write(to: bag.appendingPathComponent("manifest-sha256.txt"))
-    let tags = Data((ExchangeDigest.hash(bagit).description + "  bagit.txt\n" + ExchangeDigest.hash(manifest).description + "  manifest-sha256.txt\n").utf8)
-    try tags.write(to: bag.appendingPathComponent("tagmanifest-sha256.txt"))
-    let staged = try DrawingExchangeCarrier.stageDirectory(bag, stagingParent: temporary)
-    let admitted = try ExchangeAdmission.validate(staged, producerValidators: producerValidators)
+    let finalIndex = try indexJSON(inventory.values.compactMap { file in
+      file.path.hasPrefix("data/objects/sha256/") ? descriptors[file.digest] : nil
+    })
+    try finalIndex.write(to: bag.appendingPathComponent(indexPath), options: .atomic)
+    var manifest = inventory.mapValues(\.digest)
+    manifest[indexPath] = .hash(finalIndex)
+    let admitted = try admitLocalBag(bag, stagingParent: temporary, manifest: manifest)
     succeeded = true
     return (admitted, temporary)
+  }
+
+  func admitLocalBag(_ bag: URL, stagingParent: URL, manifest: [String: ExchangeDigest]) throws -> ValidatedExchangePackage {
+    try DrawingExchangeCarrier.writeManifests(for: manifest, in: bag)
+    let staged = try DrawingExchangeCarrier.stageDirectory(bag, stagingParent: stagingParent)
+    return try ExchangeAdmission.validate(staged, producerValidators: producerValidators)
   }
 }
 
@@ -158,7 +139,7 @@ extension DrawingLibrary {
       throw DrawingExchangeError.digestMismatch("Stored input identity")
     }
     let candidates = try publicationCandidates(reference, database: db)
-    let path = "data/inputs/" + input.issuer.uuidString.lowercased() + "/" + input.revision.uuidString.lowercased() + "/input.json"
+    let path = DrawingLibraryClosureRecord.Reference.input(input).path
     var reason = "No supported input publication context"
     for candidate in candidates {
       let source = try publicationFiles(candidate, database: db)
@@ -182,7 +163,7 @@ extension DrawingLibrary {
         // producer-reverification claim. Final Drawing admission owns capability.
         _ = try source.record(at: path)
         let admitted = try DrawingImageAdmission.input(input, files: source, assetDescriptors: descriptors)
-        let photoPath = "data/photos/" + admitted.photo.issuer.uuidString.lowercased() + "/" + admitted.photo.revision.uuidString.lowercased() + "/photo.json"
+        let photoPath = DrawingLibraryClosureRecord.Reference.photo(admitted.photo).path
         guard source.entries[photoPath]?.digest == admitted.photo.digest else { throw DrawingExchangeError.digestMismatch("Input Photo record path") }
         _ = try source.record(at: photoPath)
         return try source.selectedVerifiedFiles()
@@ -213,13 +194,9 @@ extension DrawingLibrary {
       ["descriptor": try json(value.descriptor), "actualBytes": ExchangeDigest.hash(value.bytes).description]
     }.sorted { String(describing: $0["actualBytes"]!) < String(describing: $1["actualBytes"]!) }
     let records = closure.records.map { value -> String in
-      let kind: String, ref: String
-      switch value.reference {
-      case .drawing(let r): kind = "drawing"; ref = r.issuer.uuidString.lowercased() + "/" + r.revision.uuidString.lowercased() + "/" + r.digest.description
-      case .photo(let r): kind = "photo"; ref = r.issuer.uuidString.lowercased() + "/" + r.revision.uuidString.lowercased() + "/" + r.digest.description
-      case .input(let r): kind = "input"; ref = r.issuer.uuidString.lowercased() + "/" + r.revision.uuidString.lowercased() + "/" + r.digest.description
-      }
-      return kind + ":" + ref + ":" + ExchangeDigest.hash(value.originalJSON).description
+      let ref = value.reference.libraryReference
+      let identity = (ref.key.dropFirst() + [ref.digest.description]).joined(separator: "/")
+      return ref.key[0] + ":" + identity + ":" + ExchangeDigest.hash(value.originalJSON).description
     }.sorted()
     var commitment: [String: Any] = ["program": drawing.programDigest.description,
       "programJSON": ExchangeDigest.hash(try DrawingArtifactCoding.encoder().encode(drawing.program)).description,

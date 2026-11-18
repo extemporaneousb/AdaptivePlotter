@@ -39,6 +39,54 @@ package actor FlowAuthoringRenderer {
       preparationCache: preparationCache)
   }
 
+  struct Anchor: Sendable {
+    let result: PortraitRenderResult
+    let preview: Data
+    let removed: Set<Int>
+  }
+
+  struct GeneratedCandidate: Sendable {
+    let production: DrawingProduction<PortraitRenderResult>
+    let preview: Data
+    let removed: Set<Int>
+    let probabilities: [Double]?
+    let score: Double
+  }
+
+  func generate(input: PortraitFlowDrawingProducer.Input, settings: PortraitFlowDrawingProducer.Settings,
+    anchor: Anchor?, checkpoint: FlowArtistCheckpoint?,
+    override: (@Sendable (Data, FlowArtistRecipe, StrokeStyle) async throws -> PortraitRenderResult)?) async throws -> GeneratedCandidate {
+    try Task.checkCancellation()
+    let production: DrawingProduction<PortraitRenderResult>
+    if let anchor {
+      production = try PortraitFlowDrawingProducer.admit(result: anchor.result, input: input,
+        settings: settings, origin: .reusedArtifacts)
+    } else if let override {
+      let result = try await override(input.data, settings.recipe, settings.strokeStyle)
+      production = try PortraitFlowDrawingProducer.admit(result: result, input: input, settings: settings, origin: .providedArtifacts)
+    } else {
+      production = try await PortraitFlowDrawingProducer().produce(input: input, settings: settings, preparationCache: preparationCache)
+    }
+    try Task.checkCancellation()
+    let program = production.drawing.program
+    let raster = production.artifacts.raster
+    let preview = try anchor?.preview ?? Self.preview(program)
+    try Task.checkCancellation()
+    let removed: Set<Int>, probabilities: [Double]?
+    if let anchor { removed = anchor.removed; probabilities = nil }
+    else if let checkpoint {
+      let features = FlowArtistFeatures.strokes(recipe: settings.recipe, program: program, raster: raster)
+      try Task.checkCancellation()
+      let values = try checkpoint.deletionProbabilities(strokeFeatures: features)
+      probabilities = values; removed = try checkpoint.removedIndices(probabilities: values)
+    } else { removed = []; probabilities = nil }
+    try Task.checkCancellation()
+    let score = try checkpoint?.score(features: FlowArtistFeatures.drawing(recipe: settings.recipe,
+      program: program, raster: raster, removedIndices: removed)) ?? 0
+    try Task.checkCancellation()
+    return .init(production: production, preview: preview, removed: removed, probabilities: probabilities, score: score)
+  }
+
   package static func preview(_ program: DrawingProgram, removed: Set<Int> = []) throws -> Data {
     try PortraitDrawingPreview.png(program, removed: removed)
   }

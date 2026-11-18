@@ -13,7 +13,7 @@ package enum FlowPortfolioError: Error, LocalizedError, Sendable {
 
 package enum FlowPortfolioPurpose: String, Codable, Sendable { case artist, validationFixture }
 
-package struct FlowPortfolioBlob: Codable, Equatable, Sendable {
+package struct FlowPortfolioBlob: Codable, Hashable, Sendable {
   package let sha256: String
   package let byteCount: Int
   package let mediaType: String

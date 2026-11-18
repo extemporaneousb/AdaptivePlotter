@@ -71,9 +71,10 @@ final class FlowAuthoringArtifacts: @unchecked Sendable {
   }
   func closureAssets(_ blobs: [FlowPortfolioBlob]) async throws -> [DrawingLibraryClosureAsset] {
     var result: [DrawingLibraryClosureAsset] = []
-    for values in Dictionary(grouping: blobs, by: \.sha256).values where !published.contains(values[0].sha256) {
-      guard assets[values[0].sha256] != nil else { continue }
-      let blob = values[0], bytes = try await read(values[0])
+    var staged = Set<String>()
+    for blob in blobs where !published.contains(blob.sha256) && staged.insert(blob.sha256).inserted {
+      guard assets[blob.sha256] != nil else { continue }
+      let bytes = try await read(blob)
       let descriptor: ExchangeAssetDescriptor
       if ["image/png", "image/jpeg"].contains(blob.mediaType) { descriptor = try PortraitDrawingImages.sourceAsset(bytes).asset.descriptor }
       else { descriptor = .init(asset: try ExchangeAsset(bytes: bytes, mediaType: blob.mediaType, encoding: blob.mediaType == "application/json" ? "utf8-json" : "opaque")) }

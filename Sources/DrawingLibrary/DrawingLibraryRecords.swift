@@ -109,7 +109,7 @@ extension DrawingLibrary {
     for update in photoMetadata { try catalog.validatePhotoPatch(update.patch) }
     let request=try domainRequest(batch,assets:assets+closure.assets,closureRecords:closure.records)
     if try catalog.domainReceipt(intent.id,request:request) != nil { return }
-    let prepared=try packageWithAssets(nil,assets:assets+closure.assets,publicationID:intent.id,records:closure.records)
+    let prepared=try prepareDomainPublication(assets:assets+closure.assets,publicationID:intent.id,records:closure.records)
     defer { try? FileManager.default.removeItem(at:prepared.temporaryRoot) }
     let commit=DrawingLibraryDomainCommit(intent:intent.id,request:request,batch:batch,retained:[])
     _ = try catalog.publish(prepared.package,domainCommit:commit)
@@ -133,78 +133,56 @@ extension DrawingLibrary {
     let object:[String:Any] = ["batch":ExchangeDigest.hash(try encoder.encode(ordered)).description,"assets":try assets.map { value -> String in
       ExchangeDigest.hash(try encoder.encode(value.descriptor)).description+":"+ExchangeDigest.hash(value.bytes).description
     }.sorted(),"retention":retentionRequest?.description ?? "none","records":closureRecords.map { value -> String in
-      let ref:LibraryExchangeReference
-      switch value.reference { case .drawing(let r):ref = .drawing(r);case .photo(let r):ref = .photo(r);case .input(let r):ref = .input(r) }
+      let ref = value.reference.libraryReference
       return (ref.key+[ref.digest.description,ExchangeDigest.hash(value.originalJSON).description]).joined(separator:":")
     }.sorted()]
     return .hash(try JSONSerialization.data(withJSONObject:object,options:[.sortedKeys,.withoutEscapingSlashes]))
   }
-  /// Constructs a normal admitted new-format publication for domain assets, or
-  /// extends a prepared authored publication without changing its drawing bytes.
-  package func packageWithAssets(_ original:ValidatedExchangePackage?,assets:[DrawingLibraryClosureAsset],publicationID:UUID,records:[DrawingLibraryClosureRecord]=[])throws->(package:ValidatedExchangePackage,temporaryRoot:URL) {
+  func prepareDomainPublication(assets: [DrawingLibraryClosureAsset], publicationID: UUID,
+    records: [DrawingLibraryClosureRecord] = []) throws -> (package: ValidatedExchangePackage, temporaryRoot: URL) {
     let temporary=FileManager.default.temporaryDirectory.appendingPathComponent("drawing-records-"+UUID().uuidString.lowercased(),isDirectory:true)
     try FileManager.default.createDirectory(at:temporary,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
     var success=false
     defer { if !success { try? FileManager.default.removeItem(at:temporary) } }
     let bag=temporary.appendingPathComponent("bag",isDirectory:true)
-    if let original { try DrawingExchangeCarrier.preserveDirectory(original.files,to:bag) }
-    else { try FileManager.default.createDirectory(at:bag,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700]) }
-    var descriptors=Dictionary((original?.index.known?.assets ?? []).map{($0.asset.object,$0)},uniquingKeysWith:{$0 == $1 ? $0 : $1})
+    var descriptors: [ExchangeDigest: ExchangeAssetDescriptor] = [:]
+    var manifest: [String: ExchangeDigest] = [:]
     var total=0
+    func file(_ path: String, bytes: Data, digest: ExchangeDigest) throws {
+      if let previous = manifest[path] {
+        guard previous == digest else { throw DrawingExchangeError.digestMismatch("Domain record collision") }
+        return
+      }
+      let target = bag.appendingPathComponent(path)
+      try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
+        withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      try bytes.write(to: target, options: .atomic)
+      manifest[path] = digest
+    }
     guard assets.count<=10_000 else { throw DrawingExchangeError.limit("Domain assets") }
     for value in assets {
       guard value.bytes.count<=256*1024*1024-total else { throw DrawingExchangeError.limit("Domain asset bytes") };total += value.bytes.count
       try value.descriptor.asset.validate(value.bytes,maximumBytes:DrawingExchangeLimits.maximumProgramBytes)
       if let old=descriptors[value.descriptor.asset.object],old != value.descriptor { throw DrawingExchangeError.malformed("Asset descriptor conflict") }
       descriptors[value.descriptor.asset.object]=value.descriptor
-      let target=bag.appendingPathComponent("data/objects/sha256/"+value.descriptor.asset.object.description)
-      try FileManager.default.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-      try value.bytes.write(to:target,options:.atomic)
+      try file("data/objects/sha256/" + value.descriptor.asset.object.description, bytes: value.bytes, digest: value.descriptor.asset.object)
     }
     guard records.count+assets.count<=10_000 else { throw DrawingExchangeError.limit("Domain closure") }
     for record in records {
-      let path:String,digest:ExchangeDigest
-      switch record.reference {
-      case .drawing(let r):path="data/drawings/"+r.issuer.uuidString.lowercased()+"/"+r.revision.uuidString.lowercased()+"/drawing.json";digest=r.digest
-      case .photo(let r):path="data/photos/"+r.issuer.uuidString.lowercased()+"/"+r.revision.uuidString.lowercased()+"/photo.json";digest=r.digest
-      case .input(let r):path="data/inputs/"+r.issuer.uuidString.lowercased()+"/"+r.revision.uuidString.lowercased()+"/input.json";digest=r.digest
-      }
+      let digest = record.reference.libraryReference.digest
       guard record.originalJSON.count<=ExchangeJSON.maximumRecordBytes,record.originalJSON.count<=256*1024*1024-total else { throw DrawingExchangeError.limit("Domain closure bytes") };total += record.originalJSON.count
       _ = try ExchangeJSON.validate(record.originalJSON)
       guard ExchangeDigest.hash(record.originalJSON)==digest else { throw DrawingExchangeError.digestMismatch("Domain exact record") }
-      let target=bag.appendingPathComponent(path)
-      try FileManager.default.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-      if FileManager.default.fileExists(atPath:target.path),ExchangeDigest.hash(try Data(contentsOf:target)) != digest { throw DrawingExchangeError.digestMismatch("Domain record collision") }
-      try record.originalJSON.write(to:target,options:.atomic)
+      try file(record.reference.path, bytes: record.originalJSON, digest: digest)
     }
-    var index:[String:Any]
-    if let original { index=try ExchangeJSON.validate(original.index.originalJSON) }
-    else { index=["profile":"adaptiveplotter.exchange/1","requiredFeatures":[String](),"kind":"feedback","roots":[String](),"attempts":[String](),"assessments":[String](),"includedAsOf":ISO8601DateFormatter().string(from:Date())] }
-    index["localPublication"] = publicationID.uuidString.lowercased()
-    index["assets"]=try JSONSerialization.jsonObject(with:DrawingArtifactCoding.encoder().encode(descriptors.values.sorted{$0.asset.object.description<$1.asset.object.description}))
-    let data=bag.appendingPathComponent("data",isDirectory:true)
-    try FileManager.default.createDirectory(at:data,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
-    try JSONSerialization.data(withJSONObject:index,options:[.sortedKeys,.withoutEscapingSlashes]).write(to:data.appendingPathComponent("exchange.json"),options:.atomic)
-    let files=FileManager.default.enumerator(at:data,includingPropertiesForKeys:[.isRegularFileKey])!
-    var entries:[(String,ExchangeDigest)]=[]
-    let bagComponents=bag.standardizedFileURL.resolvingSymlinksInPath().pathComponents
-    for case let url as URL in files {
-      if try url.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile == true {
-        let entryComponents=url.standardizedFileURL.resolvingSymlinksInPath().pathComponents
-        guard entryComponents.count>bagComponents.count,entryComponents.starts(with:bagComponents) else { throw DrawingExchangeError.malformed("Manifest entry outside private bag") }
-        let relativeComponents=Array(entryComponents.dropFirst(bagComponents.count))
-        guard relativeComponents.first=="data",relativeComponents.count>1 else { throw DrawingExchangeError.malformed("Manifest entry outside data") }
-        let path=relativeComponents.joined(separator:"/")
-        let bytes=try Data(contentsOf:url);entries.append((path,.hash(bytes)))
-      }
-    }
-    let bagit=Data("BagIt-Version: 1.0\nTag-File-Character-Encoding: UTF-8\n".utf8)
-    let manifest=Data(entries.sorted{$0.0<$1.0}.map{$0.1.description+"  "+$0.0+"\n"}.joined().utf8)
-    try bagit.write(to:bag.appendingPathComponent("bagit.txt"),options:.atomic)
-    try manifest.write(to:bag.appendingPathComponent("manifest-sha256.txt"),options:.atomic)
-    try Data((ExchangeDigest.hash(bagit).description+"  bagit.txt\n"+ExchangeDigest.hash(manifest).description+"  manifest-sha256.txt\n").utf8).write(to:bag.appendingPathComponent("tagmanifest-sha256.txt"),options:.atomic)
-    let staged=try DrawingExchangeCarrier.stageDirectory(bag,stagingParent:temporary)
-    let admitted=try ExchangeAdmission.validate(staged,producerValidators:producerValidators)
+    let assetsJSON = try DrawingArtifactCoding.encoder().encode(descriptors.values.sorted { $0.asset.object.description < $1.asset.object.description })
+    let index: [String: Any] = ["profile": "adaptiveplotter.exchange/1", "requiredFeatures": [String](),
+      "kind": "feedback", "roots": [String](), "attempts": [String](), "assessments": [String](),
+      "includedAsOf": ISO8601DateFormatter().string(from: Date()), "localPublication": publicationID.uuidString.lowercased(),
+      "assets": try JSONSerialization.jsonObject(with: assetsJSON)]
+    let bytes = try JSONSerialization.data(withJSONObject: index, options: [.sortedKeys, .withoutEscapingSlashes])
+    try file("data/exchange.json", bytes: bytes, digest: .hash(bytes))
+    let admitted = try admitLocalBag(bag, stagingParent: temporary, manifest: manifest)
     success=true;return(admitted,temporary)
   }
 }
@@ -263,13 +241,8 @@ extension LibraryExchangeCatalog {
   }
   package func applyDomainBatch(_ batch:DrawingLibraryRecordBatch)throws {
     try validateDomainBatch(batch,included:[],objects:[])
-    var bytes=0
     for record in batch.records {
-      guard !record.kind.isEmpty,record.kind.utf8.count<=256,record.payload.count<=ExchangeJSON.maximumRecordBytes, record.payload.count<=16*1024*1024-bytes else { throw DrawingExchangeError.limit("Domain record bytes") };bytes += record.payload.count
-      _ = try ExchangeJSON.validate(record.payload)
       let refs:[LibraryExchangeReference]=record.drawings.map{.drawing($0)}+record.photos.map{.photo($0)}+record.inputs.map{.input($0)}
-      for ref in refs { _ = try lookup(ref) }
-      for digest in record.assets { guard try database.scalar("SELECT digest FROM dx_object WHERE digest=?",[digest.description]) != nil else { throw DrawingLibraryError.corruptAsset(digest) } }
       let id=record.id.uuidString.lowercased()
       try database.execute("INSERT INTO domain_record(kind,id,payload) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload",[record.kind,id,try database.encode(record)])
       try database.execute("DELETE FROM domain_reference WHERE kind=? AND id=?",[record.kind,id])

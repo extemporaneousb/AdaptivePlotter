@@ -12,6 +12,19 @@ public struct DrawingLibraryClosureRecord: Sendable {
   public let originalJSON: Data
   public init(reference: Reference, originalJSON: Data) { self.reference = reference; self.originalJSON = originalJSON }
 }
+extension DrawingLibraryClosureRecord.Reference {
+  var libraryReference: LibraryExchangeReference {
+    switch self {
+    case .drawing(let ref): .drawing(ref)
+    case .photo(let ref): .photo(ref)
+    case .input(let ref): .input(ref)
+    }
+  }
+  var path: String {
+    let key = libraryReference.key
+    return "data/\(key[0])s/\(key[1])/\(key[2])/\(key[0]).json"
+  }
+}
 /// Explicit bounded authored dependencies. A bound imported drawing additionally
 /// supplies its admitted original publication, preserving that index context.
 public struct DrawingLibraryRetainedClosure: Sendable {
@@ -83,8 +96,9 @@ extension DrawingLibrary {
     if let prior=try preparedIntent(intent.id,requestDigest:request,database:db) {
       let metadata=try preparedMetadata(prior,database:db) ?? .init(reference:.drawing(prior))
       if metadata.tombstoned { throw DrawingLibraryError.deleted(prior) }
-      pendingRetentions[intent.id] = .init(drawing:try self.drawing(prior),reference:prior,requestDigest:request,intent:intent.id,metadata:metadata,attachment:nil,publication:nil,temporaryRoot:nil,alreadyRetained:true)
-      return .init(drawing:try self.drawing(prior),reference:prior,token:intent.id,owner:ownerID,request:request)
+      let retained = try self.drawing(prior)
+      pendingRetentions[intent.id] = .init(drawing:retained,reference:prior,requestDigest:request,intent:intent.id,metadata:metadata,attachment:nil,publication:nil,temporaryRoot:nil,alreadyRetained:true)
+      return .init(drawing:retained,reference:prior,token:intent.id,owner:ownerID,request:request)
     }
     guard pendingRetentions.count<128 else { throw DrawingExchangeError.limit("Pending selections") }
     let issuer=try db.flatMap { try assignedLibraryIdentity($0) } ?? ownerID

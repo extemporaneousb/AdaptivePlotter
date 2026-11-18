@@ -182,7 +182,7 @@ struct PortraitStudioNativeLayoutTests {
     guard size.width == 1000 || stage == .fit else { return }
     let observation = try renderedAuthoringLabels(host)
     let labels = observation.labels.map(normalizeAuthoringLabel)
-    let required = ["Drawing", "Capture Photo", "Branches",
+    let required = ["Drawing", "Capture Photo", "Photos & Drawings",
       "Curation stage", "Explore", "Prune", "Rank", "Fit & deploy"]
       + (stage == .explore ? ["Broad sample", "Compare this set"]
         : stage == .prune ? ["Finish pruning", "Original"]
@@ -196,8 +196,6 @@ struct PortraitStudioNativeLayoutTests {
       #expect(labels.contains { $0.contains(normalizeAuthoringLabel("No active checkpoint")) },
         "The exact inactive checkpoint status must be visible at \(size): \(labels). OCR modes: \(observation.diagnostic)")
     }
-    #expect(labels.contains { $0.contains("photosbranches") }, "The combined photo/branch tree heading must remain pinned.")
-    #expect(labels.contains { $0.contains("collapseall") }, "Collapse all must remain visible above the tree.")
   }
 
   private func assertVisibleBranchRow(_ clip: NSClipView, host: NSView, size: NSSize, stage: FlowAuthoringModel.Stage) throws {
@@ -230,7 +228,7 @@ struct PortraitStudioNativeLayoutTests {
       return (normalizeAuthoringLabel(text), observation.boundingBox)
     }
     let labels = rows.map(\.0)
-    for text in ["Set 1", "Drawing 1", "1 removed target"] {
+    for text in ["Drawing 1", "1 removed target"] {
       #expect(labels.contains { $0.contains(normalizeAuthoringLabel(text)) },
         "Branch viewport must show its heading and complete first drawing at \(size): \(labels)")
     }

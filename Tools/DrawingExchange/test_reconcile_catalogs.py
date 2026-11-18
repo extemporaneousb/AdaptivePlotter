@@ -85,6 +85,31 @@ class CatalogReconciliationTests(unittest.TestCase):
                 reconcile(self.a, self.b, self.out)
         self.assertFalse(self.out.exists())
 
+    def test_flow_graph_must_come_from_one_session(self):
+        session, source = ('adaptiveplotter.flow-' + kind + '/2' for kind in ('session', 'source'))
+        self.insert(self.a, 'domain_record', (session, 'one', '{}'))
+        self.insert(self.b, 'domain_record', (session, 'one', '{}'))
+        self.insert(self.b, 'domain_record', (source, 'new', '{}'))
+        with self.assertRaisesRegex(ValueError, 'Divergent Flow'):
+            reconcile(self.a, self.b, self.out)
+        self.insert(self.b, 'domain_record', (session, 'another', '{}'))
+        with self.assertRaisesRegex(ValueError, 'exactly one session'):
+            reconcile(self.a, self.b, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_reconcile_refuses_unresolved_published_journal(self):
+        staging = self.b / 'exchange-staging'
+        transaction = '00000000-0000-0000-0000-000000000001'
+        pending = staging / transaction
+        pending.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, 'Unreconciled exchange staging'):
+            reconcile(self.a, self.b, self.out)
+        self.assertFalse(self.out.exists())
+        private_stage = staging / ('.preparing-' + transaction + '-' + transaction)
+        pending.rename(private_stage)
+        reconcile(self.a, self.b, self.out)
+        self.assertTrue(private_stage.is_dir())
+
     def test_rejects_overwrite_of_either_input_or_existing_output(self):
         for output in (self.a, self.b, self.a / 'nested'):
             with self.assertRaises(ValueError):

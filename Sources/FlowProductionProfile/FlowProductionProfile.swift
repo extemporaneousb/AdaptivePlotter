@@ -1,4 +1,5 @@
 import Foundation
+import DrawingLibrary
 import PlotterModel
 import PortraitArtists
 import PortraitCore
@@ -16,32 +17,34 @@ struct FlowProductionProfile {
   enum ProfileError: Error { case missingConfiguration, reopenMismatch, feedbackChanged }
   static func main() async throws {
     let env = ProcessInfo.processInfo.environment
-    let source = URL(fileURLWithPath: try require(env["FLOW_PROFILE_SOURCE"]))
     let output = URL(fileURLWithPath: try require(env["FLOW_PROFILE_OUTPUT"]))
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-    let clonePath = env["FLOW_PROFILE_LIBRARY_CLONE"]
-    if let clonePath {
-      guard clonePath.hasPrefix("/tmp/portrait-studio-evidence/")
-        || clonePath.hasPrefix("/private/tmp/portrait-studio-evidence/") else { throw ProfileError.missingConfiguration }
+    let clone = env["FLOW_PROFILE_LIBRARY_CLONE"].map {
+      URL(fileURLWithPath: $0, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
     }
-    let directory = clonePath.map { URL(fileURLWithPath: $0) }
-      ?? output.appendingPathComponent("disposable-" + UUID().uuidString)
-    defer { if clonePath == nil { try? FileManager.default.removeItem(at: directory) } }
-    let data = try Data(contentsOf: source), renderer = FlowAuthoringRenderer()
-    let checkpointBytes = try env["FLOW_PROFILE_CHECKPOINT"].map { try Data(contentsOf: URL(fileURLWithPath: $0)) }
-    let checkpoint = try checkpointBytes.map { try JSONDecoder().decode(FlowArtistCheckpoint.self, from: $0) }
-    try checkpoint?.validateForInference()
-    let style = try StrokeStyle(nominalLineWidth: 0.4,
-      penProfileID: PenProfileID(UUID(uuidString: "BE74CA88-CA42-4BA1-8520-F2DE242E01FF")!))
+    if let clone {
+      guard clone.path.hasPrefix("/private/tmp/portrait-studio-evidence/")
+        || clone.path.hasPrefix("/tmp/portrait-studio-evidence/") else { throw ProfileError.missingConfiguration }
+    }
+    let directory = clone ?? output.appendingPathComponent("disposable-" + UUID().uuidString)
+    defer { if clone == nil { try? FileManager.default.removeItem(at: directory) } }
+    if let revision = env["FLOW_PROFILE_RETAINED_DRAWING_REVISION"] {
+      guard clone != nil, let revision = UUID(uuidString: revision),
+        let issuer = env["FLOW_PROFILE_RETAINED_DRAWING_ISSUER"].flatMap(UUID.init(uuidString:)),
+        let digest = env["FLOW_PROFILE_RETAINED_DRAWING_DIGEST"] else { throw ProfileError.missingConfiguration }
+      try await FlowPruningProfile.runRetainedEditor(
+        directory: directory, output: output, reference: .init(issuer: issuer, revision: revision, digest: ExchangeDigest(digest)))
+      return
+    }
     let openBegan = Date()
     if env["FLOW_PROFILE_PRUNING"] == "1", env["FLOW_PROFILE_PRUNE_MODEL"] == "1" {
-      guard clonePath != nil else { throw ProfileError.missingConfiguration }
+      guard clone != nil else { throw ProfileError.missingConfiguration }
       try await FlowPruningProfile.runModel(directory: directory, output: output,
         fullDecoder: env["FLOW_PROFILE_FULL_DECODE"] == "1",
         roundTrip: env["FLOW_PROFILE_PRUNE_ROUND_TRIP"] == "1")
       return
     }
-    let store = FlowPortfolioStore(directory: directory, purpose: clonePath == nil ? .validationFixture : nil)
+    let store = FlowPortfolioStore(directory: directory, purpose: clone == nil ? .validationFixture : nil)
     let fullDecoder = env["FLOW_PROFILE_FULL_DECODE"] == "1"
     try await store.loadRecords(reusingEncodedStrokeBasis: !fullDecoder)
     let openMS = Date().timeIntervalSince(openBegan) * 1000
@@ -62,12 +65,19 @@ struct FlowProductionProfile {
       return
     }
     if env["FLOW_PROFILE_PRUNING"] == "1" {
-      guard clonePath != nil else { throw ProfileError.missingConfiguration }
+      guard clone != nil else { throw ProfileError.missingConfiguration }
       try await FlowPruningProfile.run(store: store, initial: initial, directory: directory,
         output: output, openMS: openMS, fullDecoder: fullDecoder,
         roundTrip: env["FLOW_PROFILE_PRUNE_ROUND_TRIP"] == "1")
       return
     }
+    let source = URL(fileURLWithPath: try require(env["FLOW_PROFILE_SOURCE"]))
+    let data = try Data(contentsOf: source), renderer = FlowAuthoringRenderer()
+    let checkpointBytes = try env["FLOW_PROFILE_CHECKPOINT"].map { try Data(contentsOf: URL(fileURLWithPath: $0)) }
+    let checkpoint = try checkpointBytes.map { try JSONDecoder().decode(FlowArtistCheckpoint.self, from: $0) }
+    try checkpoint?.validateForInference()
+    let style = try StrokeStyle(nominalLineWidth: 0.4,
+      penProfileID: PenProfileID(UUID(uuidString: "BE74CA88-CA42-4BA1-8520-F2DE242E01FF")!))
     let retained = try await store.addSource(data: data, title: "Disposable profiling fixture")
     let photo = try await store.sourcePhoto(retained.id)
     let recipes: [FlowArtistRecipe] = [.standard,
@@ -150,7 +160,7 @@ struct FlowProductionProfile {
     let feedbackWithChoices = profileChoices ? try await store.feedbackProjectionDigest() : nil
     await store.closeLibrary()
     let reopenBegan = Date()
-    let reopened = FlowPortfolioStore(directory: directory, purpose: clonePath == nil ? .validationFixture : nil)
+    let reopened = FlowPortfolioStore(directory: directory, purpose: clone == nil ? .validationFixture : nil)
     try await reopened.loadRecords(reusingEncodedStrokeBasis: !fullDecoder)
     guard await reopened.snapshot().rounds.count == initial.rounds.count + 3 else { throw ProfileError.reopenMismatch }
     let reopenMS = Date().timeIntervalSince(reopenBegan) * 1000
@@ -165,7 +175,7 @@ struct FlowProductionProfile {
     var receipt: [String: Any] = ["sourceSHA256": DrawingArtifactCoding.sha256(data),
       "os": ProcessInfo.processInfo.operatingSystemVersionString, "processors": ProcessInfo.processInfo.activeProcessorCount,
       "physicalMemoryBytes": ProcessInfo.processInfo.physicalMemory,
-      "historyClone": clonePath != nil, "openMS": openMS, "reopenMS": reopenMS,
+      "historyClone": clone != nil, "openMS": openMS, "reopenMS": reopenMS,
       "initialCandidates": initial.candidates.count, "initialRounds": initial.rounds.count,
       "initialPruneRevisions": initial.pruneRevisions.count,
       "initialActiveFitID": initial.activeFitID?.uuidString ?? "none",
