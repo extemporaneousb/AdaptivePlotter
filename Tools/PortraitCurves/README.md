@@ -47,3 +47,25 @@ python3 "$TRIAL/review/session.py" export "$TRIAL"
 "$CURVE_PYTHON" Tools/PortraitCurves/fit_preferences.py "$TRIAL" \
   "$TRIAL/review-preferences.json" "$TRIAL/fitted-weights.json"
 ```
+
+## Ongoing fifty-photo workshop
+
+The workshop reuses the exact crop, frozen DINOv2 features and presentation order from an existing fifty-photo review. On each page, adjust the stroke count, background ink limit and eye/mouth priority. Independently enable moving an edge, trimming an edge or tracing a new line. All eight settings filter the same ordered subject stroke bank, and the page reports the number of selected strokes from each enabled operation. The background percentage caps pen-down length from a separate context bank. Each adjustment produces a deterministic fixed-width native program. A saved favorite becomes the reference for the next explicit comparison on that photo.
+
+Run the following from the repository root on macOS with the local curve Python environment (NumPy, SciPy, OpenCV and Pillow). Set `TRIAL` to the previous fifty-photo session, `STUDY` to a separate local directory, and `PY` to that environment's interpreter.
+
+**Edge guides** includes original and joined Flow Edge paths. Turning it off isolates the enabled moved, trimmed and newly traced paths. Those edited banks have fewer unique paths and the count slider then shows their actual capacity. Background paths come from the guide bank. With guides enabled, all eight edit combinations reach 2,000 strokes on the supplied cohort.
+
+```sh
+WORKSHOP=Tools/PortraitCurves/workshop
+"$PY" "$WORKSHOP/initialize.py" "$TRIAL" "$STUDY"
+"$PY" "$WORKSHOP/prepare_guides.py" "$TRIAL" "$STUDY"
+"$PY" "$WORKSHOP/build_catalog.py" "$TRIAL" "$STUDY"
+"$PY" "$WORKSHOP/seal.py" "$STUDY"
+"$PY" "$WORKSHOP/audit.py" "$STUDY"
+"$STUDY/Open portrait workshop.command"
+```
+
+The viewer listens on `127.0.0.1:8794`. Its SQLite database records explicit judgments and immutable local model checkpoints. The program hash, photo/crop/mask digests, frozen catalog, settings, native preview and selected path indices identify each judged drawing. The training export includes paired and unpaired events, source splits, exact drawing records and model versions. Keep the whole study folder and its source trial for exact local replay.
+
+**Fit from comparisons** fits a regularized pairwise model to the most recent explicit decision on each pair in the training split. Each training photo gets equal total weight. The checkpoint changes individual stroke priorities and can suggest settings by scoring actual alternate selections. Held-out and comparison photos only contribute evaluation metrics. Saving alone, browsing, willingness to plot, ties, neither and skips remain separate signals. Fits start from the frozen baseline and all eligible accumulated comparisons; earlier checkpoints and their drawings remain addressable.

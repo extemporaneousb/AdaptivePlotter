@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Portrait workshop · Flow Edge + DINOv2</title><link rel="stylesheet" href="/style.css"></head>
+<body><main>
+<header><h1>Portrait workshop</h1><span class="family">Flow Edge + DINOv2</span><div class="progress" id="progress"></div></header>
+<nav aria-label="Photo navigation"><button id="prev" aria-label="Previous photo">←</button><label>Photo <select id="round"></select></label><button id="next" aria-label="Next photo">→</button><label class="check"><input id="mask" type="checkbox"> Subject mask</label><label class="check"><input id="showRef" type="checkbox" checked> Show reference</label></nav>
+<div class="gallery" id="gallery">
+<figure><figcaption>Source photo</figcaption><a id="photoLink" target="_blank" rel="noopener"><img id="photo" alt="Registered photo crop"></a></figure>
+<figure><figcaption>Current drawing <span id="currentCount"></span></figcaption><a id="currentLink" target="_blank" rel="noopener"><img id="current" alt="Current native drawing"></a><div class="detail" id="currentMeta"></div></figure>
+<figure id="refPanel"><figcaption id="refTitle">Starting reference</figcaption><a id="referenceLink" target="_blank" rel="noopener"><img id="reference" alt="Native drawing used for comparison"></a><div class="detail" id="refMeta"></div></figure>
+</div>
+<section class="controls" aria-label="Drawing controls"><div class="control"><label for="stroke">Stroke count</label><div><input type="range" id="stroke" min="1" max="2000" step="1"><input type="number" aria-label="Exact stroke count" id="exact" min="1" max="2000"></div></div>
+<div class="control"><label for="bg">Background ink limit</label><div><input type="range" id="bg" min="0" max="50"><output id="bnum"></output></div></div>
+<div class="control"><label for="face">Eye and mouth priority</label><div><input type="range" id="face" min="0" max="100"><output id="fnum"></output></div></div>
+<fieldset class="edits"><legend>Stroke sources</legend><label><input type="checkbox" id="guides"> Edge guides</label><label><input type="checkbox" id="move"> Move edges</label><label><input type="checkbox" id="trim"> Trim edges</label><label><input type="checkbox" id="trace"> Trace new lines</label></fieldset><small id="capacity" hidden></small></section>
+<section class="judging" aria-label="Judgment">
+<div class="actions"><button class="primary vote" id="prefer">Prefer current</button><button class="vote" id="keep">Prefer reference</button><button class="vote" id="tie">Tie</button><button class="vote" id="neither">Neither</button><button id="save">Save current alone</button><button id="skip">Skip photo</button></div>
+<div class="secondary"><label>Would plot the current drawing today? <select id="accept"><option value="">Unanswered</option><option value="yes">Yes</option><option value="no">No</option><option value="unsure">Unsure</option></select></label><span id="status" role="status"></span></div></section>
+<details id="training"><summary>Training and export</summary>
+<div class="actions"><label>Drawing model <select id="model"></select></label><button id="fit">Fit from comparisons</button><button id="suggest">Try learned settings</button><a href="/api/export" download>Export judgments</a><a id="program" download>Download current program</a></div>
+<p id="metrics"></p><p>Prefer current and Prefer reference teach the model a relative choice. Tie, Neither, Skip, and willingness to plot are stored separately. Fitting uses the 30 training photos. The 10 holdout and 10 comparison photos are reserved for evaluation. Each checkpoint can change stroke selection and suggest settings for another photo.</p></details>
+</main><script src="/review.js"></script></body></html>

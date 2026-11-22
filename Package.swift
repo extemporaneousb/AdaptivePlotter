@@ -18,6 +18,11 @@ let package = Package(
     .executable(name: "DrawingDestinationHarness", targets: ["DrawingDestinationHarness"]),
   ],
   targets: [
+    .executableTarget(name: "WorkshopDenseGuides", dependencies: ["Drawing", "PlotterModel", "PortraitArtists", "PortraitCore"],
+      path: "Tools/PortraitCurves/workshop/native/DenseGuides"),
+    .executableTarget(name: "WorkshopNativePreview", dependencies: ["Drawing", "PlotterModel", "PortraitArtists"],
+      path: "Tools/PortraitCurves/workshop/native/NativePreview"),
+    .executableTarget(name: "WorkshopPersonMask", path: "Tools/PortraitCurves/workshop/native/PersonMask"),
     .executableTarget(name: "PortraitCurveBases", dependencies: ["Drawing", "DrawingLibrary", "PortraitCore", "PortraitArtists", "PlotterModel"],
       path: "Tools/PortraitCurves/corpus/native"),
     .executableTarget(name: "PortraitCurveRenderer", dependencies: ["Drawing", "DrawingLibrary", "PortraitCore", "PortraitArtists", "PlotterModel"]),
