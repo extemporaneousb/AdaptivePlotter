@@ -98,7 +98,7 @@ class FileBackedStore:
         with self.open_object(descriptor['object']) as stream:
             head=stream.read(32)
             if encoding=='png':
-                reader.require(media=='image/png' and descriptor.get('containerType','png') in ('png','image/png'),'PNG type')
+                reader.require(media=='image/png' and descriptor.get('containerType','png') in ('png','image/png','public.png'),'PNG type')
                 reader.require(head[:8]==b'\x89PNG\r\n\x1a\n' and head[8:16]==b'\x00\x00\x00\rIHDR','PNG header')
                 width,height=struct.unpack('>II',head[16:24])
                 stream.seek(8); seen_data=False; seen_end=False
@@ -114,7 +114,7 @@ class FileBackedStore:
                     seen_end=kind==b'IEND'
                     if seen_end:reader.require(count==0 and seen_data and stream.tell()==self.object_size(descriptor['object']),'PNG end/trailing data')
             else:
-                reader.require(media=='image/jpeg' and descriptor.get('containerType','jpeg') in ('jpeg','jpg','image/jpeg'),'JPEG type')
+                reader.require(media=='image/jpeg' and descriptor.get('containerType','jpeg') in ('jpeg','jpg','image/jpeg','public.jpeg'),'JPEG type')
                 reader.require(head[:2]==b'\xff\xd8','JPEG header'); stream.seek(2)
                 width=height=None
                 while stream.tell()<self.object_size(descriptor['object']):

@@ -511,6 +511,10 @@ importer’s `--export-flow-history LIBRARY ARCHIVE_ID NEW_DIRECTORY` command
 recreates the original portfolio from the recovered catalog. Use the archive
 ID in the recovery receipt.
 
+## Offline curve judging experiment
+
+The offline portrait curve tool creates matched native drawings at an exact stroke count from a registered photo and Flow Edge guides. Its expanded head can shorten, move or originate curves. A separate local review session saves blind preferences and exports examples for fitting the head. See the [curve model and judging workflow](../Tools/PortraitCurves/README.md).
+
 ## Historical research and baseline
 
 The tag `portrait-studio-baseline-2026-10-11` remains a reproducible reference for

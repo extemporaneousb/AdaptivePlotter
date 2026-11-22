@@ -18,6 +18,9 @@ let package = Package(
     .executable(name: "DrawingDestinationHarness", targets: ["DrawingDestinationHarness"]),
   ],
   targets: [
+    .executableTarget(name: "PortraitCurveBases", dependencies: ["Drawing", "DrawingLibrary", "PortraitCore", "PortraitArtists", "PlotterModel"],
+      path: "Tools/PortraitCurves/corpus/native"),
+    .executableTarget(name: "PortraitCurveRenderer", dependencies: ["Drawing", "DrawingLibrary", "PortraitCore", "PortraitArtists", "PlotterModel"]),
     .executableTarget(name: "FlowProductionProfile", dependencies: ["PortraitArtists", "PortraitCore", "PortraitLibrary", "PortraitStudioUI", "PlotterModel", "DrawingLibrary"]),
     .executableTarget(name: "HistoricalDrawingImport", dependencies: ["DrawingLibrary", "PortraitCore", "PortraitArtists", "PortraitLibrary", "PlotterModel"]),
     .executableTarget(name: "DrawingDestinationHarness", dependencies: ["DrawingLibrary", "PortraitCore", "PortraitLibrary", "PlotterModel"]),

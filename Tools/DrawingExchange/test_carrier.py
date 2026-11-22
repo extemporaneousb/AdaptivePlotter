@@ -1,4 +1,5 @@
 """Carrier attacks use throwaway bags; frozen vectors are never rewritten."""
+from base64 import b64decode
 import copy
 import json
 import os
@@ -199,7 +200,22 @@ class CarrierTests(unittest.TestCase):
         self.add_asset(raw,mediaType='image/png',encoding='png',dimensions={'width':2,'height':1})
         self.reject()
         index=self.index();index['assets'][-1]['dimensions']['width']=1;self.put_index(index);import_carrier(self.bag,self.stage)
+        index['assets'][-1]['containerType']='public.png';self.put_index(index);import_carrier(self.bag,self.stage)
+        index['assets'][-1]['containerType']='public.jpeg';self.put_index(index)
+        self.assertIn('PNG type',str(self.reject()))
+        index['assets'][-1]['containerType']='public.png'
         index['assets'][-1]['mediaType']='image/jpeg';self.put_index(index);self.reject()
+    def test_jpeg_native_container_type_must_match_encoding(self):
+        # A one-pixel grayscale JPEG with no external fixture dependency.
+        raw=b64decode(
+            '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a'
+            'HBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAA'
+            'AAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AP//Z'
+        )
+        self.add_asset(raw,mediaType='image/jpeg',encoding='jpeg',containerType='public.jpeg',dimensions={'width':1,'height':1})
+        import_carrier(self.bag,self.stage)
+        index=self.index();index['assets'][-1]['containerType']='public.png';self.put_index(index)
+        self.assertIn('JPEG type',str(self.reject()))
     def test_png_critical_chunk_crc_hash_coherent_forgery(self):
         def chunk(kind,data):return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
         raw=bytearray(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,0,0,0,0))+chunk(b'IDAT',zlib.compress(b'\x00\x80'))+chunk(b'IEND',b''))
