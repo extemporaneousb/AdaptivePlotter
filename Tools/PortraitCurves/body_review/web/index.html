@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Portrait review</title>
+  <link rel="stylesheet" href="/review.css">
+  <script src="/review.js" defer></script>
+</head>
+<body>
+  <main>
+    <p id="waiting" role="status">Loading portraits…</p>
+    <div id="review" hidden>
+      <header>
+        <h1 id="number">Photo</h1>
+        <nav aria-label="Review navigation">
+          <button id="previous" type="button">Previous</button>
+          <select id="jump" aria-label="Go to photo"></select>
+          <button id="next" type="button">Next</button>
+        </nav>
+      </header>
+      <p id="catalog-status" role="status" hidden></p>
+      <button id="new-revision" type="button" hidden>Open updated drawing</button>
+      <section class="comparison" aria-label="Photo and drawing">
+        <figure>
+          <figcaption>Photo</figcaption>
+          <div class="image"><img id="photo" alt="Source photograph"></div>
+        </figure>
+        <figure>
+          <figcaption>Drawing</figcaption>
+          <div class="image"><img id="drawing" alt="Native plotter drawing preview"></div>
+        </figure>
+      </section>
+      <p id="image-status" role="status" hidden></p>
+      <div class="comment">
+        <label for="comment">Comment <span>(optional)</span></label>
+        <textarea id="comment" rows="4" maxlength="24000" placeholder="What works or what would you change?"></textarea>
+        <div class="save-line">
+          <p id="save-status" role="status"></p>
+          <button id="keep-edit" type="button" hidden>Keep my edit</button>
+          <button id="use-saved" type="button" hidden>Use saved comment</button>
+          <button id="recover" type="button" hidden>Recover unsaved edit</button>
+        </div>
+        <p id="draft-status" role="status" hidden></p>
+      </div>
+      <footer><a href="/api/export" download>Export comments</a></footer>
+    </div>
+  </main>
+</body>
+</html>
