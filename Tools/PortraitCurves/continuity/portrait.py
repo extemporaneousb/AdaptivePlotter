@@ -1,5 +1,8 @@
 """Local photo evidence in registered top-left crop coordinates. Geometry uses millimetres."""
 import json
+from copy import copy
+
+from lighting import correct_enclosed_arm, normalized_skin
 
 import cv2
 import numpy as np
@@ -29,15 +32,17 @@ def runs(path, keep, minimum=2):
 
 
 class Portrait:
-    def __init__(self, crop, evidence, extent, pupil_case):
+    def __init__(self, crop, evidence, extent, pupil_case, scene=False):
         gray = np.asarray(Image.open(crop).convert("L"))
         self.h, self.w = gray.shape
+        self.scene = scene
         self.gray = gray.astype(np.float32) / 255
         self.scale = np.array(extent) / [self.w, self.h]
-        self.seg = np.asarray(Image.open(evidence / "parsing/portrait.png"))
+        self.seg = np.array(Image.open(evidence / "parsing/portrait.png"))
         vision = read(evidence / "vision-features.json")["cases"]["portrait"]
         assert (vision["width"], vision["height"]) == (self.w, self.h) and self.seg.shape == gray.shape
         faces = (pupil_case or vision)["faces"]
+        self.face_boxes = [f["bbox"] for f in faces]
         face = max(faces, key=lambda f: f["bbox"][2]) if faces else {}
         self.regions = {k: np.asarray(v) for k, v in face.get("regions", {}).items() if v}
         self.face_width = face.get("bbox", [0, 0, self.w / 3])[2]
@@ -47,6 +52,8 @@ class Portrait:
         if print_file.is_file():
             self.print_mask = np.asarray(Image.open(print_file).convert("L").resize((self.w, self.h))) > 100
         self.print_mask &= self.cloth
+        if scene:
+            self.repaired = correct_enclosed_arm(self.seg, self.gray, faces, vision["hands"])
         self.arms = np.isin(self.seg, [14, 15])
         self.rims = self.seg == 3
         # Retain narrow rim labels. Erode broad arm labels to spare their visible boundary.
@@ -61,6 +68,9 @@ class Portrait:
                         thickness = max(2, round(.033 * self.face_width))
                         cv2.line(self.hand, tuple(np.rint(v[:2]).astype(int)), tuple(np.rint(w[:2]).astype(int)), 1, thickness)
         self.blockers |= self.hand.astype(bool) & (self.seg == 11)
+        if scene:
+            self.prepare_scene(faces)
+            return
         features = self.mask(["leftEye", "rightEye", "outerLips", "nose", "leftEyebrow", "rightEyebrow"], .028)
         self.mouth = self.mask(["innerLips"], 0)
         self.features = features
@@ -77,6 +87,9 @@ class Portrait:
                                   for dx, dy in [(1, 0), (0, 1)]], axis=-1)
         self.relief = local - smooth
         self.observed = self.observed_arcs()
+        self.fit_visible_features()
+
+    def fit_visible_features(self):
         self.crossing_field = np.zeros((self.h,self.w,2),np.float32)
         for name,q in self.observed:
             if name != "face object":
@@ -89,6 +102,69 @@ class Portrait:
             for pos,vec in zip(sample[4:-4:2],tangent[4:-4:2]):
                 cv2.circle(self.crossing_field,tuple(np.rint(pos).astype(int)),2,tuple(vec),-1)
         self.curves = self.feature_curves()
+
+    def prepare_scene(self, records):
+        original = self.gray
+        self.tone = original.copy()
+        self.editable = np.zeros(original.shape, bool)
+        self.protected = np.zeros(original.shape, bool)
+        self.face_views = []
+        self.features = np.zeros(original.shape, bool)
+        self.mouth = np.zeros(original.shape, bool)
+        used = np.zeros(original.shape, bool)
+        for rec in sorted(records, key=lambda f: f["bbox"][0]):
+            view = copy(self)
+            view.regions = {k: np.asarray(v) for k,v in rec.get("regions", {}).items() if v}
+            view.face_width = rec["bbox"][2]
+            view.bbox = rec["bbox"]
+            view.mouth = view.mask(["innerLips"], 0)
+            face = view.mask(["faceContour", "leftEyebrow", "rightEyebrow"], .075)
+            x,y,w,h = view.bbox
+            forehead = np.zeros(original.shape, np.uint8)
+            cv2.ellipse(forehead, (round(x+.5*w),round(y+.37*h)), (max(1,round(.46*w)),max(1,round(.56*h))),
+                        0,0,360,1,-1)
+            face |= forehead.astype(bool) & (self.seg == 11)
+            interior = view.mask(["faceContour", "leftEyebrow", "rightEyebrow"], 0)
+            # A small secondary face is sometimes classified as background by the clothes parser.
+            self.seg[interior & (self.seg == 0) & ~self.blockers] = 11
+            view.skin = face & (self.seg == 11) & ~self.blockers & ~used
+            used |= view.skin
+            view.features = view.mask(["leftEye","rightEye","outerLips","leftEyebrow","rightEyebrow"], .014)
+            plate, editable, protected = normalized_skin(original, view.skin, view.features, view.face_width)
+            self.tone[editable] = plate[editable]
+            self.editable |= editable
+            self.protected |= protected
+            self.features |= view.features
+            self.mouth |= view.mouth
+            self.face_views.append(view)
+        self.set_gradients(self.tone)
+        self.observed, self.curves = [], []
+        observed_keys = set()
+        # Every face has independent landmark fits and occlusion tests. Shared print and hand
+        # cues can be seen by two passes, so count each photographed path only once.
+        for i, view in enumerate(self.face_views):
+            view.tone = self.tone
+            view.set_gradients(self.tone)
+            view.observed = view.observed_arcs()
+            view.fit_visible_features()
+            for name, path in view.observed:
+                key = (name, path.tobytes())
+                if key not in observed_keys:
+                    self.observed.append((name,path))
+                    observed_keys.add(key)
+            self.curves.extend((f"{i+1}/{name}", path) for name,path in view.curves)
+        if not self.face_views:
+            self.observed = self.observed_arcs()
+        self.crossing_field = np.zeros((*original.shape, 2), np.float32)
+        for view in self.face_views:
+            present = np.any(view.crossing_field != 0, axis=2)
+            self.crossing_field[present] = view.crossing_field[present]
+
+    def set_gradients(self, plate):
+        smooth = blur(plate, max(.8, .006 * self.face_width))
+        self.gradient = np.stack([cv2.Sobel(smooth, cv2.CV_32F, dx, dy)
+                                  for dx,dy in [(1,0),(0,1)]], axis=-1)
+        self.relief = blur(plate, max(3, self.face_width*.055)) - smooth
 
     def at(self, field, pts):
         x, y = np.rint(pts).astype(int).T
@@ -124,7 +200,7 @@ class Portrait:
     def observed_arcs(self):
         """Follow photographed edges near the face and print without imposing an object shape."""
         size=max(1.,self.face_width*.005)
-        canny=cv2.Canny(np.uint8(blur(self.gray,size)*255),14,42)
+        canny=cv2.Canny(np.uint8(blur(self.tone if self.scene else self.gray,size)*255),14,42)
         contours,_=cv2.findContours(canny,cv2.RETR_LIST,cv2.CHAIN_APPROX_NONE)
         face=self.mask(["faceContour","leftEyebrow","rightEyebrow"],.10)
         inside_features=self.mask(["leftEye","rightEye","outerLips"],.016)

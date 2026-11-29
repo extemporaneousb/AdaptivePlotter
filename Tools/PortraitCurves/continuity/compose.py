@@ -4,7 +4,7 @@ from scipy import sparse
 from scipy.spatial import cKDTree
 import cv2
 
-from distribution import fade_amount
+from distribution import fade_amount, REPEAT_MULTIPLIER
 from portrait import resample
 
 PROFILES = {"compact": .2, "balanced": 1., "continuous": 2.8}
@@ -23,14 +23,16 @@ def evidence(photo, outline):
         pieces = [q[::3] for k,q in outline if k == name]
         if pieces:
             add(name, np.vstack(pieces), weight, .78)
-    for name,weight in [("face object",10.),("print ink",6.),("hand edge",10.)]:
+    scene_weight = 18. * np.mean(p.seg == 0)**1.25
+    for name,weight in [("scene edge",scene_weight), ("face object",10.),("print ink",6.),("hand edge",10.)]:
         pieces=[q[::2] for k,q in p.observed if k==name]
         if pieces:
             add(name,np.vstack(pieces),weight,.62)
     for name in dict(p.curves):
         pieces = [q for k,q in p.curves if k == name]
         weight = 8 if "iris" in name else 5 if "lid" in name else 2.3
-        weight = {"jaw":14, "mouth seam":11, "teeth band":3, "nose base":6}.get(name,weight)
+        part = name.split("/")[-1]
+        weight = {"jaw":14, "mouth seam":11, "teeth band":3, "nose base":6}.get(part,weight)
         add(name,np.vstack(pieces),weight,.45)
     gray = np.uint8(np.clip(p.tone,0,1)*255)
     edges = cv2.Canny(cv2.GaussianBlur(gray,(0,0),1.25),18,48)>0
@@ -98,6 +100,8 @@ def describe(photo, qs, sources, groups, distance):
                           coherent * (.8+.45*contour+.34*sal))
         # A coherent long cue can remain valuable. Length by itself never earns unlimited credit.
         outside=photo.at(photo.seg==0,pixel).mean()
+        if source == "observed/scene edge":
+            outside *= .10
         on_cloth=photo.at(photo.cloth & ~photo.print_mask,pixel).mean()
         blank_face=photo.at((photo.seg==11) & ~photo.features,pixel).mean()
         # Repeatedly sampling weak supports along a smooth cheek or sleeve adds up.
@@ -108,7 +112,9 @@ def describe(photo, qs, sources, groups, distance):
         if source.startswith("trace/") or not np.any(inside):
             tooth_detail.append(0.)
         else:
-            eye=photo.regions.get("rightEye",np.array([[1.,0.]])).mean(0)-photo.regions.get("leftEye",np.array([[0.,0.]])).mean(0)
+            views = getattr(photo, "face_views", [])
+            view = max(views, key=lambda v: v.at(v.mouth,pixel).sum()) if views else photo
+            eye=view.regions.get("rightEye",np.array([[1.,0.]])).mean(0)-view.regions.get("leftEye",np.array([[0.,0.]])).mean(0)
             axis=eye/max(np.linalg.norm(eye),1e-7)
             transverse=np.abs(np.diff(samples,axis=0)@np.array([-axis[1],axis[0]]))
             across=np.abs(np.diff(samples,axis=0)@axis)
@@ -153,15 +159,28 @@ class Search:
             if np.any(changed):
                 target+=self.cols[:,cols[changed]]@diff[changed]
 
-    def add(self):
-        i=np.argmax(np.where(self.selected,-np.inf,self.gain))
+    def add(self, groups=()):
+        eligible = ~self.selected
+        for group in groups:
+            if not self.selected[group].any():
+                i = group[np.argmax(self.gain[group])]
+                self.edit(i,1)
+                return i
+        i=np.argmax(np.where(eligible,self.gain,-np.inf))
         self.edit(i,1)
         return i
 
-    def exchange(self,limit):
+    def exchange(self,limit,groups=()):
         swaps=0
         for _ in range(limit):
-            i=np.argmin(np.where(self.selected,self.loss,np.inf))
+            removable=self.selected.copy()
+            for group in groups:
+                active=group[self.selected[group]]
+                if len(active)==1:
+                    removable[active]=False
+            if not removable.any():
+                break
+            i=np.argmin(np.where(removable,self.loss,np.inf))
             self.edit(i,-1)
             j=np.argmax(np.where(self.selected,-np.inf,self.gain))
             if self.gain[j]<=self.gain[i]+1e-7:
@@ -177,7 +196,7 @@ class Search:
 
 
 def budget_series(matrix, weights, fine, continuity, costs, tooth_detail, profile, maximum,
-                  distribution=None, fade="off"):
+                  distribution=None, fade="off", face_groups=()):
     if fade != "off":
         matrix = sparse.hstack([matrix, distribution.region_matrix], format="csr")
 
@@ -188,9 +207,16 @@ def budget_series(matrix, weights, fine, continuity, costs, tooth_detail, profil
         linear=PROFILES[profile]*continuity - costs - .72*np.exp(-n/140)*tooth_detail
         if fade != "off":
             amount = fade_amount(n, fade)
-            w = np.r_[w * (1 + amount * distribution.target_adjustment),
-                      amount * distribution.first_pass_credit]
-            linear = linear - amount * distribution.regional_cost
+            strength = REPEAT_MULTIPLIER.get(fade, 1.)
+            adjustment = distribution.target_adjustment
+            attenuation = (amount * adjustment * np.where(adjustment < 0, strength, 1.)).clip(min=-.985)
+            credit = distribution.first_pass_credit
+            # Extra suppression pays back the first ordinary pass. Compact mark
+            # credits have their own scale and do not grow at the upper settings.
+            w = np.r_[w * (1 + attenuation), amount * credit * np.where(credit < 1., strength, 1.)]
+            linear = linear - amount * strength * distribution.regional_cost
+            if strength > 1:
+                linear -= amount * (strength - 1) * distribution.secondary_cost
         return w,linear
     # Independent sparse anchors can replace the incoming composition. Carry other budgets
     # forward as warm starts, permitting exact single exchanges at every integer count.
@@ -201,13 +227,14 @@ def budget_series(matrix, weights, fine, continuity, costs, tooth_detail, profil
     for n in range(1,maximum+1):
         w,linear=terms(n)
         state.refresh(w,linear)
-        state.add()
-        state.exchange(3)
+        required = face_groups[:n]
+        state.add(required)
+        state.exchange(3,required)
         if n in anchors:
             candidate=Search(matrix,w,linear)
             for _ in range(n):
-                candidate.add()
-            candidate.exchange(12)
+                candidate.add(required)
+            candidate.exchange(12,required)
             if candidate.score()>state.score()+1e-8:
                 state=candidate
         views[n]=np.flatnonzero(state.selected).tolist()

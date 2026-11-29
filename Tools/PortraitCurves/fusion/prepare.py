@@ -146,6 +146,85 @@ def match_targets(anchors, target):
     return cols, aligned
 
 
+def stroke_inputs(families, photo, region, grid, extent):
+    full, family, seen = [], [], {}
+    for source, curves in families.items():
+        for line in curves:
+            seq = np.rint(sample(line) * 100).astype("int32")
+            key = min(seq.tobytes(), seq[::-1].tobytes())
+            if key in seen:
+                family[seen[key]][FAMILIES.index(source)] = 1
+                continue
+            flags = np.zeros(len(FAMILIES), dtype=np.float32)
+            flags[FAMILIES.index(source)] = 1
+            seen[key] = len(full)
+            full.append(line)
+            family.append(flags)
+    anchors = [sample(line) for line in full]
+    # A query in every foreground DINO cell can create ink even without a traced path.
+    gy, gx = np.gradient(gaussian_filter(photo, 2))
+    gh, gw = grid.shape[:2]
+    for y, x in np.ndindex(gh, gw):
+        center = extent * np.array([(x + 0.5) / gw, (y + 0.5) / gh])
+        iy, ix = np.minimum(
+            (center[::-1] / extent[::-1] * photo.shape).astype(int),
+            np.array(photo.shape) - 1,
+        )
+        if region[iy, ix] == 0:
+            continue
+        tangent = np.array([-gy[iy, ix], gx[iy, ix]])
+        norm = np.linalg.norm(tangent)
+        tangent = tangent / norm if norm > 1e-6 else np.array([1.0, 0.0])
+        anchors.append(
+            np.clip(
+                center + np.linspace(-2, 2, NODES)[:, None] * tangent, 0, extent
+            )
+        )
+        flags = np.zeros(len(FAMILIES))
+        flags[-1] = 1
+        family.append(flags)
+    if not anchors:
+        raise ValueError("Crop offers no traced curves or foreground patch seeds")
+    anchors = np.asarray(anchors, dtype=np.float32)
+    centers = anchors.mean(axis=1)
+    neighbors = cKDTree(centers).query(centers, k=min(20, len(centers)))[1].reshape(len(centers),-1)
+    # Keep local cross-family evidence, including the query itself.
+    neighbors = np.array(
+        [
+            [i] + [int(v) for v in candidates if v != i][:11]
+            for i, candidates in enumerate(neighbors)
+        ]
+    )
+    uv = np.clip(anchors / extent, 0, 1)
+    sy, sx = photo.shape
+    ij = np.rint(uv * [sx - 1, sy - 1]).astype(int)
+    iy, ix = ij[:, :, 1], ij[:, :, 0]
+    intensity = np.stack(
+        [
+            photo[iy, ix],
+            np.clip(12 * gx[iy, ix], -1, 1),
+            np.clip(12 * gy[iy, ix], -1, 1),
+        ],
+        axis=-1,
+    )
+    segment = np.eye(18, dtype=np.float32)[region[iy, ix]].mean(axis=1)
+    loc = np.minimum((uv.mean(axis=1) * [gw, gh]).astype(int), [gw - 1, gh - 1])
+    base_features = np.concatenate(
+        [intensity.reshape(len(anchors), -1), segment, np.array(family)], axis=1
+    )
+    arrays = {
+        "anchor": anchors,
+        "feat": base_features.astype("float32"),
+        "dino": grid.astype("float32"),
+        "cell": loc[:, 1] * gw + loc[:, 0],
+        "nbr": neighbors,
+        "extent": extent.astype("float32"),
+        "vertices": np.concatenate(full) if full else np.empty((0,2),dtype=np.float32),
+        "offsets": np.cumsum([0] + [len(p) for p in full]),
+    }
+    return arrays
+
+
 def prepare(docs, out):
     trial = docs / "Portrait-Curve-Judging-2026-11-21"
     plates = docs / "Portrait-Photo-Plates-2026-11-24/cases"
@@ -203,79 +282,10 @@ def prepare(docs, out):
             )
         else:
             families.update(extra_banks(docs, src, pack, dest))
-        full, family, seen = [], [], {}
-        for source, file in families.items():
-            for line in paths(file, extent):
-                seq = np.rint(sample(line) * 100).astype("int32")
-                key = min(seq.tobytes(), seq[::-1].tobytes())
-                if key in seen:
-                    family[seen[key]][FAMILIES.index(source)] = 1
-                    continue
-                flags = np.zeros(len(FAMILIES), dtype=np.float32)
-                flags[FAMILIES.index(source)] = 1
-                seen[key] = len(full)
-                full.append(line)
-                family.append(flags)
-        anchors = [sample(line) for line in full]
-        # A query in every foreground DINO cell can create ink even without a traced path.
-        gy, gx = np.gradient(gaussian_filter(photo, 2))
-        gh, gw = grid.shape[:2]
-        for y, x in np.ndindex(gh, gw):
-            center = extent * np.array([(x + 0.5) / gw, (y + 0.5) / gh])
-            iy, ix = np.minimum(
-                (center[::-1] / extent[::-1] * photo.shape).astype(int),
-                np.array(photo.shape) - 1,
-            )
-            if region[iy, ix] == 0:
-                continue
-            tangent = np.array([-gy[iy, ix], gx[iy, ix]])
-            norm = np.linalg.norm(tangent)
-            tangent = tangent / norm if norm > 1e-6 else np.array([1.0, 0.0])
-            anchors.append(
-                np.clip(
-                    center + np.linspace(-2, 2, NODES)[:, None] * tangent, 0, extent
-                )
-            )
-            flags = np.zeros(len(FAMILIES))
-            flags[-1] = 1
-            family.append(flags)
-        anchors = np.asarray(anchors, dtype=np.float32)
-        centers = anchors.mean(axis=1)
-        neighbors = cKDTree(centers).query(centers, k=20)[1]
-        # Keep local cross-family evidence, including the query itself.
-        neighbors = np.array(
-            [
-                [i] + [int(v) for v in candidates if v != i][:11]
-                for i, candidates in enumerate(neighbors)
-            ]
-        )
-        uv = np.clip(anchors / extent, 0, 1)
-        sy, sx = photo.shape
-        ij = np.rint(uv * [sx - 1, sy - 1]).astype(int)
-        iy, ix = ij[:, :, 1], ij[:, :, 0]
-        intensity = np.stack(
-            [
-                photo[iy, ix],
-                np.clip(12 * gx[iy, ix], -1, 1),
-                np.clip(12 * gy[iy, ix], -1, 1),
-            ],
-            axis=-1,
-        )
-        segment = np.eye(18, dtype=np.float32)[region[iy, ix]].mean(axis=1)
-        loc = np.minimum((uv.mean(axis=1) * [gw, gh]).astype(int), [gw - 1, gh - 1])
-        base_features = np.concatenate(
-            [intensity.reshape(len(anchors), -1), segment, np.array(family)], axis=1
-        )
-        arrays = {
-            "anchor": anchors,
-            "feat": base_features.astype("float32"),
-            "dino": grid.astype("float32"),
-            "cell": loc[:, 1] * gw + loc[:, 0],
-            "nbr": neighbors,
-            "extent": extent.astype("float32"),
-            "vertices": np.concatenate(full),
-            "offsets": np.cumsum([0] + [len(p) for p in full]),
-        }
+        arrays = stroke_inputs({source: paths(file, extent) for source,file in families.items()},
+                               photo, region, grid, extent)
+        anchors = arrays["anchor"]
+        full_count = len(arrays["offsets"]) - 1
         sources = [("clean", pack / "contour-2.program.json")]
         if keeper_case:
             assert keeper_case["cropXYWH"] == src["crop_xywh"]
@@ -309,11 +319,11 @@ def prepare(docs, out):
                 {"name": n, "hash": bytes(read(p)["contentHash"]["bytes"]).hex()}
                 for n, p in sources
             ],
-            "curves": len(full),
-            "seeds": len(anchors) - len(full),
+            "curves": full_count,
+            "seeds": len(anchors) - full_count,
         }
         rows.append(row)
-        print(k, row["split"], len(full), len(sources) - 1, flush=True)
+        print(k, row["split"], full_count, len(sources) - 1, flush=True)
     for key in ["source", "subject", "session"]:
         sets = [
             {r[key] for r in rows if r["split"] == sp and r[key]}

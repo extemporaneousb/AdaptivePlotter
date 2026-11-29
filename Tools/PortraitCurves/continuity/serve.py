@@ -193,7 +193,7 @@ if __name__=="__main__":
     parser.add_argument("root",type=Path)
     parser.add_argument("--state",type=Path)
     parser.add_argument("--native",type=Path,default=Path.home()/"Documents/Portrait-50-Workshop/tools/NativePreview")
-    parser.add_argument("--port",type=int,default=8820)
+    parser.add_argument("--port",type=int,default=8821)
     args=parser.parse_args()
     server=ThreadingHTTPServer(("127.0.0.1",args.port),Handler)
     server.review=Review(args.root,args.state or args.root/"review",args.native)

@@ -7,10 +7,12 @@ from scipy import sparse
 from scipy.ndimage import distance_transform_edt
 
 from portrait import resample
+from lighting import compact_mark_edges
 
 
 # Off is the published continuity selector. Values are half-lives in strokes after ten.
-HALF_LIVES = {"off": None, "gradual": 110., "quick": 24.}
+HALF_LIVES = {"off": None, "gradual": 110., "quick": 24., "strong": 16., "deep": 10.}
+REPEAT_MULTIPLIER = {"strong": 2.5, "deep": 6.}
 
 
 def fade_amount(count, setting):
@@ -18,49 +20,6 @@ def fade_amount(count, setting):
     if half_life is None:
         return 0.
     return 1. - 2. ** (-max(count - 10, 0) / half_life)
-
-
-def compact_mark_edges(gray, face, face_width):
-    """Require a contrasting band with visible inner and outer edges around a small contour."""
-    found = np.zeros(gray.shape, np.uint8)
-    smooth = cv2.GaussianBlur(np.uint8(np.clip(gray, 0, 1) * 255), (0, 0), .75)
-    edges = cv2.Canny(smooth, 18, 50)
-    edges[~face] = 0
-    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
-    angle = np.arange(32) * (2 * np.pi / 32)
-    unit = np.column_stack([np.cos(angle), np.sin(angle)])
-    radii = np.array([.42, .54, .72, .82, .92, 1.02, 1.25, 1.40])
-    for contour in contours:
-        _, _, w, h = cv2.boundingRect(contour)
-        size = max(w, h)
-        if not max(5, face_width * .012) <= size <= face_width * .14:
-            continue
-        area = cv2.contourArea(contour)
-        perimeter = cv2.arcLength(contour, True)
-        if len(contour) < 5 or min(w, h) < .45 * size or 4 * np.pi * area < .48 * perimeter**2:
-            continue
-        center, axes, tilt = cv2.fitEllipse(contour)
-        rad = np.deg2rad(tilt)
-        rotation = np.array([[np.cos(rad), np.sin(rad)], [-np.sin(rad), np.cos(rad)]])
-        ellipse = (unit * (np.asarray(axes) / 2)) @ rotation
-        xy = np.asarray(center) + radii[:, None, None] * ellipse
-        intensity = cv2.remap(gray, xy[:,:,0].astype("float32"), xy[:,:,1].astype("float32"),
-                              cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        inside, outside = intensity[:2].mean(0), intensity[-2:].mean(0)
-        # Paired radial comparisons tolerate a lighting gradient across the nose.
-        # A filled dark nostril lacks the return to a lighter interior.
-        band = intensity[2:-2]
-        contrast = np.maximum(np.minimum(inside, outside) - band,
-                              band - np.maximum(inside, outside))
-        # Require consistent light or dark polarity around most of the loop.
-        dark = np.mean(np.minimum(inside, outside) - band > .065, axis=1)
-        light = np.mean(band - np.maximum(inside, outside) > .065, axis=1)
-        support = np.maximum(dark, light)
-        i = int(support.argmax())
-        if support[i] >= .69 and np.median(contrast[i]) > .09:
-            rim = np.rint(center + radii[i+2] * ellipse).astype("int32")
-            cv2.polylines(found, [rim], True, 1, max(2, round(size*.20)))
-    return found.astype(bool) & face
 
 
 @dataclass
@@ -71,12 +30,29 @@ class Distribution:
     target_adjustment: np.ndarray
     face_mm: np.ndarray
     nose_mm: np.ndarray
+    secondary_cost: np.ndarray = None
 
 
 def measure(photo, qs, sources, groups, target_count):
+    faces = getattr(photo, "face_views", ())
+    if faces:
+        parts = [measure_face(view, qs, sources, groups, target_count) for view in faces]
+        adjustment = np.stack([p.target_adjustment for p in parts])
+        return Distribution(sparse.hstack([p.region_matrix for p in parts], format="csr"),
+                            np.concatenate([p.first_pass_credit for p in parts]),
+                            sum(p.regional_cost for p in parts),
+                            adjustment.min(0).clip(max=0) + adjustment.max(0).clip(min=0),
+                            sum(p.face_mm for p in parts), sum(p.nose_mm for p in parts),
+                            sum(p.secondary_cost for p in parts))
+    return measure_face(photo, qs, sources, groups, target_count)
+
+
+def measure_face(photo, qs, sources, groups, target_count):
     # Bound the ROI to the detected primary face. Foreground hands and rims own their ink.
     face = photo.mask(["faceContour", "leftEyebrow", "rightEyebrow"], .09)
     face &= (photo.seg == 11) & ~photo.blockers
+    if hasattr(photo, "skin"):
+        face = photo.skin
     nose = face & photo.mask(["nose", "noseCrest"], .018)
     marks = compact_mark_edges(photo.gray, face, photo.face_width)
     mark_count, mark_labels, stats, _ = cv2.connectedComponentsWithStats(marks.astype(np.uint8))
@@ -111,7 +87,7 @@ def measure(photo, qs, sources, groups, target_count):
     offsets = np.r_[0, caps.cumsum()]
     credits = np.repeat(rates*bin_mm, caps)
     rows, cols = [], []
-    costs, face_mm, nose_mm = [], [], []
+    costs, face_mm, nose_mm, secondary = [], [], [], []
     for idx, (q, source) in enumerate(zip(qs, sources)):
         pts = resample(q, .22)
         mid = (pts[1:] + pts[:-1]) / (2*photo.scale)
@@ -120,6 +96,8 @@ def measure(photo, qs, sources, groups, target_count):
         face_mm.append(step * photo.at(face, mid).sum())
         nose_mm.append(step * photo.at(nose, mid).sum())
         ordinary = np.bincount(photo.at(labels, mid), minlength=6)[1:] * step
+        optional_trace = source.startswith("trace/") and any(v in source for v in ("lower lid", "teeth band", "lower lip"))
+        secondary.append(float(ordinary.sum()) * .024 if optional_trace else 0.)
         if source.startswith("trace/") or source in ("boundary/silhouette", "boundary/frame", "boundary/hand"):
             ordinary.fill(0)
         bins = np.rint(ordinary / bin_mm).astype(int)
@@ -144,4 +122,4 @@ def measure(photo, qs, sources, groups, target_count):
         start = end
     credits = np.r_[credits, np.full(mark_count - 1, 1.8)]
     matrix = sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(len(qs), len(credits)))
-    return Distribution(matrix, credits, np.asarray(costs), adjustment, np.array(face_mm), np.array(nose_mm))
+    return Distribution(matrix, credits, np.asarray(costs), adjustment, np.array(face_mm), np.array(nose_mm), np.array(secondary))

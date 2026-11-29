@@ -18,6 +18,7 @@ from scipy.spatial import cKDTree
 from compose import MAXIMUM, PROFILES, budget_series, describe, evidence
 from distribution import HALF_LIVES, measure
 from portrait import Portrait, read, resample, runs
+from scene import visible_paths
 
 
 def pack(obj):
@@ -35,6 +36,11 @@ def compressed(path, obj):
 
 
 def flow_curves(documents, pack_dir, base, extent):
+    for _, q in flow_banks(documents, pack_dir, [("rich",base,1), ("native",base,2)], extent, pack_dir, True):
+        yield "regional flow", q
+
+
+def flow_banks(documents, pack_dir, plates, extent, recipes, mask_background):
     probe=documents/"Portrait-Drawing-History-2026-11-23/method/flow-probe"
     flow=documents/"Portrait-Flow-Judge-2026-11-24/method/flow-judge-tool"
     with tempfile.TemporaryDirectory() as name:
@@ -45,11 +51,12 @@ def flow_curves(documents, pack_dir, base, extent):
         assert [raw["analysisGeometry"]["crop"][k] for k in ("x","y","width","height")]==meta["crop_xywh"]
         w,h=raw["width"],raw["height"]
         alpha=np.asarray(raw["personMask"]["alpha"]).reshape(h,w)
-        raw["luminance"]=(1-alpha*(1-cv2.resize(base,(w,h),interpolation=cv2.INTER_AREA))).ravel().tolist()
         edited=tmp/"tone.json"
-        edited.write_bytes(pack(raw))
-        for i in (1,2):
-            recipe=pack_dir/f"contour-{i}.recipe.json"
+        for family, plate, i in plates:
+            lum=cv2.resize(plate,(w,h),interpolation=cv2.INTER_AREA)
+            raw["luminance"]=((1-alpha*(1-lum)) if mask_background else lum).ravel().tolist()
+            edited.write_bytes(pack(raw))
+            recipe=recipes/f"contour-{i}.recipe.json"
             subprocess.run([flow,"bank",edited,recipe,tmp/"bank.json"],check=True,stdout=subprocess.DEVNULL)
             ids=list(range(len(read(tmp/"bank.json")["paths"])))
             if not ids:
@@ -60,7 +67,7 @@ def flow_curves(documents, pack_dir, base, extent):
             assert np.allclose(extent,[native["fieldExtent"][k] for k in ("width","height")])
             for stroke in native["strokes"]:
                 assert stroke["style"]["nominalLineWidth"]==.4
-                yield "regional flow",np.array([[v["x"],extent[1]-v["y"]] for v in stroke["path"]["points"]])
+                yield family,np.array([[v["x"],extent[1]-v["y"]] for v in stroke["path"]["points"]])
 
 
 def exposed_pieces(photo,q):
@@ -123,6 +130,12 @@ def archive_curves(documents,rec,photo,extent,outline,distance):
     assert digest((old/"bank.json").read_bytes())==rec["bankHash"]
     pack_dir=documents/"Portrait-Curve-Judging-2026-11-21/inputs"/pid
     assert read(pack_dir/"source.json")["cropSHA256"]==rec["crop"]
+    flow=list(flow_curves(documents,pack_dir,photo.tone,extent))
+    bank = [("artist bank",np.asarray(coords).reshape(-1,2)/1000) for coords in base["paths"]]
+    return candidate_bank(photo,extent,outline,distance,flow,bank)
+
+
+def candidate_bank(photo,extent,outline,distance,flow,bank):
     proposals=[("trace/"+name,q*photo.scale) for name,q in photo.curves]
     proposals.extend(("observed/"+name,q*photo.scale) for name,q in photo.observed)
     for name,q in outline:
@@ -135,11 +148,12 @@ def archive_curves(documents,rec,photo,extent,outline,distance):
             for a,b in zip(ids[:-2],ids[2:]):
                 if b>a+3:
                     proposals.append(("boundary/"+name,path[a:b+1]))
-    flow=list(flow_curves(documents,pack_dir,photo.tone,extent))
     proposals+=join_fragments(photo,flow,distance)
     proposals+=flow
-    proposals.extend(("artist bank",np.asarray(coords).reshape(-1,2)/1000) for coords in base["paths"])
+    proposals.extend(bank)
     qs=[];sources=[];neighborhood={}
+    if photo.scene:
+        proposals=[(name,visible) for name,path in proposals for visible in visible_paths(path,extent)]
     for name,line in proposals:
         for q in exposed_pieces(photo,line):
             q=np.clip(np.round(q,3),0,extent)
@@ -181,6 +195,12 @@ def build_case(args):
     outline=list(photo.boundaries())
     groups,distance=evidence(photo,outline)
     qs,sources=archive_curves(documents,rec,photo,extent,outline,distance)
+    profiles, bank_hash, allocation_hash, maximum = write_views(photo, folder, groups, distance, qs, sources, extent, rec["id"], (), ("off","gradual","quick"))
+    return {**{k:rec[k] for k in ("id","title","crop","source","artist")},"maximum":maximum,
+            "profiles":profiles,"fadeHalfLives":{k:HALF_LIVES[k] for k in ("off","gradual","quick")},"allocationHash":allocation_hash,"bankHash":bank_hash,"inputBank":rec["bankHash"],"candidates":len(qs)}
+
+
+def write_views(photo,folder,groups,distance,qs,sources,extent,pid,required,settings):
     data=describe(photo,qs,sources,groups,distance)
     matrix,w,fine,length,continuity,cost,tooth=data
     maximum=min(MAXIMUM,len(qs))
@@ -193,15 +213,14 @@ def build_case(args):
     })
     profiles = {}
     for profile in PROFILES:
-        for fade in HALF_LIVES:
+        for fade in settings:
             key = profile if fade == "off" else f"{profile}-{fade}"
             views = budget_series(matrix, w, fine, continuity, cost, tooth, profile, maximum,
-                                  allocation, fade)
+                                  allocation, fade, required)
             assert all(len(ids) == n and len(set(ids)) == n for n, ids in views.items())
             profiles[key] = compressed(folder/(key+".json.gz"), views)
             print(pid, key, maximum, flush=True)
-    return {**{k:rec[k] for k in ("id","title","crop","source","artist")},"maximum":maximum,
-            "profiles":profiles,"fadeHalfLives":HALF_LIVES,"allocationHash":allocation_hash,"bankHash":bank_hash,"inputBank":rec["bankHash"],"candidates":len(qs)}
+    return profiles,bank_hash,allocation_hash,maximum
 
 
 def build(documents,output):
@@ -222,8 +241,8 @@ def build(documents,output):
         source=Path(__file__).resolve().parent
         for filename in ["serve.py","index.html","app.js","style.css","Start Review.command"]:
             shutil.copy2(source/filename, stage/filename)
-        (stage/"model.json").write_bytes(pack({"profiles":PROFILES,"fadeHalfLives":HALF_LIVES,"penWidthMM":.4,"maximum":MAXIMUM,
-            "code":{name:digest((source/name).read_bytes()) for name in ["build.py","compose.py","portrait.py","distribution.py"]}}))
+        (stage/"model.json").write_bytes(pack({"profiles":PROFILES,"fadeHalfLives":catalog[0]["fadeHalfLives"],"penWidthMM":.4,"maximum":MAXIMUM,
+            "code":{name:digest((source/name).read_bytes()) for name in ["build.py","compose.py","portrait.py","distribution.py","lighting.py","scene.py"]}}))
         stage.rename(output)
 
 

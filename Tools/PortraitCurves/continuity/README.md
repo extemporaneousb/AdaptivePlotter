@@ -11,7 +11,7 @@ python build.py ~/Documents/Portrait-Continuity-New
 python3 ~/Documents/Portrait-Continuity-New/serve.py ~/Documents/Portrait-Continuity-New
 ```
 
-The generated folder also contains an executable `Start Review.command`. Open [the local review](http://127.0.0.1:8820/). The browser receives cached integer path coordinates and the selected path IDs for each count. Selecting or favoriting materializes the corresponding native program at 0.4 mm width. The run's SQLite store retains the exact drawing, profile and count. One favorite is allowed across all profiles per photo. The exporter includes the catalog, actions and program hashes.
+The generated folder also contains an executable `Start Review.command`. Open [the local review](http://127.0.0.1:8821/). The browser receives cached integer path coordinates and the selected path IDs for each count. Selecting or favoriting materializes the corresponding native program at 0.4 mm width. The run's SQLite store retains the exact drawing, profile and count. One favorite is allowed across all profiles per photo. The exporter includes the catalog, actions and program hashes.
 
 ## Composition
 
@@ -28,3 +28,18 @@ The gallery and artist read no human choices or agent ballots during generation.
 The three slider positions share the same candidate bank and first ten strokes for each continuity profile. Off reproduces the continuity baseline. Gradual and Quick turn on the redistribution with half-lives of 110 and 24 additional strokes. Primary feature targets retain their first-pass value. Ordinary late facial texture loses weight, and returning to the same feature costs more even when the proposed stroke misses previous ink by a few pixels. The nose has the strongest repeat cost. Visible hands and printed marks can gain extra coverage weight.
 
 Detected blockers, silhouettes, fitted primary curves, and compact high-contrast rims receive protection from the regional repeat cost. The rim heuristic looks for two local changes in tone, into a contrasting band and back out, around most of a small closed contour. Candidate paths that follow the same rim compete for one coverage reward. This rule cannot identify jewelry or supply a missing candidate. The displayed face and nose measurements are sampled pen-down distances inside the primary visible-face mask; the nose is included in the face total. The fade and continuity settings are both encoded in the selected profile identity and export.
+
+## Whole-crop review
+
+`build_scene.py` draws registered crops, including full frames. Each source entry in `manifest.json` has an ID of the form `pNNN`, a title, original `photo_sha256`, `cropSHA256` and integer `crop_xywh`. The directory named for that ID contains `photo.png`, `crop.png` and `source.json`. An optional `previous` ID links a matching crop to the earlier gallery. Run from this directory with the local numerical Python and frozen research dependencies.
+
+```sh
+python build_scene.py /path/to/registered-inputs /path/to/fresh-review --extract
+python3 /path/to/fresh-review/serve.py /path/to/fresh-review --port 8821
+```
+
+The extraction step runs Vision landmarks for every face, the existing local clothes parser and garment-mark detector, and DINOv2 ViT-S/14. The builder checks source and crop pixels, mask and embedding receipts. The four Flow Edge input families use the facial lighting plate, its negative and a posterized version. The frozen stroke editor reads those proposals and registered photo embeddings. Its curves join visible facial traces, subject boundaries and long photographed background edges in the exact-count selector. Each face has its own evidence and repeat-ink cost. On multi-face crops, visible jaw, mouth and eye candidate groups from each face have priority in the sparse range. Evidence, occlusion, cropping and the available count limit which cues can be drawn.
+
+The lighting plate estimates broad illumination separately on exposed facial skin. It tapers the adjustment near its boundary and preserves raw luminance for feature masks, narrow ridges and compact high-contrast objects. A small arm label wholly inside a face can be corrected when facial skin encloses it, the photograph supplies little boundary contrast and a detected hand does not overlap it. These are image-space tests, not physical relighting or accessory recognition.
+
+Contour continuity has three slider positions. Facial fade adds Strong and Deep with repeat-ink cost multipliers of 2.5 and 6 and half-lives of 16 and 10 strokes after the initial ten. Their first-pass credits rise with the costs; distinct small rims retain their own coverage reward. The viewer supports thumbnail navigation, the lighting-plate toggle, exact native saving and a per-crop count ceiling.

@@ -6,3 +6,5 @@
 #previousModel{font-size:.82rem;text-align:right}
 
 .fadeControls{display:flex;align-items:center;flex-wrap:wrap;gap:.65rem;margin:.7rem 0}.fadeControls[hidden]{display:none}.fadeControls input[type=range]{width:8rem;margin:0}.fadeControls output{min-width:3.3rem}.fadeControls span,#allocation{font-size:.86rem;color:#47584f}#allocation{display:block}
+
+#photos{display:flex;align-items:center;gap:7px;overflow-x:auto;padding:3px 2px 7px;margin:0 0 6px}#photos .photoChoice{padding:2px;flex:0 0 auto;line-height:0;border:2px solid transparent;background:transparent}#photos .photoChoice[aria-pressed=true]{border-color:var(--accent)}.photoChoice img{width:62px;height:39px;object-fit:cover;border-radius:3px}.plate{font-weight:450;font-size:.82rem;display:flex;align-items:center;gap:.25rem}.fadeControls label{min-width:9rem}.fadeControls input[type=range]{width:min(17rem,43vw)}#position{white-space:nowrap}#previousModel[hidden]{display:none}

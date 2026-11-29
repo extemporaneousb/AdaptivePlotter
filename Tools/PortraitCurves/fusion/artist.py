@@ -68,9 +68,10 @@ class Case:
             self.nbr = torch.from_numpy(a["nbr"])
             self.vertices = a["vertices"]
             self.offsets = a["offsets"]
+            target_count = len(record["teachers"]) if load_keepers else int(load_keepers is not None)
             self.pairs = [
                 (a["ids" + str(i)], a["target" + str(i)])
-                for i in range(len(record["teachers"]) if load_keepers else 1)
+                for i in range(target_count)
             ]
 
     def batch(self, ids):
