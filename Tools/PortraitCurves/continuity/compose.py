@@ -4,6 +4,7 @@ from scipy import sparse
 from scipy.spatial import cKDTree
 import cv2
 
+from distribution import fade_amount
 from portrait import resample
 
 PROFILES = {"compact": .2, "balanced": 1., "continuous": 2.8}
@@ -175,12 +176,21 @@ class Search:
         return self.weights@utility[self.count.clip(0,3)] + self.linear[self.selected].sum()
 
 
-def budget_series(matrix, weights, fine, continuity, costs, tooth_detail, profile, maximum):
+def budget_series(matrix, weights, fine, continuity, costs, tooth_detail, profile, maximum,
+                  distribution=None, fade="off"):
+    if fade != "off":
+        matrix = sparse.hstack([matrix, distribution.region_matrix], format="csr")
+
     def terms(n):
         density=1-np.exp(-n/170)
         w=weights*np.where(fine,.17+4*density**1.35,1.)
         # The cheap way to express visible teeth is usually a band. Release separators progressively.
         linear=PROFILES[profile]*continuity - costs - .72*np.exp(-n/140)*tooth_detail
+        if fade != "off":
+            amount = fade_amount(n, fade)
+            w = np.r_[w * (1 + amount * distribution.target_adjustment),
+                      amount * distribution.first_pass_credit]
+            linear = linear - amount * distribution.regional_cost
         return w,linear
     # Independent sparse anchors can replace the incoming composition. Carry other budgets
     # forward as warm starts, permitting exact single exchanges at every integer count.

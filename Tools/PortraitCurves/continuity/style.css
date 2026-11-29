@@ -4,3 +4,5 @@
 .settings{display:flex;gap:.7rem;align-items:center;flex-wrap:wrap}.settings label[for=profile]{margin-left:.6rem;font-size:.87rem;font-weight:500}.pen{font-variant-numeric:tabular-nums;color:#47584f;margin-top:.48rem;font-size:.91rem}.savedChoice{display:inline-grid;gap:.25rem}.savedChoice a{font-size:.83rem}.settings select{font-size:.93rem}@media(max-width:620px){.settings{column-gap:.3rem}.settings label[for=count]{width:100%}.settings label[for=profile]{margin:0}.controls>.line:first-child{align-items:flex-start}}
 
 #previousModel{font-size:.82rem;text-align:right}
+
+.fadeControls{display:flex;align-items:center;flex-wrap:wrap;gap:.65rem;margin:.7rem 0}.fadeControls[hidden]{display:none}.fadeControls input[type=range]{width:8rem;margin:0}.fadeControls output{min-width:3.3rem}.fadeControls span,#allocation{font-size:.86rem;color:#47584f}#allocation{display:block}

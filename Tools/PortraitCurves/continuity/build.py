@@ -16,6 +16,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 
 from compose import MAXIMUM, PROFILES, budget_series, describe, evidence
+from distribution import HALF_LIVES, measure
 from portrait import Portrait, read, resample, runs
 
 
@@ -186,14 +187,21 @@ def build_case(args):
     bank={"paths":[np.rint(q*1000).astype(int).ravel().tolist() for q in qs],
           "extent":extent,"lengths":np.round(length,3).tolist(),"sources":sources}
     bank_hash=compressed(folder/"bank.json.gz",bank)
-    profiles={}
+    allocation = measure(photo, qs, sources, groups, matrix.shape[1])
+    allocation_hash = compressed(folder/"allocation.json.gz", {
+        "face": np.round(allocation.face_mm, 4).tolist(), "nose": np.round(allocation.nose_mm, 4).tolist()
+    })
+    profiles = {}
     for profile in PROFILES:
-        views=budget_series(matrix,w,fine,continuity,cost,tooth,profile,maximum)
-        assert all(len(v)==n and len(set(v))==n for n,v in views.items())
-        profiles[profile]=compressed(folder/(profile+".json.gz"),views)
-        print(pid,profile,maximum,round(length[views[30]].sum()),flush=True)
+        for fade in HALF_LIVES:
+            key = profile if fade == "off" else f"{profile}-{fade}"
+            views = budget_series(matrix, w, fine, continuity, cost, tooth, profile, maximum,
+                                  allocation, fade)
+            assert all(len(ids) == n and len(set(ids)) == n for n, ids in views.items())
+            profiles[key] = compressed(folder/(key+".json.gz"), views)
+            print(pid, key, maximum, flush=True)
     return {**{k:rec[k] for k in ("id","title","crop","source","artist")},"maximum":maximum,
-            "profiles":profiles,"bankHash":bank_hash,"inputBank":rec["bankHash"],"candidates":len(qs)}
+            "profiles":profiles,"fadeHalfLives":HALF_LIVES,"allocationHash":allocation_hash,"bankHash":bank_hash,"inputBank":rec["bankHash"],"candidates":len(qs)}
 
 
 def build(documents,output):
@@ -214,8 +222,8 @@ def build(documents,output):
         source=Path(__file__).resolve().parent
         for filename in ["serve.py","index.html","app.js","style.css","Start Review.command"]:
             shutil.copy2(source/filename, stage/filename)
-        (stage/"model.json").write_bytes(pack({"profiles":PROFILES,"penWidthMM":.4,"maximum":MAXIMUM,
-            "code":{name:digest((source/name).read_bytes()) for name in ["build.py","compose.py","portrait.py"]}}))
+        (stage/"model.json").write_bytes(pack({"profiles":PROFILES,"fadeHalfLives":HALF_LIVES,"penWidthMM":.4,"maximum":MAXIMUM,
+            "code":{name:digest((source/name).read_bytes()) for name in ["build.py","compose.py","portrait.py","distribution.py"]}}))
         stage.rename(output)
 
 

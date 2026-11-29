@@ -151,11 +151,18 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/","/index.html","/app.js","/style.css"):
             file=Path(__file__).resolve().parent/(path.lstrip("/") or "index.html")
         else:
-            match=re.fullmatch(r"/data/(p[0-9]{3})/(photo.png|tone.png|bank.json|compact.json|balanced.json|continuous.json)",path)
+            match=re.fullmatch(r"/data/(p[0-9]{3})/([a-z-]+)\.(png|json)",path)
             if match and match[1] in app.catalog:
-                file=app.root/"data"/match[1]/match[2]
-                if match[2].endswith(".json"):
-                    return self.send(Path(str(file)+".gz").read_bytes(),"application/json",compressed=True)
+                pid, name, ext = match.groups()
+                rec = app.catalog[pid]
+                if ext == "json":
+                    valid = name == "bank" or name in rec["profiles"] or (name == "allocation" and "allocationHash" in rec)
+                    if valid:
+                        file = app.root/"data"/pid/(name+".json.gz")
+                        return self.send(file.read_bytes(),"application/json",compressed=True)
+                if ext != "png" or name not in ("photo", "tone"):
+                    return self.send(b"Missing","text/plain",404)
+                file = app.root/"data"/pid/(name+".png")
             else:
                 match=re.fullmatch(r"/saved/([a-f0-9]{64})/(program.json|preview.png|receipt.json)",path)
                 if not match:
@@ -186,7 +193,7 @@ if __name__=="__main__":
     parser.add_argument("root",type=Path)
     parser.add_argument("--state",type=Path)
     parser.add_argument("--native",type=Path,default=Path.home()/"Documents/Portrait-50-Workshop/tools/NativePreview")
-    parser.add_argument("--port",type=int,default=8819)
+    parser.add_argument("--port",type=int,default=8820)
     args=parser.parse_args()
     server=ThreadingHTTPServer(("127.0.0.1",args.port),Handler)
     server.review=Review(args.root,args.state or args.root/"review",args.native)

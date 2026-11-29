@@ -2,6 +2,10 @@
 const $=id=>document.getElementById(id);
 const cache=new Map(), banks=new Map();
 const profileNames={compact:"Lower",balanced:"Balanced",continuous:"Higher"};
+const fades=["off","gradual","quick"];
+const fadeNames={off:"Off",gradual:"Gradual",quick:"Quick"};
+function splitProfile(key){const [continuity,fade="off"]=key.split("-");return {continuity,fade};}
+function profileLabel(key){const {continuity,fade}=splitProfile(key);return profileNames[continuity]+" · "+fadeNames[fade]+" fade";}
 let catalog=[], state={choices:[],transitions:[]}, current=null, count=30, ticket=0, writing=false, frame;
 const params=new URLSearchParams(location.search);
 async function json(url,opts) {
@@ -14,14 +18,15 @@ function action(name,label,fn){const b=document.createElement('button');b.classN
 async function fetchPhoto(rec,profile) {
   const key=rec.id+'-'+profile;
   if(!banks.has(rec.id)){
-    banks.set(rec.id,json('/data/'+rec.id+'/bank.json').then(bank=>{
+    const allocation=rec.allocationHash?json('/data/'+rec.id+'/allocation.json'):null;
+    banks.set(rec.id,Promise.all([json('/data/'+rec.id+'/bank.json'),allocation]).then(([bank,allocation])=>{
       const paths=bank.paths.map(coords=>{
         const path=new Path2D();
         path.moveTo(coords[0]/1000,coords[1]/1000);
         for(let k=2;k<coords.length;k+=2)path.lineTo(coords[k]/1000,coords[k+1]/1000);
         return path;
       });
-      return {paths,extent:bank.extent,lengths:bank.lengths};
+      return {paths,extent:bank.extent,lengths:bank.lengths,allocation};
     }).catch(error=>{banks.delete(rec.id);throw error}));
   }
   if(!cache.has(key)){
@@ -35,9 +40,16 @@ async function fetchPhoto(rec,profile) {
   }
   return cache.get(key);
 }
-async function switchPhoto(pid,k,profile=$('profile').value) {
+async function switchPhoto(pid,k,continuity=$('profile').value,fade=fades[+$('fade').value]) {
   const seq=++ticket,rec=catalog.find(r=>r.id===pid);
-  current=null;$('profile').value=profile;$('pen').textContent='';$('drawing').width=$('drawing').width;refreshButtons();$('choices').replaceChildren();$('marks').replaceChildren();message('Loading drawing bank…');
+  const profile=fade!=="off"&&rec.profiles[continuity+"-"+fade]?continuity+"-"+fade:continuity;
+  const actualFade=splitProfile(profile).fade;
+  $('fadeControls').hidden=!rec.fadeHalfLives;
+  $('fade').value=fades.indexOf(actualFade);
+  $('fade').setAttribute('aria-valuetext',fadeNames[actualFade]);
+  $('fadeValue').textContent=fadeNames[actualFade];
+  $('allocation').textContent='';
+  current=null;$('profile').value=continuity;$('pen').textContent='';$('drawing').width=$('drawing').width;refreshButtons();$('choices').replaceChildren();$('marks').replaceChildren();message('Loading drawing bank…');
   $('photos').value=pid;$('photoTitle').textContent=rec.title;$('photo').src='/data/'+pid+'/photo.png';
   try{
     const next=await fetchPhoto(rec,profile);if(seq!==ticket)return;
@@ -64,7 +76,7 @@ function setCount(k) {
   if(!Number.isFinite(+k))return;
   count=Math.max(1,Math.min(current.rec.maximum,Math.round(+k)));
   $('count').value=count;$('amount').value=count;$('countCaption').textContent=count.toLocaleString()+(count===1?' stroke':' strokes');
-  const u=new URL(location.href);u.searchParams.set('photo',current.rec.id);u.searchParams.set('profile',current.profile);u.searchParams.set('count',count);if($('overlay').checked)u.searchParams.set('changes','1');else u.searchParams.delete('changes');history.replaceState(null,'',u);
+  const u=new URL(location.href);u.searchParams.set('photo',current.rec.id);const {continuity,fade}=splitProfile(current.profile);u.searchParams.set('profile',continuity);u.searchParams.set('fade',fade);u.searchParams.set('count',count);if($('overlay').checked)u.searchParams.set('changes','1');else u.searchParams.delete('changes');history.replaceState(null,'',u);
   refreshButtons();cancelAnimationFrame(frame);frame=requestAnimationFrame(draw);
 }
 function draw(){
@@ -80,7 +92,11 @@ function draw(){
   else lines(ids,'#000');
   const ink=ids.reduce((total,id)=>total+current.lengths[id],0);
   $('pen').textContent=ink.toFixed(0)+' mm pen-down · '+(ink/count).toFixed(1)+' mm average stroke · '+(count-1).toLocaleString()+' lifts between strokes';
-  $('previousModel').href='http://127.0.0.1:8815/?photo='+current.rec.id+'&count='+count;
+  if(current.allocation){
+    const sum=values=>ids.reduce((total,id)=>total+values[id],0);
+    $('allocation').textContent='Visible face '+sum(current.allocation.face).toFixed(1)+' mm, including '+sum(current.allocation.nose).toFixed(1)+' mm in the nose area';
+  }
+  $('previousModel').href='http://127.0.0.1:8819/?photo='+current.rec.id+'&count='+count+'&profile='+splitProfile(current.profile).continuity;
   $('changeInfo').innerHTML=count>1?'From '+(count-1)+': <b class="new">'+plus.length+' added</b> · <b class="old">'+minus.length+' removed</b> · '+(100*minus.length/prev.length).toFixed(1)+'% replaced':'First stroke';
 }
 function showSaved(){
@@ -89,7 +105,7 @@ function showSaved(){
   const selected=state.choices.filter(v=>v.photo===pid);
   if(!selected.length){const p=document.createElement('p');p.className='empty';p.textContent='Select one or more drawings for this photo.';container.append(p)}
   for(const item of selected){
-    const b=action('choice',item.count+(item.count===1?' stroke':' strokes')+' · '+profileNames[item.profile]+(item.favorite?' · Favorite':''),()=>switchPhoto(pid,item.count,item.profile));
+    const b=action('choice',item.count+(item.count===1?' stroke':' strokes')+' · '+profileLabel(item.profile)+(item.favorite?' · Favorite':''),()=>{const {continuity,fade}=splitProfile(item.profile);switchPhoto(pid,item.count,continuity,fade);});
     const img=document.createElement('img');img.alt='';img.src='/saved/'+item.geometry+'/preview.png';b.prepend(img);const a=document.createElement('a');a.href='/saved/'+item.geometry+'/program.json';a.download='portrait-'+pid+'-'+item.profile+'-'+item.count+'.json';a.textContent='Native program';const group=document.createElement('div');group.className='savedChoice';group.append(b,a);container.append(group);
   }
   const marks=state.transitions.filter(v=>v.photo===pid&&v.profile===current.profile);$('marks').replaceChildren();
@@ -117,6 +133,7 @@ $('minus').onclick=()=>setCount(count-1);$('plus').onclick=()=>setCount(count+1)
 $('nextChange').onclick=()=>{const k=current.transitions.find(n=>n>count);if(k){$('overlay').checked=true;setCount(k);}};
 $('overlay').onchange=()=>setCount(count);
 $('select').onclick=()=>mutate('select');$('favorite').onclick=()=>mutate('favorite');$('mark').onclick=()=>mutate('transition');
+$('fade').oninput=e=>switchPhoto($('photos').value,count,$('profile').value,fades[+e.target.value]);
 $('profile').onchange=e=>switchPhoto($('photos').value,count,e.target.value);
 $('photos').onchange=e=>switchPhoto(e.target.value,count);
 function stepPhoto(offset){const ix=catalog.findIndex(r=>r.id===$('photos').value)+offset;if(catalog[ix])switchPhoto(catalog[ix].id,count)}
@@ -128,5 +145,5 @@ new ResizeObserver(()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(
  $('overlay').checked=params.get('changes')==='1';
  const pid=catalog.find(r=>r.id===params.get('photo'))?.id||'p012';
  const profile=params.get('profile');
- await switchPhoto(pid,params.has('count')?+params.get('count'):30,Object.hasOwn(profileNames,profile)?profile:'balanced');
+ await switchPhoto(pid,params.has('count')?+params.get('count'):30,Object.hasOwn(profileNames,profile)?profile:'balanced',fades.includes(params.get('fade'))?params.get('fade'):'quick');
 }catch(e){message(e.message);}})();
