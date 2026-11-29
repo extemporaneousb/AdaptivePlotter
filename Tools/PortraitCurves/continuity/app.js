@@ -1,0 +1,132 @@
+"use strict";
+const $=id=>document.getElementById(id);
+const cache=new Map(), banks=new Map();
+const profileNames={compact:"Lower",balanced:"Balanced",continuous:"Higher"};
+let catalog=[], state={choices:[],transitions:[]}, current=null, count=30, ticket=0, writing=false, frame;
+const params=new URLSearchParams(location.search);
+async function json(url,opts) {
+  const res=await fetch(url,opts);
+  if(!res.ok) throw Error((await res.text())||res.statusText);
+  return res.json();
+}
+function message(text){$('status').textContent=text;}
+function action(name,label,fn){const b=document.createElement('button');b.className=name;b.textContent=label;b.onclick=fn;return b;}
+async function fetchPhoto(rec,profile) {
+  const key=rec.id+'-'+profile;
+  if(!banks.has(rec.id)){
+    banks.set(rec.id,json('/data/'+rec.id+'/bank.json').then(bank=>{
+      const paths=bank.paths.map(coords=>{
+        const path=new Path2D();
+        path.moveTo(coords[0]/1000,coords[1]/1000);
+        for(let k=2;k<coords.length;k+=2)path.lineTo(coords[k]/1000,coords[k+1]/1000);
+        return path;
+      });
+      return {paths,extent:bank.extent,lengths:bank.lengths};
+    }).catch(error=>{banks.delete(rec.id);throw error}));
+  }
+  if(!cache.has(key)){
+    if(cache.size>=4)cache.delete(cache.keys().next().value);
+    const job=Promise.all([banks.get(rec.id),json('/data/'+rec.id+'/'+profile+'.json')]).then(([bank,views])=>{
+      const transitions=[];let prev=new Set();
+      for(let k=1;k<=rec.maximum;k++){const now=new Set(views[k]);if(k>1&&[...prev].some(i=>!now.has(i)))transitions.push(k);prev=now;}
+      return {...bank,rec,profile,views,transitions};
+    }).catch(error=>{cache.delete(key);throw error});
+    cache.set(key,job);
+  }
+  return cache.get(key);
+}
+async function switchPhoto(pid,k,profile=$('profile').value) {
+  const seq=++ticket,rec=catalog.find(r=>r.id===pid);
+  current=null;$('profile').value=profile;$('pen').textContent='';$('drawing').width=$('drawing').width;refreshButtons();$('choices').replaceChildren();$('marks').replaceChildren();message('Loading drawing bank…');
+  $('photos').value=pid;$('photoTitle').textContent=rec.title;$('photo').src='/data/'+pid+'/photo.png';
+  try{
+    const next=await fetchPhoto(rec,profile);if(seq!==ticket)return;
+    current=next;$('count').max=rec.maximum;$('amount').max=rec.maximum;$('maxCount').textContent=rec.maximum.toLocaleString()+' strokes';
+    setCount(k);showSaved();message('');
+  }catch(e){if(seq===ticket)message(e.message)}
+}
+function refreshButtons() {
+  const off=!current||writing;
+  for(const id of ['select','favorite','mark','nextChange'])$(id).disabled=off;
+  for(const id of ['count','amount','minus','plus','overlay'])$(id).disabled=!current;
+  if(!current)return;
+  const pid=current.rec.id, picked=state.choices.find(r=>r.photo===pid&&r.profile===current.profile&&r.count===count);
+  $('minus').disabled=count<=1;$('plus').disabled=count>=current.rec.maximum;
+  $('select').textContent=picked?'Deselect drawing':'Select drawing';
+  $('favorite').textContent=picked?.favorite?'Clear favorite':'Set favorite';
+  const marked=state.transitions.some(r=>r.photo===pid&&r.profile===current.profile&&r.count===count);
+  $('mark').textContent=marked?'Unmark structural change':'Mark structural change';$('mark').hidden=!$('overlay').checked||count===1;
+  $('nextChange').disabled=off||!current.transitions.some(n=>n>count);
+  const idx=catalog.indexOf(current.rec);$('prevPhoto').disabled=idx===0;$('nextPhoto').disabled=idx===catalog.length-1;
+}
+function setCount(k) {
+  if(!current)return;
+  if(!Number.isFinite(+k))return;
+  count=Math.max(1,Math.min(current.rec.maximum,Math.round(+k)));
+  $('count').value=count;$('amount').value=count;$('countCaption').textContent=count.toLocaleString()+(count===1?' stroke':' strokes');
+  const u=new URL(location.href);u.searchParams.set('photo',current.rec.id);u.searchParams.set('profile',current.profile);u.searchParams.set('count',count);if($('overlay').checked)u.searchParams.set('changes','1');else u.searchParams.delete('changes');history.replaceState(null,'',u);
+  refreshButtons();cancelAnimationFrame(frame);frame=requestAnimationFrame(draw);
+}
+function draw(){
+  const el=$('drawing'),ctx=el.getContext('2d'),w=el.clientWidth,h=el.clientHeight,dpr=window.devicePixelRatio||1;
+  if(!current||!w||!h)return;
+  el.width=Math.max(1,Math.round(w*dpr));el.height=Math.max(1,Math.round(h*dpr));ctx.fillStyle='#fff';ctx.fillRect(0,0,el.width,el.height);
+  const [ew,eh]=current.extent,scale=Math.min(el.width/ew,el.height/eh);
+  ctx.setTransform(scale,0,0,scale,(el.width-ew*scale)/2,(el.height-eh*scale)/2);
+  ctx.lineWidth=.4;ctx.lineCap='round';ctx.lineJoin='round';
+  const ids=current.views[count], prev=current.views[count-1]||[],now=new Set(ids),before=new Set(prev),plus=ids.filter(i=>!before.has(i)),minus=prev.filter(i=>!now.has(i));
+  const lines=(ar,color)=>{ctx.strokeStyle=color;for(const i of ar)ctx.stroke(current.paths[i]);};
+  if($('overlay').checked){lines(ids.filter(i=>before.has(i)),'#656d69');lines(minus,'#c34b50');lines(plus,'#00806c');}
+  else lines(ids,'#000');
+  const ink=ids.reduce((total,id)=>total+current.lengths[id],0);
+  $('pen').textContent=ink.toFixed(0)+' mm pen-down · '+(ink/count).toFixed(1)+' mm average stroke · '+(count-1).toLocaleString()+' lifts between strokes';
+  $('previousModel').href='http://127.0.0.1:8815/?photo='+current.rec.id+'&count='+count;
+  $('changeInfo').innerHTML=count>1?'From '+(count-1)+': <b class="new">'+plus.length+' added</b> · <b class="old">'+minus.length+' removed</b> · '+(100*minus.length/prev.length).toFixed(1)+'% replaced':'First stroke';
+}
+function showSaved(){
+  if(!current)return;
+  const pid=current.rec.id,container=$('choices');container.replaceChildren();
+  const selected=state.choices.filter(v=>v.photo===pid);
+  if(!selected.length){const p=document.createElement('p');p.className='empty';p.textContent='Select one or more drawings for this photo.';container.append(p)}
+  for(const item of selected){
+    const b=action('choice',item.count+(item.count===1?' stroke':' strokes')+' · '+profileNames[item.profile]+(item.favorite?' · Favorite':''),()=>switchPhoto(pid,item.count,item.profile));
+    const img=document.createElement('img');img.alt='';img.src='/saved/'+item.geometry+'/preview.png';b.prepend(img);const a=document.createElement('a');a.href='/saved/'+item.geometry+'/program.json';a.download='portrait-'+pid+'-'+item.profile+'-'+item.count+'.json';a.textContent='Native program';const group=document.createElement('div');group.className='savedChoice';group.append(b,a);container.append(group);
+  }
+  const marks=state.transitions.filter(v=>v.photo===pid&&v.profile===current.profile);$('marks').replaceChildren();
+  if(marks.length){$('marks').append('Marked structural changes: ');for(const m of marks)$('marks').append(action('link',(m.count-1)+' → '+m.count,()=>{$('overlay').checked=true;setCount(m.count)}),'  ');}
+  refreshButtons();
+}
+async function mutate(kind){
+  if(!current||writing)return;
+  const pid=current.rec.id,k=count,profile=current.profile,v=current.rec.profiles[profile];
+  const picked=state.choices.find(r=>r.photo===pid&&r.profile===profile&&r.count===k);
+  const active=kind==='favorite'?!picked?.favorite:kind==='select'?!picked:!state.transitions.some(r=>r.photo===pid&&r.profile===profile&&r.count===k);
+  writing=true;refreshButtons();message('Saving…');
+  try{state=await json('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({photo:pid,profile,count:k,action:kind,active,views:v})});showSaved();message('Saved on this Mac.');}
+  catch(e){message(e.message);}
+  finally{writing=false;refreshButtons();}
+}
+$('count').oninput=e=>setCount(+e.target.value);
+$('amount').oninput=e=>{
+  const n=e.target.valueAsNumber;
+  if(current&&Number.isInteger(n)&&n>=1&&n<=current.rec.maximum)setCount(n);
+};
+$('amount').onchange=e=>setCount(e.target.value===''?count:+e.target.value);
+$('amount').onkeydown=e=>{if(e.key==='Enter'){setCount(e.target.value===''?count:+e.target.value);e.target.blur();}};
+$('minus').onclick=()=>setCount(count-1);$('plus').onclick=()=>setCount(count+1);
+$('nextChange').onclick=()=>{const k=current.transitions.find(n=>n>count);if(k){$('overlay').checked=true;setCount(k);}};
+$('overlay').onchange=()=>setCount(count);
+$('select').onclick=()=>mutate('select');$('favorite').onclick=()=>mutate('favorite');$('mark').onclick=()=>mutate('transition');
+$('profile').onchange=e=>switchPhoto($('photos').value,count,e.target.value);
+$('photos').onchange=e=>switchPhoto(e.target.value,count);
+function stepPhoto(offset){const ix=catalog.findIndex(r=>r.id===$('photos').value)+offset;if(catalog[ix])switchPhoto(catalog[ix].id,count)}
+$('prevPhoto').onclick=()=>stepPhoto(-1);$('nextPhoto').onclick=()=>stepPhoto(1);
+new ResizeObserver(()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(draw)}).observe($('drawing'));
+(async()=>{try{
+ [catalog,state]=await Promise.all([json('/catalog.json'),json('/api/state')]);
+ for(const rec of catalog){const o=document.createElement('option');o.value=rec.id;o.textContent=rec.title;$('photos').append(o)}
+ $('overlay').checked=params.get('changes')==='1';
+ const pid=catalog.find(r=>r.id===params.get('photo'))?.id||'p012';
+ const profile=params.get('profile');
+ await switchPhoto(pid,params.has('count')?+params.get('count'):30,Object.hasOwn(profileNames,profile)?profile:'balanced');
+}catch(e){message(e.message);}})();
