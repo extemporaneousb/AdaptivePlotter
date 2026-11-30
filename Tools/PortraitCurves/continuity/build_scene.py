@@ -1,6 +1,7 @@
 """Build an offline review from registered crops with frozen photo and stroke models."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 import json
 import re
 from pathlib import Path
@@ -39,7 +40,7 @@ def extract(inputs, documents, torch_python, artist, cache):
     run([torch_python,HERE/'fresh_bank.py','encode',inputs,cache],check=True)
 
 
-def scene_case(args):
+def scene_case(args, observed_features=False):
     inputs,stage,docs,torch_python,rec,vision,parse=args
     cv2.setNumThreads(1)
     key=rec['id']
@@ -77,7 +78,7 @@ def scene_case(args):
         (temp/'mark-detector').mkdir()
         (temp/'mark-detector/portrait').symlink_to(inputs/'marks'/key)
         (temp/'vision-features.json').write_bytes(pack({'cases':{'portrait':vision}}))
-        photo=Portrait(crop,temp,extent,vision,scene=True)
+        photo=Portrait(crop,temp,extent,vision,scene=True,observed_features=observed_features)
         photo.observed.extend(scene_lines(photo))
         Image.fromarray(np.rint(photo.tone.clip(0,1)*255).astype('uint8')).save(dest/'tone.png')
         outline=list(photo.boundaries())
@@ -114,14 +115,14 @@ def scene_case(args):
     return dict(id=key,title=rec['title'],source=rec['photo_sha256'],crop=crop_hash,cropXYWH=[x,y,w,h],
                 artist=digest(weights.read_bytes()),encoder=enc['checkpointSHA256'],maximum=maxn,
                 profiles=profiles,fadeHalfLives=HALF_LIVES,allocationHash=ah,bankHash=bh,
-                faceCount=len(photo.face_views),candidates=len(qs),previous=rec.get('previous'))
+                observedFeatures=observed_features,faceCount=len(photo.face_views),candidates=len(qs),previous=rec.get('previous'))
 
 
-def build(inputs, output, docs, torch_python):
+def build(inputs, output, docs, torch_python, observed_features=False):
     if output.exists():
         raise FileExistsError(output)
     sources=['build.py','build_scene.py','compose.py','portrait.py','scene.py','distribution.py','lighting.py',
-             'fresh_bank.py','../encode.py','../fusion/artist.py','../fusion/prepare.py']
+             'fresh_bank.py','eyewear.py','mouth.py','../encode.py','../fusion/artist.py','../fusion/prepare.py']
     source_hashes={k:digest((HERE/k).read_bytes()) for k in sources}
     records=read(inputs/'manifest.json')
     ids=[r['id'] for r in records]
@@ -135,14 +136,14 @@ def build(inputs, output, docs, torch_python):
         stage.mkdir()
         jobs=[(inputs,stage,docs,torch_python,r,vision[r['id']],parses[r['id']]) for r in records]
         with ProcessPoolExecutor(max_workers=3) as pool:
-            catalog=list(pool.map(scene_case,jobs))
+            catalog=list(pool.map(partial(scene_case, observed_features=observed_features),jobs))
         for file in ['index.html','app.js','style.css','serve.py','Start Review.command']:
             shutil.copy2(HERE/file,stage/file)
         (stage/'catalog.json').write_bytes(pack(catalog))
         if any(digest((HERE/k).read_bytes())!=v for k,v in source_hashes.items()):
             raise RuntimeError('Generator code changed during the build')
         (stage/'model.json').write_bytes(pack(dict(penWidthMM=.4,profiles=PROFILES,fadeHalfLives=HALF_LIVES,
-            repeatMultipliers=REPEAT_MULTIPLIER,code=source_hashes)))
+            repeatMultipliers=REPEAT_MULTIPLIER,observedFeatures=observed_features,code=source_hashes)))
         stage.rename(output)
 
 
@@ -154,8 +155,10 @@ if __name__=='__main__':
     parser.add_argument('--torch-python',type=Path,default=Path.home()/'Library/Application Support/PortraitStudio/SwiftSketchRuntime/venv/bin/python')
     parser.add_argument('--extract',action='store_true',help='Run local extraction on all registered crops before drawing.')
     parser.add_argument('--encoder-cache',type=Path,default=Path.home()/'Library/Caches/PortraitArtistReview/dinov2-vits14-7764ea0')
+    parser.add_argument('--observed-features',action='store_true',
+                        help='Use photographed spectacle-rim and mouth-aperture evidence when composing faces.')
     args=parser.parse_args()
     if args.extract:
         artist=Path(read(args.documents/'Portrait-Body-Review-2026-11-22/settings.json')['artist'])
         extract(args.inputs,args.documents,args.torch_python,artist,args.encoder_cache)
-    build(args.inputs.resolve(),args.output.resolve(),args.documents.resolve(),args.torch_python)
+    build(args.inputs.resolve(),args.output.resolve(),args.documents.resolve(),args.torch_python,args.observed_features)

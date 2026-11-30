@@ -2,7 +2,9 @@
 import json
 from copy import copy
 
+from eyewear import photo_frame_arcs
 from lighting import correct_enclosed_arm, normalized_skin
+from mouth import mouth_curves
 
 import cv2
 import numpy as np
@@ -32,10 +34,11 @@ def runs(path, keep, minimum=2):
 
 
 class Portrait:
-    def __init__(self, crop, evidence, extent, pupil_case, scene=False):
+    def __init__(self, crop, evidence, extent, pupil_case, scene=False, observed_features=False):
         gray = np.asarray(Image.open(crop).convert("L"))
         self.h, self.w = gray.shape
         self.scene = scene
+        self.observed_features = observed_features
         self.gray = gray.astype(np.float32) / 255
         self.scale = np.array(extent) / [self.w, self.h]
         self.seg = np.array(Image.open(evidence / "parsing/portrait.png"))
@@ -56,8 +59,12 @@ class Portrait:
             self.repaired = correct_enclosed_arm(self.seg, self.gray, faces, vision["hands"])
         self.arms = np.isin(self.seg, [14, 15])
         self.rims = self.seg == 3
-        # Retain narrow rim labels. Erode broad arm labels to spare their visible boundary.
-        self.blockers = self.rims | (cv2.erode(self.arms.astype("uint8"), np.ones((3, 3), "uint8")) > 0)
+        # The parser also labels some pupils and translucent lens interiors.
+        # Only photographed rim paths should block facial marks.
+        self.blockers = cv2.erode(self.arms.astype("uint8"), np.ones((3, 3), "uint8")) > 0
+        if not (scene and self.observed_features):
+            self.blockers |= self.rims
+        self.frame_arcs = []
         self.hand = self.arms.astype("uint8")
         for hand in vision["hands"]:
             for digit in ("index", "middle", "ring", "little", "thumb"):
@@ -92,7 +99,7 @@ class Portrait:
     def fit_visible_features(self):
         self.crossing_field = np.zeros((self.h,self.w,2),np.float32)
         for name,q in self.observed:
-            if name != "face object":
+            if name not in ("face object", "eyewear"):
                 continue
             sample = resample(q,1.)
             if len(sample)<12:
@@ -109,6 +116,7 @@ class Portrait:
         self.editable = np.zeros(original.shape, bool)
         self.protected = np.zeros(original.shape, bool)
         self.face_views = []
+        frame_ink_union = np.zeros(original.shape, bool)
         self.features = np.zeros(original.shape, bool)
         self.mouth = np.zeros(original.shape, bool)
         used = np.zeros(original.shape, bool)
@@ -117,6 +125,10 @@ class Portrait:
             view.regions = {k: np.asarray(v) for k,v in rec.get("regions", {}).items() if v}
             view.face_width = rec["bbox"][2]
             view.bbox = rec["bbox"]
+            if self.observed_features:
+                view.frame_arcs, frame_ink = photo_frame_arcs(original, self.rims, self.hand.astype(bool), view.regions)
+                view.blockers = self.blockers | frame_ink
+                frame_ink_union |= frame_ink
             view.mouth = view.mask(["innerLips"], 0)
             face = view.mask(["faceContour", "leftEyebrow", "rightEyebrow"], .075)
             x,y,w,h = view.bbox
@@ -127,7 +139,7 @@ class Portrait:
             interior = view.mask(["faceContour", "leftEyebrow", "rightEyebrow"], 0)
             # A small secondary face is sometimes classified as background by the clothes parser.
             self.seg[interior & (self.seg == 0) & ~self.blockers] = 11
-            view.skin = face & (self.seg == 11) & ~self.blockers & ~used
+            view.skin = face & (self.seg == 11) & ~view.blockers & ~used
             used |= view.skin
             view.features = view.mask(["leftEye","rightEye","outerLips","leftEyebrow","rightEyebrow"], .014)
             plate, editable, protected = normalized_skin(original, view.skin, view.features, view.face_width)
@@ -137,6 +149,10 @@ class Portrait:
             self.features |= view.features
             self.mouth |= view.mouth
             self.face_views.append(view)
+        self.blockers |= frame_ink_union
+        self.tone[frame_ink_union] = original[frame_ink_union]
+        self.editable &= ~frame_ink_union
+        self.protected |= frame_ink_union
         self.set_gradients(self.tone)
         self.observed, self.curves = [], []
         observed_keys = set()
@@ -205,7 +221,7 @@ class Portrait:
         face=self.mask(["faceContour","leftEyebrow","rightEyebrow"],.10)
         inside_features=self.mask(["leftEye","rightEye","outerLips"],.016)
         primary=face | self.print_mask | (self.hand>0)
-        paths=[]
+        paths=[("eyewear", arc) for arc in self.frame_arcs]
         for c in contours:
             if len(c)<16:
                 continue
@@ -307,7 +323,9 @@ class Portrait:
                 if cv2.contourArea(c) >= 4:
                     q = gaussian_filter1d(c[:, 0].astype(float), 1, axis=0, mode="wrap")
                     paths.append((side+" iris", np.vstack([q, q[:1]])))
-        if "outerLips" in r and "innerLips" in r:
+        if self.observed_features:
+            paths.extend(mouth_curves(self))
+        elif "outerLips" in r and "innerLips" in r:
             outer = self.halves(r["outerLips"])
             # The inner contour is a closed loop with short returns at each end.
             # A transverse return is not a tooth boundary. Fit the observed upper
@@ -351,12 +369,14 @@ class Portrait:
     def boundaries(self):
         groups = [("silhouette", self.seg > 0), ("hair", self.seg == 2),
                   ("skin", self.seg == 11), ("garment", self.cloth),
-                  ("hand", self.arms), ("frame", self.rims)]
+                  ("hand", self.arms)]
+        if not (self.scene and self.observed_features):
+            groups.append(("frame", self.rims))
         for name, mask in groups:
-            smooth = blur(mask, .7 if name in ("frame", "print") else 1.7) > .48
+            smooth = blur(mask, .7 if name == "frame" else 1.7) > .48
             contours, _ = cv2.findContours(smooth.astype("uint8"), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
             for c in contours:
-                if len(c) < 12 or cv2.contourArea(c) < (5 if name in ("frame", "print") else 42):
+                if len(c) < 12 or cv2.contourArea(c) < (5 if name == "frame" else 42):
                     continue
                 q = c[:, 0]
                 valid = ((q > 2) & (q < [self.w-3, self.h-3])).all(1)

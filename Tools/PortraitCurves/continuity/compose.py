@@ -24,7 +24,8 @@ def evidence(photo, outline):
         if pieces:
             add(name, np.vstack(pieces), weight, .78)
     scene_weight = 18. * np.mean(p.seg == 0)**1.25
-    for name,weight in [("scene edge",scene_weight), ("face object",10.),("print ink",6.),("hand edge",10.)]:
+    for name,weight in [("scene edge",scene_weight), ("face object",10.), ("eyewear",22.),
+                        ("print ink",6.), ("hand edge",10.)]:
         pieces=[q[::2] for k,q in p.observed if k==name]
         if pieces:
             add(name,np.vstack(pieces),weight,.62)

@@ -46,9 +46,25 @@ def flow_banks(documents, pack_dir, plates, extent, recipes, mask_background):
     with tempfile.TemporaryDirectory() as name:
         tmp=Path(name)
         meta=read(pack_dir/"source.json")
-        subprocess.run([probe,"prepare",pack_dir/"photo.png",tmp,*map(str,meta["crop_xywh"])],check=True,stdout=subprocess.DEVNULL)
-        raw=read(tmp/"raw.json")
-        assert [raw["analysisGeometry"]["crop"][k] for k in ("x","y","width","height")]==meta["crop_xywh"]
+        def prepare(image, rectangle):
+            subprocess.run([probe,"prepare",image,tmp,*map(str,rectangle)],check=True,stdout=subprocess.DEVNULL)
+            return read(tmp/"raw.json")
+
+        def rectangle(raw):
+            return [raw["analysisGeometry"]["crop"][key] for key in ("x","y","width","height")]
+
+        requested=meta["crop_xywh"]
+        raw=prepare(pack_dir/"photo.png",requested)
+        if rectangle(raw)!=requested:
+            # The probe integralizes normalized rectangles and can expand one by a pixel.
+            # Scene input registration has verified this lossless crop against the full photo.
+            crop=pack_dir/"crop.png"
+            if mask_background or not crop.is_file():
+                raise ValueError("Flow analysis rectangle differs from the registered source")
+            full_crop=[0,0,*requested[2:]]
+            raw=prepare(crop,full_crop)
+            if rectangle(raw)!=full_crop:
+                raise ValueError("Flow analysis could not reproduce the registered crop")
         w,h=raw["width"],raw["height"]
         alpha=np.asarray(raw["personMask"]["alpha"]).reshape(h,w)
         edited=tmp/"tone.json"
