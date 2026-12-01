@@ -150,7 +150,7 @@ def match_targets(anchors, target):
     return cols, aligned
 
 
-def stroke_inputs(families, photo, region, grid, extent):
+def stroke_inputs(families, photo, region, grid, extent, *, include_background_seeds=False):
     full, family, seen = [], [], {}
     for source, curves in families.items():
         for line in curves:
@@ -165,7 +165,8 @@ def stroke_inputs(families, photo, region, grid, extent):
             full.append(line)
             family.append(flags)
     anchors = [sample(line) for line in full]
-    # A query in every foreground DINO cell can create ink even without a traced path.
+    # A photo-cell query can create ink even without a traced path. Historical
+    # runs seed foreground cells. Scene runs opt in to all cells.
     gy, gx = np.gradient(gaussian_filter(photo, 2))
     gh, gw = grid.shape[:2]
     for y, x in np.ndindex(gh, gw):
@@ -174,7 +175,7 @@ def stroke_inputs(families, photo, region, grid, extent):
             (center[::-1] / extent[::-1] * photo.shape).astype(int),
             np.array(photo.shape) - 1,
         )
-        if region[iy, ix] == 0:
+        if not include_background_seeds and region[iy, ix] == 0:
             continue
         tangent = np.array([-gy[iy, ix], gx[iy, ix]])
         norm = np.linalg.norm(tangent)

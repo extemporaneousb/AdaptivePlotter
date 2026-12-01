@@ -42,3 +42,57 @@ Teacher ballots map blind pair identifiers to A, B or tie. Use the photo and nat
 For the inference-time selection control, a teacher picks A, B, C or tie from each `selection-cards` image, recorded in `sample-votes.json`. A three-way tie defaults to the pretrained drawing. Fresh reviewers see only the `transfer-cards` JPGs in randomized order. Duplicate arms are shown once. `blind-ranks.json` stores a dictionary per reviewer keyed by card ID, with strings like `A=B>C`. `judge-notes.json` contains the reviewer observations keyed by held-out case under `heldout`. The report decodes the blind ballots and measures geometry agreement with registered held-out keepers using arc-length-weighted proximity F1 at one pen width. Multiple legitimate drawings can agree on the portrait while disagreeing under this geometric measure.
 
 The November pilot saves the raw choices, blind keys, training loss history, all three checkpoints, native renders and the transfer report in the run directory. Fourteen training photos and eight held-out photos are split by the source corpus's subject groups. Known capture-session IDs are disjoint. Two photos have unknown session IDs, and the undated magnifier series appears on both sides. Prior development used photos in this corpus. This is a transfer check for this training run.
+
+## Draw the whole registered crop
+
+Build the two offline Swift tools from the repository root:
+
+```sh
+swift build -c release --product PortraitSceneFlow
+swift build -c release --product WorkshopNativePreview
+```
+
+Set `crop` to the registered RGB PNG, `parsing` to its unmodified parser label
+image, and `features` to its frozen DINOv2 ViT-S/14 patches. The parser
+provenance register and DINO encoder receipt bind those inputs to the crop
+hash. `scientific_python` needs NumPy, SciPy and Pillow. `torch_python` needs
+PyTorch and NumPy. `checkpoint` is the frozen checkpoint file. The runner
+stages each preparation or draw before replacing its generated outputs inside
+`out`. A failed run leaves the previous successful outputs available.
+
+```sh
+"$scientific_python" Tools/PortraitCurves/fusion/whole_crop.py prepare \
+  "$crop" "$parsing" "$features" "$out" \
+  --parser-receipt "$parser_receipt" --encoder-receipt "$encoder_receipt" \
+  --flow .build/release/PortraitSceneFlow
+"$torch_python" Tools/PortraitCurves/fusion/whole_crop.py draw \
+  "$out" "$checkpoint" --native .build/release/WorkshopNativePreview \
+  --counts 16 32 50 80 128 200 320
+```
+
+The native analyzer retains the registered crop's full framing and disables the
+Vision person matte. Its clean, rich and five channel or luminance trace
+families fill the entire crop. Parser class zero stays available as model
+evidence. All DINO cells can propose strokes, including those whose centers
+land in parser class zero. This changes the proposal population and attention
+neighborhoods presented to the same weights.
+
+The draw command selects separately for every count using the clean whole-crop
+length reference, then renders native programs and lists the exact native
+membership and actual count. The standalone drawings can exchange earlier
+strokes as the count changes. The independent `fusion/proposal-bank.json`
+uses the declared counts 16, 32, 50, 80, 128, 200 and 320 regardless of the
+rendered counts. The proposal receipt records the crop and feature hashes,
+checkpoint hash, candidate count and geometry digest. Each path uses field
+millimeters with a bottom-left origin.
+
+To replay a rich Flow prefix, pass the saved native program. The native prefix
+command preserves its first strokes, including their IDs, order and paths.
+Its full-size export preserves the original program. Use `matte-on` in a
+separate location to generate the historical person-matted bank on the same crop.
+
+```sh
+.build/release/PortraitSceneFlow prefix \
+  "$out/flow/scene/rich/program.json" "$out/flow/prefixes" 16 32 50
+.build/release/PortraitSceneFlow bank matte-on "$crop" "$out/flow/legacy"
+```

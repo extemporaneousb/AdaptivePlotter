@@ -1,5 +1,7 @@
 # Offline portrait curve comparison
 
+The [portrait research artist guide](ARTISTS.md) describes the whole-crop comparison, stroke-count behavior and research reviewer contract.
+
 This experimental artist takes a registered RGB crop, two native Flow Edge guide programs and a requested number of pen-down strokes. It produces two legal native programs at the same budget. The control selects native paths and tangent-aligned joins. The expanded head can also keep a supported part of a path, move its interior toward nearby image structure, and trace a new curve from the photograph. Both pass through the same scorer, solver, native importer and preview.
 
 ## Drawing model

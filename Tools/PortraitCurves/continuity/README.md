@@ -55,3 +55,18 @@ Pass `--observed-features` to `build_scene.py` to compare a second facial tracin
 `--contour-mode support` lets position, tangent direction and reference rank contribute to selection. `--contour-mode joint` can also reward nearby complementary pieces and exchange two strokes at a time, within the same count. Only retained candidates put ink on the page. The original `--observed-features` setting applies independently of these modes. For a matched comparison to the observed-feature November 29 artist, supply `--observed-features` on every arm and vary only `--contour-mode`. Omitting contour mode leaves the original bank and selection objective active.
 
 The modes that use raw contours call the matrix's native Flow bridge at `~/Documents/Portrait Artist Matrix 2026-11-29/method/matrix-flow`. A compatible executable may be specified with `--reference-tool`. The catalog records its SHA-256, the frozen artist checkpoint, the source crop and the generated reference geometry for each run. No previous drawing, vote, or feature annotation is an inference input.
+
+### Whole-crop conditional coverage
+
+`conditional.py` builds an independent sequence from the registered RGB crop and declared unmasked whole-crop drawing programs. It keeps the November 29 selector's sparse coverage representation and diminishing returns. Its targets come from oriented luminance and chroma edges across the full crop. Physical ink occupation reduces repeated rewards, and penalties account for unsupported spans and sharp reversals. This variant has no face-, expression-, garment- or accessory-specific target weights and does not load the historical facial tracing or segmentation code. The optional frozen fusion proposals still depend on the fusion model's learned image and parser inputs.
+
+Supply each available native Flow seed with `--seed NAME=PROGRAM` and each unmasked proposal family with `--program FAMILY=PROGRAM`. Both can point to the same whole-crop Flow program. An alternate person-matted seed is accepted; its geometry contributes only the strokes explicitly locked by the seed slider. The registered crop hash and native extent must match every program, and an optional `--fusion` proposal-bank receipt must match the crop, extent and candidate hash.
+
+At seed length N and requested count K, use the first min(K,N) strokes from the chosen native program in its stored order. Exact prefix stroke records are read from that program. Then add at most K−N IDs from the conditional sequence. Seed ink claims edge targets and occupation cells in the initial state. A candidate equivalent to a locked stroke, including reverse traversal, cannot be appended. The next choice maximizes the remaining incremental coverage score without rewriting earlier ink. Seed length zero is the unseeded coverage sequence for all named seeds. Each sequence stops when no next stroke offers positive incremental value, which can leave the final count below the requested maximum.
+
+```sh
+python conditional.py crop.png coverage.json --region 0 0 640 640 \
+  --seed flow=scene/rich/program.json --seed legacyFlow=legacy/rich/program.json \
+  --program rich=scene/rich/program.json --program native=scene/native/program.json \
+  --fusion proposal-bank.json --maximum 561
+```

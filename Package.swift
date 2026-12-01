@@ -25,6 +25,8 @@ let package = Package(
     .executableTarget(name: "WorkshopPersonMask", path: "Tools/PortraitCurves/workshop/native/PersonMask"),
     .executableTarget(name: "PortraitCurveBases", dependencies: ["Drawing", "DrawingLibrary", "PortraitCore", "PortraitArtists", "PlotterModel"],
       path: "Tools/PortraitCurves/corpus/native"),
+    .executableTarget(name: "PortraitSceneFlow", dependencies: ["Drawing", "PortraitArtists", "PlotterModel"],
+      path: "Tools/PortraitCurves/fusion/native"),
     .executableTarget(name: "PortraitCurveRenderer", dependencies: ["Drawing", "DrawingLibrary", "PortraitCore", "PortraitArtists", "PlotterModel"]),
     .executableTarget(name: "FlowProductionProfile", dependencies: ["PortraitArtists", "PortraitCore", "PortraitLibrary", "PortraitStudioUI", "PlotterModel", "DrawingLibrary"]),
     .executableTarget(name: "HistoricalDrawingImport", dependencies: ["DrawingLibrary", "PortraitCore", "PortraitArtists", "PortraitLibrary", "PlotterModel"]),

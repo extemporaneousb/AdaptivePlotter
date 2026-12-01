@@ -164,8 +164,8 @@ def spline(knots):
 def select(case, outputs, budget, noise=None, *, length_reference=None):
     scores, edit, curves = outputs
     order = np.argsort(-(scores if noise is None else scores + noise), kind="stable")
-    # Each budget has the same length distribution across arms, taken from the
-    # registered clean program. Reserve capacity for long silhouette strokes.
+    # Try the registered clean program's proportions before filling any
+    # remaining slots from overflow. Length bins use nine clipped knots.
     anchors = case.paths.numpy()
     free = case.feat[:, -1].numpy() > 0.5
     edited = (edit > 0) | free
@@ -234,10 +234,12 @@ def selected_paths(case, ids, edited, geometry):
             yield int(i), action, xy
 
 
-def render(case, outputs, budget, dest, native, noise=None):
+def render(case, outputs, budget, dest, native, noise=None, *, length_reference=None):
     if not 1 <= budget <= 2000:
         raise ValueError("native budget must be between 1 and 2000")
-    ids, edited, geometry = select(case, outputs, budget, noise)
+    ids, edited, geometry = select(
+        case, outputs, budget, noise, length_reference=length_reference
+    )
     extent = case.extent.numpy()
     lines, actions, kept = [], [], []
     for i, action, xy in selected_paths(case, ids, edited, geometry):
