@@ -128,9 +128,13 @@ def describe(photo, qs, sources, groups, distance):
     return mat, weights, fine, np.array(lengths), np.array(continuity), np.array(costs), np.array(tooth_detail)
 
 
+class ContourCapacityError(ValueError):
+    """No feasible next stroke under the current duplicate constraints."""
+
+
 class Search:
     """Exact marginal scores for a concave function of target coverage, cached incrementally."""
-    def __init__(self, matrix, weights, linear, selected=()):
+    def __init__(self, matrix, weights, linear, selected=(), contours=None, pair_overlap=None):
         self.rows=matrix
         self.cols=matrix.tocsc()
         self.weights=weights
@@ -139,6 +143,17 @@ class Search:
         self.selected=np.zeros(len(linear),bool)
         self.selected[list(selected)]=True
         self.count=np.asarray(matrix[self.selected].sum(0)).ravel().astype(int)
+        self.conflicts = contours.conflicts if contours is not None else None
+        self.blocked = self.conflicts @ self.selected.astype(int) if self.conflicts is not None else None
+        self.relaxed = False
+        self.pair_overlap = pair_overlap
+        self.pairs = self.bonuses = self.links = self.relation = None
+        if pair_overlap is not None:
+            self.pairs, self.bonuses = contours.pairs, contours.bonuses
+            a, b = self.pairs.T
+            self.links = sparse.csr_matrix((np.r_[self.bonuses, self.bonuses], (np.r_[a,b], np.r_[b,a])),
+                                           shape=(len(linear), len(linear)))
+            self.relation = self.links @ self.selected
         self.refresh(weights,linear)
 
     def refresh(self, weights, linear):
@@ -146,6 +161,9 @@ class Search:
         self.linear=linear
         self.gain=self.rows@(weights*self.marginal[self.count.clip(0,3)])+linear
         self.loss=self.rows@(weights*self.marginal[(self.count-1).clip(0,3)])+linear
+        if self.relation is not None:
+            self.gain += self.relation
+            self.loss += self.relation
 
     def edit(self,i,delta):
         cols=self.rows.indices[self.rows.indptr[i]:self.rows.indptr[i+1]]
@@ -153,6 +171,16 @@ class Search:
         self.count[cols]+=delta
         self.selected[i]=delta==1
         new=old+delta
+        if self.conflicts is not None:
+            start, stop = self.conflicts.indptr[i:i+2]
+            self.blocked[self.conflicts.indices[start:stop]] += delta
+        if self.links is not None:
+            start, stop = self.links.indptr[i:i+2]
+            neighbors = self.links.indices[start:stop]
+            values = delta * self.links.data[start:stop]
+            self.relation[neighbors] += values
+            self.gain[neighbors] += values
+            self.loss[neighbors] += values
         # Only recompute contributions of actually touched targets.
         for target,offset in [(self.gain,0),(self.loss,-1)]:
             diff=self.weights[cols]*(self.marginal[(new+offset).clip(0,3)]-self.marginal[(old+offset).clip(0,3)])
@@ -160,46 +188,156 @@ class Search:
             if np.any(changed):
                 target+=self.cols[:,cols[changed]]@diff[changed]
 
-    def add(self, groups=()):
-        eligible = ~self.selected
+    def eligible(self):
+        if self.blocked is None or self.relaxed:
+            return ~self.selected
+        return ~self.selected & (self.blocked == 0)
+
+    def addition(self, candidates, prefer_degree=False):
+        if self.relaxed:
+            counts = self.blocked[candidates]
+            candidates = candidates[counts == counts.min()]
+        if prefer_degree and self.conflicts is not None:
+            # A stricter recount tries the least restrictive representatives.
+            # Unavailable neighbors cannot further reduce this candidate's options.
+            degree = self.conflicts @ self.eligible().astype(int)
+            candidates = candidates[degree[candidates] == degree[candidates].min()]
+        return candidates[np.argmax(self.gain[candidates])]
+
+    def add(self, groups=(), prefer_degree=False):
+        eligible = self.eligible()
         for group in groups:
             if not self.selected[group].any():
-                i = group[np.argmax(self.gain[group])]
+                candidates = group[eligible[group]]
+                if not len(candidates):
+                    raise ContourCapacityError("No unblocked path covers a required feature")
+                i = self.addition(candidates, prefer_degree)
                 self.edit(i,1)
                 return i
-        i=np.argmax(np.where(eligible,self.gain,-np.inf))
+        if not eligible.any():
+            raise ContourCapacityError("Stroke count exceeds the mutually distinct paths available")
+        i = self.addition(np.flatnonzero(eligible), prefer_degree)
         self.edit(i,1)
         return i
+
+    def removable(self, groups=()):
+        removable = self.selected.copy()
+        for group in groups:
+            active = group[self.selected[group]]
+            if len(active) == 1:
+                removable[active] = False
+        return removable
+
+    def removal(self, candidates):
+        if self.relaxed:
+            counts = self.blocked[candidates]
+            candidates = candidates[counts == counts.max()]
+        return candidates[np.argmin(self.loss[candidates])]
 
     def exchange(self,limit,groups=()):
         swaps=0
         for _ in range(limit):
-            removable=self.selected.copy()
-            for group in groups:
-                active=group[self.selected[group]]
-                if len(active)==1:
-                    removable[active]=False
+            removable=self.removable(groups)
             if not removable.any():
                 break
-            i=np.argmin(np.where(removable,self.loss,np.inf))
+            i = self.removal(np.flatnonzero(removable))
             self.edit(i,-1)
-            j=np.argmax(np.where(self.selected,-np.inf,self.gain))
-            if self.gain[j]<=self.gain[i]+1e-7:
+            j = self.addition(np.flatnonzero(self.eligible()))
+            conflict_delta = self.blocked[j] - self.blocked[i] if self.relaxed else 0
+            if conflict_delta > 0 or (conflict_delta == 0 and self.gain[j] <= self.gain[i] + 1e-7):
                 self.edit(i,1)
                 break
             self.edit(j,1)
             swaps+=1
         return swaps
 
+    def group_exchange(self, groups=()):
+        """Replace two strokes using the exact coupled gain of two additions."""
+        if self.pairs is None:
+            return False
+        a,b = self.pairs.T
+        removable = self.removable(groups)
+        if removable.sum() < 2:
+            return False
+        i = self.removal(np.flatnonzero(removable))
+        loss = self.loss[i]
+        removed_conflicts = self.blocked[i] if self.relaxed else 0
+        self.edit(i, -1)
+        removable = self.removable(groups)
+        if not removable.any():
+            self.edit(i, 1)
+            return False
+        j = self.removal(np.flatnonzero(removable))
+        loss += self.loss[j]
+        if self.relaxed:
+            removed_conflicts += self.blocked[j]
+        self.edit(j, -1)
+
+        eligible = self.eligible()
+        valid = eligible[a] & eligible[b]
+        keep_removed = True
+        if valid.any():
+            # Both strokes can cover the same target. The second then earns the
+            # next marginal reward instead of receiving first-pass credit twice.
+            reduced = self.marginal[(self.count+1).clip(0,3)] - self.marginal[self.count.clip(0,3)]
+            overlap = self.pair_overlap @ (self.weights * reduced)
+            gains = self.gain[a] + self.gain[b] + self.bonuses + overlap
+            conflict_delta = np.zeros(len(a), dtype=int)
+            if self.relaxed:
+                conflict_delta = self.blocked[a] + self.blocked[b] - removed_conflicts
+                valid &= conflict_delta == conflict_delta[valid].min()
+            pair = np.argmax(np.where(valid, gains, -np.inf))
+            if conflict_delta[pair] < 0 or (conflict_delta[pair] == 0 and gains[pair] > loss + 1e-7):
+                self.edit(a[pair], 1)
+                self.edit(b[pair], 1)
+                keep_removed = False
+        if keep_removed:
+            self.edit(i, 1)
+            self.edit(j, 1)
+        return not keep_removed
+
+    def conflict_count(self):
+        return 0 if self.blocked is None else self.blocked[self.selected].sum() // 2
+
     def score(self):
         utility=np.array([0,1,1.18,1.215])
-        return self.weights@utility[self.count.clip(0,3)] + self.linear[self.selected].sum()
+        value = self.weights@utility[self.count.clip(0,3)] + self.linear[self.selected].sum()
+        return value if self.relation is None else value + .5 * self.relation[self.selected].sum()
 
 
 def budget_series(matrix, weights, fine, continuity, costs, tooth_detail, profile, maximum,
-                  distribution=None, fade="off", face_groups=()):
+                  distribution=None, fade="off", face_groups=(), contours=None, group_contours=True):
     if fade != "off":
         matrix = sparse.hstack([matrix, distribution.region_matrix], format="csr")
+
+    if contours is not None and contours.coverage is not None:
+        matrix = sparse.hstack([matrix, contours.coverage], format="csr")
+    pair_overlap = None
+    if contours is not None and group_contours and len(contours.pairs):
+        a,b = contours.pairs.T
+        pair_overlap = matrix[a].multiply(matrix[b]).tocsr()
+
+    def new_search(w, linear):
+        return Search(matrix, w, linear, contours=contours, pair_overlap=pair_overlap)
+
+    def rebuilt(w, linear, count, required):
+        for prefer_degree in (False, True):
+            candidate = new_search(w, linear)
+            try:
+                for _ in range(count):
+                    candidate.add(required, prefer_degree)
+            except ContourCapacityError:
+                if contours is None:
+                    raise
+            else:
+                return candidate
+        # Saturated pools can demand more slots than there are mutually
+        # exclusive traces. Keep required coverage and prefer fewer conflicts
+        # before the drawing score, even during subsequent exchanges.
+        candidate.relaxed = True
+        for _ in range(count - candidate.selected.sum()):
+            candidate.add(required)
+        return candidate
 
     def terms(n):
         density=1-np.exp(-n/170)
@@ -218,25 +356,40 @@ def budget_series(matrix, weights, fine, continuity, costs, tooth_detail, profil
             linear = linear - amount * strength * distribution.regional_cost
             if strength > 1:
                 linear -= amount * (strength - 1) * distribution.secondary_cost
+        if contours is not None:
+            linear = linear + contours.unary
+            if contours.coverage_weights is not None:
+                # A sparse drawing needs the strongest distinct observed arcs
+                # first. Additional marks have more freedom at larger counts.
+                priority = .32 + .68 * np.exp(-n / 120)
+                w = np.r_[w, priority * contours.coverage_weights]
         return w,linear
     # Independent sparse anchors can replace the incoming composition. Carry other budgets
     # forward as warm starts, permitting exact single exchanges at every integer count.
     anchors={10,20,30,50,75,100,150,256,512,750,1000}
     w,linear=terms(1)
-    state=Search(matrix,w,linear)
+    state=new_search(w,linear)
     views={}
     for n in range(1,maximum+1):
         w,linear=terms(n)
         state.refresh(w,linear)
         required = face_groups[:n]
-        state.add(required)
+        try:
+            state.add(required)
+        except ContourCapacityError:
+            # Earlier counts may have spent a slot on a conflicting alternative
+            # before this budget's required group became active.
+            state = rebuilt(w, linear, n, required)
         state.exchange(3,required)
+        if pair_overlap is not None and (n <= 64 or n % 4 == 0 or n in anchors):
+            state.group_exchange(required)
         if n in anchors:
-            candidate=Search(matrix,w,linear)
-            for _ in range(n):
-                candidate.add(required)
+            candidate=rebuilt(w,linear,n,required)
             candidate.exchange(12,required)
-            if candidate.score()>state.score()+1e-8:
-                state=candidate
+            candidate.group_exchange(required)
+            less_conflicted = candidate.conflict_count() < state.conflict_count()
+            equally_conflicted = candidate.conflict_count() == state.conflict_count()
+            if less_conflicted or (equally_conflicted and candidate.score() > state.score() + 1e-8):
+                state = candidate
         views[n]=np.flatnonzero(state.selected).tolist()
     return views

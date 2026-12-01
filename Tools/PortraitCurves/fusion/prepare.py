@@ -72,6 +72,26 @@ def paths(file, extent):
     return lines
 
 
+def channel_plates(raw, crop):
+    """Return person-matted RGB channels, posterized luminance and a median stencil."""
+    w, h = raw["width"], raw["height"]
+    person = raw.get("personMask") or {}
+    alpha = np.asarray(person["alpha"]).reshape(h,w) if person.get("status") == "applied" and person.get("alpha") is not None else np.ones((h,w))
+    with Image.open(crop) as image:
+        rgb = np.asarray(image.convert("RGB").resize((w,h),Image.Resampling.BOX)) / 255
+    raw_gray = np.asarray(raw["luminance"]).reshape(h,w)
+    gray = np.clip(1 - (1 - raw_gray) / np.maximum(.00001,alpha), 0, 1)
+    foreground = gray[alpha > .75]
+    if not foreground.size:
+        foreground = gray[alpha > .5]
+    if not foreground.size:
+        foreground = gray.ravel()
+    images = {k: rgb[:,:,i] for i,k in enumerate(("red","green","blue"))}
+    images.update(poster=np.rint(gaussian_filter(gray,1)*3)/3,
+                  stencil=(gray > np.median(foreground)).astype(float))
+    return {k:1-alpha*(1-v) for k,v in images.items()}
+
+
 def extra_banks(docs, src, pack, dest):
     """Supply channel and broad tone transforms for crops outside the 16-plate archive."""
     probe = docs / "Portrait-Drawing-History-2026-11-23/method/flow-probe"
@@ -86,25 +106,9 @@ def extra_banks(docs, src, pack, dest):
         raw = read(tmp / "raw.json")
         crop = raw["analysisGeometry"]["crop"]
         assert [crop[x] for x in ["x", "y", "width", "height"]] == src["crop_xywh"]
-        w, h = raw["width"], raw["height"]
-        alpha = np.array(raw["personMask"]["alpha"]).reshape(h, w)
-        rgb = (
-            np.asarray(
-                Image.open(pack / "crop.png")
-                .convert("RGB")
-                .resize((w, h), Image.Resampling.BOX)
-            )
-            / 255
-        )
-        raw_g = np.array(raw["luminance"]).reshape(h, w)
-        g = np.clip(1 - (1 - raw_g) / np.maximum(0.00001, alpha), 0, 1)
-        images = {k: rgb[:, :, i] for i, k in enumerate(["red", "green", "blue"])}
-        images.update(
-            poster=np.rint(gaussian_filter(g, 1) * 3) / 3,
-            stencil=(g > np.median(g[alpha > 0.75])).astype(float),
-        )
+        images = channel_plates(raw, pack / "crop.png")
         for k, image in images.items():
-            raw["luminance"] = (1 - alpha * (1 - image)).ravel().tolist()
+            raw["luminance"] = image.ravel().tolist()
             save(tmp / "edit.json", raw)
             subprocess.run(
                 [

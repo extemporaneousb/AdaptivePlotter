@@ -216,7 +216,7 @@ def build_case(args):
             "profiles":profiles,"fadeHalfLives":{k:HALF_LIVES[k] for k in ("off","gradual","quick")},"allocationHash":allocation_hash,"bankHash":bank_hash,"inputBank":rec["bankHash"],"candidates":len(qs)}
 
 
-def write_views(photo,folder,groups,distance,qs,sources,extent,pid,required,settings):
+def write_views(photo,folder,groups,distance,qs,sources,extent,pid,required,settings,contours=None,group_contours=True):
     data=describe(photo,qs,sources,groups,distance)
     matrix,w,fine,length,continuity,cost,tooth=data
     maximum=min(MAXIMUM,len(qs))
@@ -228,11 +228,12 @@ def write_views(photo,folder,groups,distance,qs,sources,extent,pid,required,sett
         "face": np.round(allocation.face_mm, 4).tolist(), "nose": np.round(allocation.nose_mm, 4).tolist()
     })
     profiles = {}
+    options = dict(contours=contours, group_contours=group_contours) if contours is not None else {}
     for profile in PROFILES:
         for fade in settings:
             key = profile if fade == "off" else f"{profile}-{fade}"
             views = budget_series(matrix, w, fine, continuity, cost, tooth, profile, maximum,
-                                  allocation, fade, required)
+                                  allocation, fade, required, **options)
             assert all(len(ids) == n and len(set(ids)) == n for n, ids in views.items())
             profiles[key] = compressed(folder/(key+".json.gz"), views)
             print(pid, key, maximum, flush=True)

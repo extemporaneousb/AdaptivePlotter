@@ -20,6 +20,23 @@ def pack(value):
     return json.dumps(value,separators=(",",":")).encode()
 
 
+def native_paths(paths, extent):
+    # A bank vertex exactly on a fractional field edge may round outwards when
+    # stored in integer micrometres. The native program validates the exact field.
+    rounded = [round(mm * 1000) for mm in extent]
+    limits = [um - int(um / 1000 > mm) for um, mm in zip(rounded, extent)]
+    result = []
+    for path in paths:
+        corrected = []
+        for i, value in enumerate(path):
+            axis = i % 2
+            if not 0 <= value <= rounded[axis]:
+                raise ValueError("Bank vertex lies outside its drawing field")
+            corrected.append(min(value, limits[axis]))
+        result.append(corrected)
+    return result
+
+
 class Review:
     def __init__(self, root, state, native):
         self.root=root
@@ -62,8 +79,8 @@ class Review:
     def retain(self,pid,profile,n):
         bank=self.bank(pid)
         ids=self.views(pid,profile)[str(n)]
-        paths=[bank["paths"][i] for i in ids]
         extent=bank["extent"]
+        paths=native_paths([bank["paths"][i] for i in ids],extent)
         geom=hashlib.sha256(pack([extent,paths])).hexdigest()
         root=self.state/"drawings"
         root.mkdir(exist_ok=True)

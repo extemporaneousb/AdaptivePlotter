@@ -161,7 +161,7 @@ def spline(knots):
     return np.concatenate([pts.reshape(-1, 2), knots[-1:]])
 
 
-def select(case, outputs, budget, noise=None):
+def select(case, outputs, budget, noise=None, *, length_reference=None):
     scores, edit, curves = outputs
     order = np.argsort(-(scores if noise is None else scores + noise), kind="stable")
     # Each budget has the same length distribution across arms, taken from the
@@ -172,7 +172,7 @@ def select(case, outputs, budget, noise=None):
     geometry = np.where(edited[:, None, None], curves, anchors)
     geometry = np.clip(geometry, 0, case.extent.numpy())
     lengths = np.linalg.norm(np.diff(geometry, axis=1), axis=-1).sum(1)
-    target = case.pairs[0][1]
+    target = case.pairs[0][1] if length_reference is None else length_reference
     base_len = np.linalg.norm(np.diff(target, axis=1), axis=-1).sum(1)
     bounds = np.array([2.0, 5.0, 12.0, 25.0])
     bins = np.searchsorted(bounds, lengths)
@@ -220,28 +220,30 @@ def select(case, outputs, budget, noise=None):
     return chosen, edited, geometry
 
 
-def render(case, outputs, budget, dest, native, noise=None):
-    if not 1 <= budget <= 2000:
-        raise ValueError("native budget must be between 1 and 2000")
-    ids, edited, geometry = select(case, outputs, budget, noise)
+def selected_paths(case, ids, edited, geometry):
+    """Materialize the same bounded micrometre geometry for exports and proposal sources."""
     extent = case.extent.numpy()
-    lines = []
-    actions = []
-    kept = []
     for i in ids:
-        action = (
-            "add" if i >= len(case.offsets) - 1 else "redraw" if edited[i] else "copy"
-        )
+        action = "add" if i >= len(case.offsets) - 1 else "redraw" if edited[i] else "copy"
         p = case.original(i) if action == "copy" else spline(geometry[i])
-        # Native interchange uses top-left coordinates and integer micrometres.
         xy = np.minimum(
             np.maximum(np.rint(1000 * p), 0), np.floor(1000 * extent.astype(float))
         ).astype(int)
         xy = xy[np.r_[True, np.any(np.diff(xy, axis=0), axis=1)]]
         if len(xy) >= 2:
-            lines.append(xy.ravel().tolist())
-            actions.append(action)
-            kept.append(i)
+            yield int(i), action, xy
+
+
+def render(case, outputs, budget, dest, native, noise=None):
+    if not 1 <= budget <= 2000:
+        raise ValueError("native budget must be between 1 and 2000")
+    ids, edited, geometry = select(case, outputs, budget, noise)
+    extent = case.extent.numpy()
+    lines, actions, kept = [], [], []
+    for i, action, xy in selected_paths(case, ids, edited, geometry):
+        lines.append(xy.ravel().tolist())
+        actions.append(action)
+        kept.append(i)
     dest.mkdir(parents=True, exist_ok=True)
     payload = json.dumps([extent.tolist(), lines], separators=(",", ":")).encode()
     h = hashlib.sha256(payload).hexdigest()

@@ -40,7 +40,7 @@ def extract(inputs, documents, torch_python, artist, cache):
     run([torch_python,HERE/'fresh_bank.py','encode',inputs,cache],check=True)
 
 
-def scene_case(args, observed_features=False):
+def scene_case(args, observed_features=False, contour_mode="off", reference_tool=None):
     inputs,stage,docs,torch_python,rec,vision,parse=args
     cv2.setNumThreads(1)
     key=rec['id']
@@ -103,9 +103,27 @@ def scene_case(args, observed_features=False):
         with np.load(case/'head.npz') as out:
             bank=[('artist bank',q) for q in np.split(out['points'],out['offsets'][1:-1])]
         flow=[('regional flow',q) for name in ('native','rich') for q in families[name]]
+        reference_info = {}
+        contours = None
+        if contour_mode != "off":
+            from reference_curves import reference_curves
+            reference_tool = reference_tool or docs/'Portrait Artist Matrix 2026-11-29/method/matrix-flow'
+            references, reference_info = reference_curves(
+                reference_tool, torch_python, temp, crop, parsed, grid, extent, weights, dest)
+            for family, paths in references.items():
+                bank.extend(("reference/"+family, q) for q in paths)
         qs,sources=candidate_bank(photo,extent,outline,distance,flow,bank)
+        if contour_mode in ("support", "joint"):
+            from contour_support import prepare
+            contours = prepare(photo, qs, references)
+            support_record = pack(dict(unary=contours.unary.tolist(), pairs=contours.pairs.tolist(),
+                                       bonuses=contours.bonuses.tolist(),
+                                       witnessedCorners=contours.corner_pairs.tolist(),
+                                       coverageTargets=int(contours.coverage.shape[1])))
+            (dest/'contour-support.json').write_bytes(support_record)
+            reference_info['supportSHA256'] = digest(support_record)
         required=face_groups(photo,sources)
-        profiles,bh,ah,maxn=write_views(photo,dest,groups,distance,qs,sources,extent,key,required,HALF_LIVES)
+        profiles,bh,ah,maxn=write_views(photo,dest,groups,distance,qs,sources,extent,key,required,HALF_LIVES,contours,contour_mode=="joint")
         region={'faces':[dict(bbox=v.bbox,regions={n:p.tolist() for n,p in v.regions.items()}) for v in photo.face_views],
                 'required': [ids.tolist() for ids in required],
                 'sceneEdges':sum(name=='scene edge' for name,_ in photo.observed),
@@ -115,14 +133,14 @@ def scene_case(args, observed_features=False):
     return dict(id=key,title=rec['title'],source=rec['photo_sha256'],crop=crop_hash,cropXYWH=[x,y,w,h],
                 artist=digest(weights.read_bytes()),encoder=enc['checkpointSHA256'],maximum=maxn,
                 profiles=profiles,fadeHalfLives=HALF_LIVES,allocationHash=ah,bankHash=bh,
-                observedFeatures=observed_features,faceCount=len(photo.face_views),candidates=len(qs),previous=rec.get('previous'))
+                contourMode=contour_mode,reference=reference_info,observedFeatures=observed_features,faceCount=len(photo.face_views),candidates=len(qs),previous=rec.get('previous'))
 
 
-def build(inputs, output, docs, torch_python, observed_features=False):
+def build(inputs, output, docs, torch_python, observed_features=False, contour_mode="off", reference_tool=None):
     if output.exists():
         raise FileExistsError(output)
     sources=['build.py','build_scene.py','compose.py','portrait.py','scene.py','distribution.py','lighting.py',
-             'fresh_bank.py','eyewear.py','mouth.py','../encode.py','../fusion/artist.py','../fusion/prepare.py']
+             'serve.py','reference_curves.py','contour_support.py','fresh_bank.py','eyewear.py','mouth.py','../encode.py','../fusion/artist.py','../fusion/prepare.py']
     source_hashes={k:digest((HERE/k).read_bytes()) for k in sources}
     records=read(inputs/'manifest.json')
     ids=[r['id'] for r in records]
@@ -136,14 +154,14 @@ def build(inputs, output, docs, torch_python, observed_features=False):
         stage.mkdir()
         jobs=[(inputs,stage,docs,torch_python,r,vision[r['id']],parses[r['id']]) for r in records]
         with ProcessPoolExecutor(max_workers=3) as pool:
-            catalog=list(pool.map(partial(scene_case, observed_features=observed_features),jobs))
+            catalog=list(pool.map(partial(scene_case, observed_features=observed_features, contour_mode=contour_mode, reference_tool=reference_tool),jobs))
         for file in ['index.html','app.js','style.css','serve.py','Start Review.command']:
             shutil.copy2(HERE/file,stage/file)
         (stage/'catalog.json').write_bytes(pack(catalog))
         if any(digest((HERE/k).read_bytes())!=v for k,v in source_hashes.items()):
             raise RuntimeError('Generator code changed during the build')
         (stage/'model.json').write_bytes(pack(dict(penWidthMM=.4,profiles=PROFILES,fadeHalfLives=HALF_LIVES,
-            repeatMultipliers=REPEAT_MULTIPLIER,observedFeatures=observed_features,code=source_hashes)))
+            repeatMultipliers=REPEAT_MULTIPLIER,observedFeatures=observed_features,contourMode=contour_mode,code=source_hashes)))
         stage.rename(output)
 
 
@@ -157,8 +175,11 @@ if __name__=='__main__':
     parser.add_argument('--encoder-cache',type=Path,default=Path.home()/'Library/Caches/PortraitArtistReview/dinov2-vits14-7764ea0')
     parser.add_argument('--observed-features',action='store_true',
                         help='Use photographed spectacle-rim and mouth-aperture evidence when composing faces.')
+    parser.add_argument('--contour-mode',choices=('off','pool','support','joint'),default='off',
+                        help='Add raw Flow and frozen fusion proposals, then optionally score agreement and contour groups.')
+    parser.add_argument('--reference-tool',type=Path,help='Path to the native matrix-flow research executable.')
     args=parser.parse_args()
     if args.extract:
         artist=Path(read(args.documents/'Portrait-Body-Review-2026-11-22/settings.json')['artist'])
         extract(args.inputs,args.documents,args.torch_python,artist,args.encoder_cache)
-    build(args.inputs.resolve(),args.output.resolve(),args.documents.resolve(),args.torch_python,args.observed_features)
+    build(args.inputs.resolve(),args.output.resolve(),args.documents.resolve(),args.torch_python,args.observed_features,args.contour_mode,args.reference_tool)

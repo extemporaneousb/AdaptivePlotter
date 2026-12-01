@@ -7,9 +7,17 @@ from scipy import sparse
 from compose import budget_series
 from lighting import normalized_skin, correct_enclosed_arm
 from scene import visible_paths
+from serve import native_paths
 
 
 class CropSceneTests(unittest.TestCase):
+    def test_native_export_of_fractional_field_edge(self):
+        path = [[0, 0, 102576, 100000]]
+        self.assertEqual(native_paths(path,[102.57576,100]), [[0,0,102575,100000]])
+        self.assertEqual(path, [[0,0,102576,100000]])
+        with self.assertRaises(ValueError):
+            native_paths([[0,0,102577,100000]],[102.57576,100])
+
     def test_face_lighting_preserves_surroundings_eye_and_opaque_insert(self):
         yy,xx=np.mgrid[:180,:180]
         face=(xx-90)**2+(yy-90)**2<70**2
