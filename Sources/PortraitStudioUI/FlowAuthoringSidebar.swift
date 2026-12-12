@@ -19,6 +19,11 @@ package struct FlowAuthoringSidebar: View {
     self.retainedDrawing = retainedDrawing; self.retainedPhoto = retainedPhoto; self.retainedSelected = retainedSelected
     self.retainedName = retainedName; self.retainedSelectionValidated = retainedSelectionValidated
   }
+  @AppStorage("portraitNavigator.thumbnailSize") private var storedThumbnailSize = 96.0
+  private var thumbnailSize: CGFloat { CGFloat(min(160, max(48, storedThumbnailSize.isFinite ? storedThumbnailSize : 96))) }
+  @State private var drawingCounts: [PhotoRef: Int] = [:]
+  @State private var countFailure: String?
+  @State private var countLoadEpoch: UInt64 = 0
   @State private var expansion = FlowExplorationExpansion()
   @State private var groupByDate = false
   @State private var hierarchical = false
@@ -36,13 +41,14 @@ package struct FlowAuthoringSidebar: View {
     let rounds: [FlowPortfolioRound]
     let drawings: [FlowPortfolioCandidate]
     let populations: [PopulationSummary]
+    let memberCounts: [UUID: Int]
     let hierarchical: Bool
     let groupByDate: Bool
   }
   private var topology: Topology {
     .init(sources: model.document?.sources ?? [], rounds: hierarchical ? model.document?.rounds ?? [] : [],
       drawings: model.document?.candidates ?? [], populations: model.population.rounds,
-      hierarchical: hierarchical, groupByDate: groupByDate)
+      memberCounts: model.population.memberCounts, hierarchical: hierarchical, groupByDate: groupByDate)
   }
   private var photoReferences: Set<PhotoRef> {
     var refs = Set(model.document?.sources.compactMap(\.photo) ?? [])
@@ -50,10 +56,35 @@ package struct FlowAuthoringSidebar: View {
     if let retainedPhoto { refs.insert(retainedPhoto) }
     return refs
   }
+  private struct CountKey: Equatable {
+    let photos: Set<PhotoRef>
+    let excluded: Set<DrawingRef>
+    let counterpartReferences: Set<DrawingRef>
+    let retentionRevision: UInt64
+    let selectedDrawing: DrawingRef?
+  }
+  private func retainedExclusions(_ photo: PhotoRef) -> Set<DrawingRef> {
+    let counterparts = model.presentationIndex?.latestRetainedDrawingsByPhoto[photo] ?? [:]
+    return Set(counterparts.compactMap { id, reference in
+      if retainedPhoto == photo, retainedDrawing == reference { return nil }
+      return model.candidateUnavailableReasons[id] != nil
+        || (model.candidate?.id == id && model.candidateLoadError != nil) ? nil : reference
+    })
+  }
+  private var countKey: CountKey {
+    let references = photoReferences.union(photos.map(\.reference))
+    return .init(photos: references, excluded: references.reduce(into: Set<DrawingRef>()) {
+      $0.formUnion(retainedExclusions($1))
+    }, counterpartReferences: references.reduce(into: Set<DrawingRef>()) { result, photo in
+      // An unavailable legacy candidate is deliberately not excluded above.
+      // Its newly saved revision must still invalidate the retained total.
+      result.formUnion(model.presentationIndex?.latestRetainedDrawingsByPhoto[photo]?.values.map { $0 } ?? [])
+    }, retentionRevision: model.population.retentionRevision, selectedDrawing: retainedDrawing)
+  }
   private var selectedNode: FlowExplorationTree.ID? {
     if retainedDrawing != nil { return retainedPhoto.map(FlowExplorationTree.ID.retained) }
     if model.stage == .explore {
-      if hierarchical, let generation = model.population.sheet?.record.summary, generation.photo == model.currentPhotoRef {
+      if let generation = model.population.sheet?.record.summary, generation.photo == model.currentPhotoRef {
         return .population(generation.id)
       }
       // Source adoption can restore an old Flow candidate. It is not the
@@ -136,7 +167,22 @@ package struct FlowAuthoringSidebar: View {
           .keyboardShortcut("g", modifiers: [.command, .option])
           .accessibilityIdentifier("flowAuthoring.groupByDate")
       }.toggleStyle(.button).controlSize(.small).padding(.horizontal, 12)
+      HStack(spacing: 8) {
+        Image(systemName: "photo").foregroundStyle(.secondary).accessibilityHidden(true)
+        Slider(value: $storedThumbnailSize, in: 48...160, step: 8)
+          .accessibilityLabel("Navigator thumbnail size")
+          .accessibilityIdentifier("flowAuthoring.thumbnailSize")
+          .help("Resize navigator thumbnails")
+        Image(systemName: "photo.fill").foregroundStyle(.secondary).accessibilityHidden(true)
+      }.controlSize(.small).padding(.horizontal, 14)
       Divider()
+      if let countFailure {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(countFailure).font(.caption).foregroundStyle(.orange)
+          Button("Reload drawing counts") { Task { await loadDrawingCounts(countKey) } }
+            .buttonStyle(.borderless)
+        }.padding(.horizontal, 10)
+      }
       if retainedDrawing != nil, let error = model.error {
         Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 10)
       }
@@ -162,8 +208,13 @@ package struct FlowAuthoringSidebar: View {
         .accessibilityIdentifier("flowAuthoring.explorationTree")
         .onChange(of: topology, initial: true) { rebuildTree() }
         .onChange(of: selectedPath, initial: true) { _, path in
-          guard let target = path?.last,
-            expansion.reveal(target, in: tree, automaticIntent: model.navigationIntentRevision) else { return }
+          guard let target = path?.last else { return }
+          if case .population = target {
+            // Generating or selecting a generation cannot open a closed Photo.
+            guard tree.rows(expanded: expansion.expanded).contains(where: { $0.id == target }) else { return }
+          } else {
+            guard expansion.reveal(target, in: tree, automaticIntent: model.navigationIntentRevision) else { return }
+          }
           let disclosure = expansion.collapseRevision
           Task {
             await Task.yield()
@@ -174,6 +225,7 @@ package struct FlowAuthoringSidebar: View {
       }
     }.padding(.top, 10)
       .task(id: photoReferences) { await loadPhotos() }
+      .task(id: countKey) { await loadDrawingCounts(countKey) }
       .onDisappear { model.invalidatePhotoAcquisition() }
       .sheet(item: $renaming) { target in
         FlowAuthoringNameEditor(name: target.name, changed: { name in
@@ -188,27 +240,27 @@ package struct FlowAuthoringSidebar: View {
         .font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 8)
     } else if case .retained(let ref) = row.node.value, let library = model.drawingLibrary, let retainedSelected {
       let counterparts = model.presentationIndex?.latestRetainedDrawingsByPhoto[ref] ?? [:]
-      let navigable: [DrawingRef] = counterparts.compactMap { id, reference in
-        model.candidateUnavailableReasons[id] != nil || (model.candidate?.id == id && model.candidateLoadError != nil)
-          ? nil : reference
-      }
       FlowRetainedDrawingRows(library: library, photo: ref, selection: retainedPhoto == ref ? retainedDrawing : nil,
-        selectionValidated: retainedSelectionValidated, revisions: Set(counterparts.values), excluded: Set(navigable),
-        retentionRevision: model.population.retentionRevision, showsEmptyState: hierarchical,
-        editedName: retainedName, selected: { retainedSelected(ref, $0) })
+        selectionValidated: retainedSelectionValidated, revisions: Set(counterparts.values), excluded: retainedExclusions(ref),
+        retentionRevision: model.population.retentionRevision, showsEmptyState: false,
+        thumbnailSize: thumbnailSize, editedName: retainedName, selected: { retainedSelected(ref, $0) })
         .padding(.leading, indentation(row) + 24)
     } else {
       HStack(alignment: .center, spacing: 6) {
-        if !row.node.children.isEmpty {
+        if row.node.descendantDrawingCount > 0 {
           Button { expansion.toggle(row.node, intent: model.navigationIntentRevision) } label: {
-            Image(systemName: expansion.expanded.contains(row.id) ? "chevron.down" : "chevron.right")
-              .font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(.secondary)
-              .frame(width: 22, height: 38).contentShape(Rectangle())
+            Text((expansion.expanded.contains(row.id) ? "−" : "+") + String(row.node.descendantDrawingCount))
+              .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+              .foregroundStyle(Color.primary)
+              .padding(.horizontal, 6).padding(.vertical, 4)
+              .background(.quaternary, in: Capsule())
+              .frame(minWidth: 36, minHeight: 38).contentShape(Rectangle())
           }.buttonStyle(.plain)
-            .accessibilityLabel((expansion.expanded.contains(row.id) ? "Collapse " : "Expand ") + nodeTitle(row.node))
+            .accessibilityLabel((expansion.expanded.contains(row.id) ? "Collapse " : "Expand ") + nodeTitle(row.node) + ", \(row.node.descendantDrawingCount) drawings")
             .accessibilityIdentifier("flowAuthoring.disclosure." + nodeKey(row.id))
-        } else { Color.clear.frame(width: 22, height: 1).accessibilityHidden(true) }
+        } else if case .drawing = row.node.value {
+          Color.clear.frame(width: 8, height: 1).accessibilityHidden(true)
+        } else { Color.clear.frame(width: 36, height: 1).accessibilityHidden(true) }
         nodeButton(row.node)
       }.padding(.leading, indentation(row))
     }
@@ -229,7 +281,7 @@ package struct FlowAuthoringSidebar: View {
           if let library = model.drawingLibrary {
             DrawingLibraryThumbnail(library: library, source: .photo(photo.reference), maximumDimension: 560)
           } else { Image(systemName: "photo").foregroundStyle(.secondary) }
-        }.frame(maxWidth: .infinity).frame(height: 156).contentShape(Rectangle())
+        }.frame(width: thumbnailSize, height: thumbnailSize).contentShape(Rectangle())
           .clipShape(RoundedRectangle(cornerRadius: 8))
           .overlay {
             if (retainedPhoto ?? model.currentPhotoRef) == photo.reference {
@@ -249,6 +301,9 @@ package struct FlowAuthoringSidebar: View {
             .foregroundStyle(Color.accentColor).frame(width: 20)
           VStack(alignment: .leading, spacing: 2) {
             Text(generation.title).lineLimit(2)
+            if let count = model.population.memberCounts[generation.id] ?? generation.memberCount {
+              Text("\(count) drawings").font(.caption).foregroundStyle(.secondary)
+            }
             Text(generation.createdAt.formatted(date: .abbreviated, time: .standard))
               .font(.caption).foregroundStyle(.secondary)
           }
@@ -270,7 +325,7 @@ package struct FlowAuthoringSidebar: View {
         Task { await openRound(round) }
       } label: {
         HStack(spacing: 10) {
-          FlowRoundThumbnail(model: model, round: round).frame(width: 76, height: 76)
+          FlowRoundThumbnail(model: model, round: round).frame(width: thumbnailSize, height: thumbnailSize)
           VStack(alignment: .leading, spacing: 3) {
             Text(model.roundName(round)).fontWeight(selectedNode == node.id ? .semibold : .regular)
             Text("\(round.candidateIDs.count) drawings" + (round.status == .generating ? " · generating" : ""))
@@ -285,17 +340,19 @@ package struct FlowAuthoringSidebar: View {
       Button {
         Task { await openDrawing(candidate) }
       } label: {
-        HStack(spacing: 10) {
-          FlowCandidateThumbnail(model: model, candidate: candidate).frame(width: 72, height: 76)
-          VStack(alignment: .leading, spacing: 3) {
-            Text(model.drawingName(candidate)).lineLimit(2)
-            if model.candidateUnavailableReason(candidate) != nil { Text("Preview only").font(.caption).foregroundStyle(.secondary) }
-            else if let edit = model.presentationIndex?.latestPrunes[candidate.id] {
-              Text("\(edit.removedIndices.count) removed" + (edit.action == .completeTarget ? " · target" : "")).font(.caption).foregroundStyle(.secondary)
-            }
+        let thumbnail = FlowCandidateThumbnail(model: model, candidate: candidate)
+          .frame(width: thumbnailSize, height: thumbnailSize)
+        let caption = VStack(alignment: .leading, spacing: 3) {
+          Text(model.drawingName(candidate)).lineLimit(2)
+          if model.candidateUnavailableReason(candidate) != nil { Text("Preview only").font(.caption).foregroundStyle(.secondary) }
+          else if let edit = model.presentationIndex?.latestPrunes[candidate.id] {
+            Text("\(edit.removedIndices.count) removed" + (edit.action == .completeTarget ? " · target" : "")).font(.caption).foregroundStyle(.secondary)
           }
-          Spacer(minLength: 0)
-        }.padding(5).contentShape(Rectangle())
+        }
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 10) { thumbnail; caption.fixedSize(horizontal: true, vertical: false) }
+          VStack(alignment: .leading, spacing: 5) { thumbnail; caption }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(5).contentShape(Rectangle())
           .background(selectedNode == node.id ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 5))
       }.buttonStyle(.plain).disabled(!model.canNavigateExploration || model.candidateUnavailableReason(candidate) != nil)
         .accessibilityIdentifier("flowAuthoring.drawing." + candidate.id.uuidString)
@@ -326,8 +383,21 @@ package struct FlowAuthoringSidebar: View {
   }
   private func rebuildTree() {
     tree = .init(photos: photos, document: model.document, groupByDate: groupByDate,
-      hierarchical: hierarchical, includesRetainedDrawings: retainedSelected != nil, populations: model.population.rounds)
+      hierarchical: hierarchical, includesRetainedDrawings: retainedSelected != nil, populations: model.population.rounds,
+      populationMemberCounts: model.population.memberCounts, retainedDrawingCounts: drawingCounts)
     expansion.reconcile(in: tree)
+  }
+  private func loadDrawingCounts(_ key: CountKey) async {
+    countLoadEpoch &+= 1; let epoch = countLoadEpoch
+    do {
+      guard let library = model.drawingLibrary else { return }
+      let next = try await library.drawingCountsByPhoto(Array(key.photos), excluding: key.excluded)
+      guard !Task.isCancelled, epoch == countLoadEpoch, key == countKey else { return }
+      drawingCounts = next; countFailure = nil; rebuildTree()
+    } catch is CancellationError { }
+    catch {
+      if !Task.isCancelled, epoch == countLoadEpoch { countFailure = "Drawing counts unavailable: " + error.localizedDescription }
+    }
   }
   private func loadPhotos(more: Bool = false) async {
     photoLoadEpoch &+= 1; let epoch = photoLoadEpoch

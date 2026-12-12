@@ -1881,11 +1881,22 @@ does not consume pending feedback.
 Population studies compare mark families or hold all but one class of strokes
 constant. Inspection, crop changes and reopening history supply no artistic
 judgment. A parent vote or comparison determines reproductive selection.
-Unanswered items stay unknown. Recombination preserves whole ordered lines,
-and mutations can recruit unused lines from the same pool. Bounded automatic
-rounds preserve multiple styles under a fixed proxy. An optional local preference
-adjustment learns only from eligible human evidence. Neither proxy nor learned
-utility establishes artistic quality. Navigation supersedes stale rendering.
+Unanswered items stay unknown. Recombination and mutation use only whole
+lines from the selected parents. A single parent permits thinning alone.
+A bounded display clock advances through ranked descendants until paused,
+interrupted or at its step limit. Human votes alone supply training evidence.
+The optional local utility ranks automatic candidates when informative.
+Otherwise the fixed proxy ranks candidates. Neither establishes artistic quality.
+Navigation supersedes stale rendering and automatic playback.
+
+A new population uses one opaque pen and a single field-space width. Review and
+retention require compatible, nondegenerate geometry. Historical unverified
+pools remain available for inspection and reframing. For population Drawing
+provenance the physical run owner checks exact serialized geometry at approved
+scale against the connected runtime's captured axis configuration. It refuses
+missing resolution or strokes spanning less than a full motor step on both
+axes. This veto grants no motion authority and implies no physical ink result.
+Nominal paper-space pen width remains optional.
 
 Earlier Flow authoring records keep their original storage semantics.
 A count/byte-bounded RAM hot tier

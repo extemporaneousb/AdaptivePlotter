@@ -11,6 +11,7 @@ struct FlowRetainedDrawingRows: View {
   let excluded: Set<DrawingRef>
   let retentionRevision: UInt64
   let showsEmptyState: Bool
+  var thumbnailSize: CGFloat = 76
   let editedName: (DrawingRef) -> String?
   let selected: (DrawingLibraryEntry) -> Void
   @State private var entries: [DrawingLibraryEntry] = []
@@ -54,7 +55,7 @@ struct FlowRetainedDrawingRows: View {
   private func drawingRow(_ reference: DrawingRef, title: String?) -> some View {
     let name = editedName(reference) ?? title ?? ""
     return HStack(spacing: 10) {
-      DrawingLibraryThumbnail(library: library, source: .drawing(reference)).frame(width: 72, height: 76)
+      DrawingLibraryThumbnail(library: library, source: .drawing(reference)).frame(width: thumbnailSize, height: thumbnailSize)
       Text(name.isEmpty ? "Saved drawing" : name).lineLimit(2)
       Spacer(minLength: 0)
     }.padding(5).contentShape(Rectangle())

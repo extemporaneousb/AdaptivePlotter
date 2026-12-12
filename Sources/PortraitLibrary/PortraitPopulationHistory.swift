@@ -13,9 +13,15 @@ package struct PopulationSummary: Identifiable, Codable, Equatable, Sendable {
   package let options: PortraitAnalysisOptions
   package let root: UUID
   package let depth: Int
+  package let memberCount: Int?
+  // Absent in older records. A clock-selected parent never creates a vote.
+  package let breeders: [UUID]?
+  package let automatic: Bool?
+  package let selectionModel: String?
 
   package init(id: UUID, photo: PhotoRef, title: String, previous: UUID?, createdAt: Date,
-    options: PortraitAnalysisOptions = .init(), depth: Int = 0, root: UUID? = nil) {
+    options: PortraitAnalysisOptions = .init(), depth: Int = 0, root: UUID? = nil,
+    memberCount: Int? = nil, breeders: [UUID]? = nil, automatic: Bool? = nil, selectionModel: String? = nil) {
     self.id = id
     self.photo = photo
     self.title = title
@@ -23,6 +29,10 @@ package struct PopulationSummary: Identifiable, Codable, Equatable, Sendable {
     self.createdAt = createdAt
     self.options = options
     self.depth = depth
+    self.memberCount = memberCount
+    self.breeders = breeders
+    self.automatic = automatic
+    self.selectionModel = selectionModel
     self.root = root ?? id
   }
 }
@@ -90,27 +100,37 @@ package struct PopulationReview: Codable, Sendable {
   package func observations() throws -> [PortraitPreference.Observation] {
     try validate()
     let x = Dictionary(uniqueKeysWithValues: zip(offered, features))
-    var answered = Set<UUID>(), rows = [PortraitPreference.Observation]()
-    var direct = [UUID: PopulationVote]()
+    // Correct a relation by pair, independent of side order. A second
+    // comparison against a different opponent is additional evidence.
+    var rows = [PortraitPreference.Observation]()
+    var direct = [UUID: PopulationVote](), seen = Set<Set<UUID>>(), relabeled = Set<UUID>()
     for event in events.reversed() {
-      guard event.vote != .skip, event.vote != .save else { continue }
       let ids = event.targets
-      let fresh = ids.filter { !answered.contains($0) }
       switch event.vote {
-      case .preferFirst, .preferSecond:
-        let winner = event.vote == .preferFirst ? 0 : 1
-        let positive = ids[winner], negative = ids[1 - winner]
-        if (!answered.contains(positive) || direct[positive] == .parent)
-          && (!answered.contains(negative) || direct[negative] == .reject) {
+      case .skip, .save: continue
+      case .parent, .reject, .clear:
+        let id = ids[0]
+        guard direct[id] == nil, !relabeled.contains(id) else { continue }
+        direct[id] = event.vote
+        if event.vote == .parent { rows.append(.init(positive: x[id]!)) }
+        if event.vote == .reject { rows.append(.init(negative: x[id]!)) }
+      case .both, .neither, .preferFirst, .preferSecond:
+        guard seen.insert(Set(ids)).inserted else { continue }
+        if event.vote == .both || event.vote == .neither {
+          for id in ids where direct[id] == nil && !relabeled.contains(id) {
+            let positive = event.vote == .both
+            direct[id] = positive ? .parent : .reject
+            rows.append(positive ? .init(positive: x[id]!) : .init(negative: x[id]!))
+          }
+        } else {
+          relabeled.formUnion(ids)
+          let winner = event.vote == .preferFirst ? 0 : 1
+          let positive = ids[winner], negative = ids[1 - winner]
+          guard direct[positive] == nil || direct[positive] == .parent,
+            direct[negative] == nil || direct[negative] == .reject else { continue }
           rows.append(.init(positive: x[positive]!, negative: x[negative]!))
         }
-      case .parent, .both: rows += fresh.map { .init(positive: x[$0]!) }
-      case .reject, .neither: rows += fresh.map { .init(negative: x[$0]!) }
-      case .clear, .skip, .save: break
       }
-      if ids.count == 1 && !fresh.isEmpty { direct[ids[0]] = event.vote }
-      if ids.count == 2 { for id in ids { direct[id] = nil } }
-      answered.formUnion(ids)
     }
     return rows
   }
@@ -199,16 +219,25 @@ extension FlowPortfolioStore {
     return try PortraitPreference(samples)
   }
 
-  package func populationHistory() async throws -> (summaries: [PopulationSummary], unavailable: Int) {
+  package func populationHistory() async throws -> (summaries: [PopulationSummary], counts: [UUID: Int], unavailable: Int) {
     let rows = try await library.records(kind: Self.populationKind)
     let summaries = rows.compactMap { try? manifest($0).summary }.sorted { $0.createdAt > $1.createdAt }
-    return (summaries, rows.count - summaries.count)
+    var counts = [UUID: Int]()
+    for item in summaries {
+      if let n = item.memberCount { counts[item.id] = n }
+      else if let legacy = try await library.record(.init(kind: Self.reviewKind, id: item.id)),
+        let review = try? JSONDecoder().decode(PopulationReview.self, from: legacy.payload),
+        review.round == item.id, legacy.photos == [item.photo] {
+        counts[item.id] = review.offered.count
+      }
+    }
+    return (summaries, counts, rows.count - summaries.count)
   }
 
   private func manifest(_ row: DrawingLibraryRecord) throws -> PopulationManifest {
     let m = try JSONDecoder().decode(PopulationManifest.self, from: row.payload)
     guard row.id == m.summary.id, row.photos == [m.summary.photo], row.assets == [m.pool, m.search],
-      m.summary.depth >= 0, m.summary.depth < 1_000_000, m.summary.previous != row.id
+      m.summary.memberCount.map({ (2...6).contains($0) }) ?? true, m.summary.depth >= 0, m.summary.depth < 1_000_000, m.summary.previous != row.id
     else { throw PopulationError.invalidHistory }
     return m
   }
@@ -290,6 +319,7 @@ extension FlowPortfolioStore {
       pool.raster.provenance.hasPrefix("image=\(source.image.sha256)|")
     else { throw PopulationError.invalidHistory }
     try review.validate()
+    guard summary.memberCount == nil || summary.memberCount == search.members.count else { throw PopulationError.invalidHistory }
     guard review.features == search.members.map({ $0.metrics.features }) else { throw PopulationError.invalidHistory }
     return .init(summary: summary, pool: pool, index: index, poolDigest: m.pool,
       search: search, decisionIDs: m.decisionIDs, review: review)

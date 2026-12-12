@@ -19,11 +19,12 @@ struct PopulationMarkTests {
     }
   }
 
-  @Test("Independent mark grammars share a normalized, ranked, replayable crop")
+  @Test("Active portrait kernels share a normalized, ranked, replayable crop")
   func geometry() throws {
+    #expect(PopulationArtist.active == [.flow, .tone, .contour, .sketch])
     let bank = try PopulationMarkBank(raster: fixture)
-    #expect(Set(bank.layers.keys) == Set(PopulationArtist.allCases))
-    for artist in PopulationArtist.allCases {
+    #expect(Set(bank.layers.keys) == Set(PopulationArtist.active))
+    for artist in PopulationArtist.active {
       let marks = try #require(bank.layers[artist])
       #expect(!marks.isEmpty)
       #expect(marks.allSatisfy {
@@ -35,15 +36,10 @@ struct PopulationMarkTests {
         #expect(ranks == group.indices.map { Double($0) / Double(group.count) })
       }
     }
-    let dots = try #require(bank.layers[.stipple])
-    #expect(Set(dots.map(\.region)) == Set(PopulationRegion.allCases))
-    #expect(dots.allSatisfy { $0.points.count == 2 && $0.length < 0.005 })
-    let hatch = try #require(bank.layers[.hatch])
-    #expect(hatch.allSatisfy { $0.points.count == 2 })
-    #expect(hatch.contains { $0.length > 0.08 })
-    #expect(bank.layers[.ribbon]?.contains(where: { $0.points.count > 20 }) == true)
-    #expect(bank.layers[.facets]?.contains(where: { $0.points.first == $0.points.last }) == true)
-
+    // Different historic kernels must contribute actual different geometry.
+    #expect(bank.layers[.flow] != bank.layers[.tone])
+    #expect(bank.layers[.flow] != bank.layers[.sketch])
+    #expect(bank.layers[.contour] != bank.layers[.sketch])
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     let bytes = try encoder.encode(bank)
@@ -53,28 +49,30 @@ struct PopulationMarkTests {
     #expect(restored.layers == bank.layers)
   }
 
-  @Test("Stippling spends marks on dark evidence and avoids white page and collapsed dots")
-  func toneResponse() throws {
-    let raster = sample { x, _ in x < 32 ? 0 : x < 64 ? 0.65 : 1 }
-    let bank = try PopulationMarkBank(raster: raster)
-    let dots = try #require(bank.layers[.stipple])
-    let centers = dots.map { ($0.points[0].x + $0.points[1].x) * 0.5 }
-    let dark = centers.filter { $0 < 0.32 }.count
-    let light = centers.filter { (0.36...0.65).contains($0) }.count
-    #expect(dark > max(100, 4 * light))
-    #expect(centers.allSatisfy { $0 < 0.69 })
-    #expect(dots.allSatisfy { $0.points[0] != $0.points[1] })
-  }
-
   @Test("Face classification alone never draws a prior into empty paper")
   func zeroSignal() throws {
     let blank = try PopulationMarkBank(raster: sample { _, _ in 1 })
     #expect(blank.layers.values.allSatisfy { $0.isEmpty })
     let uniform = try PopulationMarkBank(raster: sample { _, _ in 0.12 })
     #expect(uniform.layers[.flow]?.isEmpty == true)
-    #expect(uniform.layers[.facets]?.isEmpty == true)
+    #expect(uniform.layers[.sketch]?.isEmpty == true)
     let invalid = sample { _, _ in Double.nan }
     #expect(throws: PortraitDrawingError.self) { try PopulationMarkBank(raster: invalid) }
+  }
+
+  @Test("Retired identifiers retain exact saved paths and coding order")
+  func retiredLayers() throws {
+    let names = ["flow", "stipple", "hatch", "ribbon", "facets"]
+    let mark = #"{"points":[[0.1,0.2],[0.4,0.2]],"region":"face","salience":0.8,"length":0.30000000000000004,"rank":0}"#
+    let source = Data(("[" + names.map { "{\"artist\":\"\($0)\",\"marks\":[\(mark)]}" }.joined(separator: ",") + "]").utf8)
+    let bank = try JSONDecoder().decode(PopulationMarkBank.self, from: source)
+    #expect(Set(bank.layers.keys.map(\.rawValue)) == Set(names))
+    let encoded = try JSONEncoder().encode(bank)
+    let records = try #require(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+    #expect(records.compactMap { $0["artist"] as? String } == names)
+    let restored = try JSONDecoder().decode(PopulationMarkBank.self, from: encoded)
+    #expect(restored.layers == bank.layers)
+    #expect(Set(PopulationArtist.active).isDisjoint(with: [.stipple, .hatch, .ribbon, .facets]))
   }
 
   @Test("Older banks can contain fewer artists, never duplicate layers")

@@ -52,7 +52,12 @@ package final class FlowAuthoringModel {
   package internal(set) var error: String?
   package private(set) var needsRecovery = false
   package private(set) var pendingMetadataCount = 0
-  package var stage: Stage = .explore { didSet { if stage == .prune { returnToEditing() } } }
+  package var stage: Stage = .explore {
+    didSet {
+      if stage != .explore { population.stopClock() }
+      if stage == .prune { returnToEditing() }
+    }
+  }
   package var count = 6
   package var tool: PortraitLineEditModel.Tool = .erase
   package var selection: Set<StrokeID> = []
@@ -167,6 +172,7 @@ package final class FlowAuthoringModel {
       do {
         let history = try await store.populationHistory()
         self.population.rounds = history.summaries
+        self.population.memberCounts = history.counts
         if history.unavailable > 0 {
           self.population.historyIssue = "\(history.unavailable) saved generations could not be read."
         }
@@ -205,7 +211,10 @@ package final class FlowAuthoringModel {
   package func photoAcquisitionOwnsPresentation(_ intent: PhotoAcquisitionIntent) -> Bool {
     acceptsChanges && intent.revision == acquisitionRevision && intent.routeIsCurrent()
   }
-  package func invalidatePhotoAcquisition() { acquisitionRevision &+= 1 }
+  package func invalidatePhotoAcquisition() {
+    acquisitionRevision &+= 1
+    population.stopClock()
+  }
 
   /// Each operation reports its own exact retained references and failures. A
   /// failed file cannot accidentally reveal a previously selected photograph.
@@ -717,7 +726,7 @@ package final class FlowAuthoringModel {
     invalidateGeneration(); terminalPublicationRevision = terminal; fitting?.cancel()
   }
   package var acceptsChanges: Bool { !closed && !closing }
-  package func closeMutationAdmission() { closing = true }
+  package func closeMutationAdmission() { closing = true; population.stopClock() }
 
   package func prepareForShutdown() async -> Bool {
     if closed { return true }

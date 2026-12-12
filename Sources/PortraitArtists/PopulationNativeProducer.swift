@@ -70,6 +70,7 @@ package struct PopulationNativeProducer: DrawingProducing {
     let analysisDigest = ExchangeDigest.hash(Data(raster.provenance.utf8))
     let identifier = "population-v1|candidate=\(candidateID)|analysis=\(analysisDigest)|recipe=\(receiptDigest)"
     let aspect = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
+    try PopulationGeometry.validate(paths, aspect: aspect, width: style.nominalLineWidth)
     let extent = try Size2<FieldSpace>(width: 100 * aspect, height: 100)
     guard paths.count <= DrawingExchangeLimits.maximumStrokes else {
       throw DrawingExchangeError.limit("Population strokes")

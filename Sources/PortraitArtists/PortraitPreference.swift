@@ -39,9 +39,22 @@ package struct PortraitPreference: Codable, Sendable {
     weights = w
   }
 
-  package func adjustment(_ metric: PopulationMetrics) -> Double {
+  package var isTrained: Bool { count > 0 && weights.values.contains { $0.isFinite && $0 != 0 } }
+
+  /// Bradley–Terry utility. Its difference is the pairwise preference logit.
+  package func utility(_ metric: PopulationMetrics) -> Double {
     let f = metric.features
-    let logit = f.keys.sorted().reduce(0.0) { $0 + weights[$1, default: 0] * f[$1, default: 0] }
-    return 0.20 * tanh(logit) * min(1, Double(count) / 8)
+    return f.keys.sorted().reduce(0.0) { $0 + weights[$1, default: 0] * f[$1, default: 0] }
+  }
+
+  /// The value actually used for survival and shown by search review.
+  package func selectionScore(_ metric: PopulationMetrics) -> Double {
+    isTrained ? utility(metric) : metric.score
+  }
+
+  /// Retained for interpreting older searches; new selection uses utility as
+  /// its primary objective rather than adding a capped correction to a proxy.
+  package func adjustment(_ metric: PopulationMetrics) -> Double {
+    0.20 * tanh(utility(metric)) * min(1, Double(count) / 8)
   }
 }

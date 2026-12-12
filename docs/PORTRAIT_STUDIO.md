@@ -141,8 +141,9 @@ process/log/XML/refusal artifacts and scope are in
    with their background setting. The draft stays local until generation. Without a
    detected face, automatic framing uses the whole image. **Draw background** off
    uses the person mask when available. Check the warning if segmentation fails.
-2. Choose a study. **Mark styles** starts with selective Flow, stippling, diagonal
-   engraving, waves, facets and a hybrid when those layers have enough marks.
+2. Choose a study. **Mark styles** starts with Flow structure, Flow with tone,
+   Contour, Sketch and two combinations that vary line coverage. The number of
+   distinct drawings depends on the usable strokes in this crop.
    **Facial detail** and **Feature lines** compare matched pairs. A controlled
    comparison changes only strokes classified in one region. Whole strokes may
    cross its boundary. There is no synthetic glasses template. If a crop lacks
@@ -153,28 +154,33 @@ process/log/XML/refusal artifacts and scope are in
    **Compare pairs**, click the image you prefer, choose **Both** to use both
    parents, **Neither** to reject both or **Skip** to leave the pair alone.
    A pair win supplies a relative preference. Browsing supplies no judgment.
-4. Choose **Evolve**. One parent produces variations. With several, children can
-   inherit paths from different parents. The first parent in display order stays
-   as an unchanged reference. **History** and **Resume last generation** reopen
-   earlier work. Evolving an earlier set creates another branch. **Crop** returns
-   to framing without deleting prior work.
-5. **Auto rounds** runs zero to five rounds before showing a set. Zero is the
-   default. The fixed score rewards spatial coverage and image support and
-   penalizes crowding, excessive face ink and pen lifts. **Learn from past votes**
-   (or **Learn** in the gallery) optionally adjusts this score using local
-   judgments. Matched pairs bypass automatic rounds when first generated.
-6. **Save** publishes the chosen geometry and its source as a native Drawing,
-   then opens it for **Edit**, **Export Drawing** or **Send to Plotter**. The
-   other candidates stay available in their generation. Stipples are tiny
-   nonzero strokes and can require thousands of lifts. Check the plan before
-   committing to a physical run.
+4. Choose **Evolve**. One parent produces variations of its own paths. Multiple
+   parents permit crossover. The first parent stays visible as a reference.
+   Counts show strokes, removals and additions relative to that reference.
+   Click to inspect the artist breakdown and score. **Compare with parent**
+   puts that variant beside the reference for voting. Choose **Once** to step by
+   hand or pick 1, 3, 6 or 10 seconds between visible generations. The first
+   change is immediate. **Pause** freezes the gallery. **Resume** or **Step**
+   breeds from the highest-ranked eligible descendants. A run pauses after
+   12 steps. A vote ends automatic selection. **History** lets you branch from
+   earlier generations. For an archive, **Crop** starts over from its frame.
+5. **Auto rounds** runs zero to five scored rounds before each visible generation.
+   Zero is the default. This is independent of the clock. **Learn** ranks by the
+   local utility fitted to eligible judgments. With learning off or no informative
+   weights, ranking uses the fixed score. Initial controlled pairs bypass scoring.
+6. **Save** publishes the reviewed paths as a native Drawing and opens **Edit**,
+   **Export Drawing** or **Send to Plotter**. Check the actual pen, placement and
+   approved plan before running. Studio cannot certify physical ink from an image.
 
-**Hierarchy** shows generations and their branches, earlier Flow sets, and a
-separate **Saved drawings** branch. The default flat view shows drawing previews
-under the photo. Collapsing a branch closes its descendants. **Expand all** and
-**Collapse all** control loaded photos. **Group by date** adds date headings and
-**More Photos** loads more originals. Identity follows the exact Photo reference,
-even when two originals have identical pixels.
+**Hierarchy** shows ancestry and a separate **Saved drawings** branch. **+N**
+expands a branch containing N descendant drawings. **−N** collapses the whole
+branch. Empty branches have no disclosure. Members count once per generation
+and a separately listed saved revision counts as its own row. In flat mode,
+generations appear directly under the photo. The slider above the photo list
+sets thumbnail size from 48 to 160 points and persists between launches.
+**Expand all** and **Collapse all** control loaded photos. **Group by date**
+adds headings and **More Photos** loads more originals. Identity follows
+the exact Photo reference, even for originals with identical pixels.
 
 ## Review earlier Flow sets
 
@@ -257,27 +263,17 @@ activation. Existing sealed snapshots are immutable.
 
 ## What the artist learns
 
-The population uses an ordered bank of complete centerlines. Each genome lists
-the exact indices it draws. The same mark can survive many generations without
-being traced again. Regional and spatial crossover transfer paths, while mutation
-drops paths or recruits others from the shared bank. The local learner uses
-mark-family and region shares, coverage, salience, density and lift burden. Only
-explicit decisions enter fitting. Excluding an original in Photos removes its
-examples from future fits without erasing the history. A saved or edited native
-Drawing retains its provenance independently. Edits never retroactively change
+Each genotype is a sorted set of whole path IDs in a single immutable pool.
+The phenotype is the corresponding ordered list of centerlines, drawn with one
+opaque pen. An observed rim can survive unchanged across the entire lineage.
+No operation after parent selection may add a path outside the union of its
+parents. A single-parent branch can only lose marks. To recover discarded
+detail, return to an earlier generation and branch from a richer parent.
+
+Only explicit decisions train the local preference model. Excluding a photo
+removes its examples from future fits without erasing history. A saved or
+edited Drawing retains its own provenance. Edits never retroactively change
 the population's training targets.
-
-The unit of inheritance is a whole observed or constructed pen path. An artist
-contributes ranked marks to a pool, with salience, region, geometry and drawing
-order. A drawing lists the pool indices to keep. Offspring inherit lines from
-parents and may also pick up unused lines. They never need to estimate glasses
-from a template, average two polylines, or retrace a photograph.
-
-This choice limits the search to the available marks. A missing rim or pupil
-cannot be recovered by voting. It also makes an individual stroke traceable
-across comparisons and keeps human iteration independent of Vision and tracing.
-Independent full-image renderers would make that correspondence ambiguous.
-Varying only Flow parameters would make stipples and tonal cuts unreachable.
 
 ### Research basis
 
@@ -289,9 +285,8 @@ Varying only Flow parameters would make stipples and tonal cuts unreachable.
   available, even when a later branch loses the likeness. This implementation
   uses local stroke sets instead of evolving neural networks.
 - [Mouret and Clune, Illuminating search spaces by mapping elites](https://arxiv.org/abs/1504.04909)
-  motivate preserving different kinds of high-scoring output. Studio uses a
-  small per-generation archive indexed by dominant mark family. It has no global
-  MAP-Elites grid or guarantee that the six drawings look equally distinct.
+  motivate diversity in the initial gallery. An earlier family quota could
+  preserve unwanted styles. Selection now ranks eligible offspring directly.
 - [Koyama, Sato and Goto, Sequential Gallery](https://staff.aist.go.jp/m.goto/PAPER/ACMSIGGRAPH2020koyama.pdf)
   study choices in a gallery to reduce burdensome design queries. Studio
   combines simultaneous inspection with paired decisions. It does not implement
@@ -301,10 +296,7 @@ Varying only Flow parameters would make stipples and tonal cuts unreachable.
   with face-classified marks thinned while the surrounding and feature strokes
   remain identical. The classification can be wrong, especially in a rotated
   crop or with strong glare. The test does not presume the preferred outcome.
-- [Secord, Weighted Voronoi Stippling](https://www.cs.ubc.ca/labs/imager/tr/pdf/secord.2002b.pdf)
-  motivates tonal density and spacing. Studio uses deterministic rejection
-  sampling with a spatial hash to bound work, without Voronoi relaxation.
-  [DiPaola's Evolving Darwin's Gaze](https://www.darwinsgaze.com/artwork.php)
+- [DiPaola's Evolving Darwin's Gaze](https://www.darwinsgaze.com/artwork.php)
   illustrates the difference between targeting resemblance and exploring
   alternative portraits. Fixed scoring here measures only visual and path proxies.
 
@@ -318,14 +310,43 @@ family, implement a field method, return drafts through `finish`, register the
 case and test normalization, travel order, blank input and archive decoding.
 Persisted layer names and the pool's own order keep historical indices stable.
 
-- **Selective Flow** ranks traced structure using evidence sampled on both sides
-  of a curve, its length and continuity. Tone streamlines are disabled.
-- **Stipple** places many short nonzero paths. Serpentine strips reduce travel.
-- **Engraving** cuts diagonal lines at tonal thresholds and crosses the shadows.
-- **Wave print** modulates continuous lines and breaks them in highlights.
-- **Facets** simplifies tone boundaries into angular closed shapes.
-- **Ink & grain** combines observed detail and outer Flow paths with lighter
-  stippling on the face. This is a selection from the same pool.
+- **Flow structure** uses observed contrast and continuity along ridges.
+- **Flow + tone** adds tensor-guided streamlines to a subset of observed Flow
+  structure. The two layers share one orientation field and trace pass.
+- **Contour** and **Sketch** call the existing luminance contour and
+  difference-of-Gaussians centerline kernels on that same crop.
+- **Contour coverage** and **Flow + coverage** preferentially fill uncovered
+  areas with supported contours and sketch lines. The second starts with
+  observed Flow feature lines. Neither constructs a glasses template.
+
+Stippling, wave, facet and generic engraving layers remain decodable for
+historical studies. Pools lacking a field-space width are review-only. Existing
+native Drawings still open. No prior line IDs are reinterpreted.
+
+### From candidate geometry to the machine
+
+Before indexing, Studio measures paths in the Drawing field, 100 units tall
+with width set by the crop aspect ratio. The single nominal stroke width in
+this field defaults to 0.4. The geometry pass trims repeated collinear ink,
+splits without bridging, skips redundant samples below 1% of that width and
+requires a whole stroke at least one width long. It suppresses overlapping
+near-parallel runs within 15 degrees and 1.5 widths of centerline spacing.
+Crossings are allowed. A precomputed conflict graph prevents combinations
+from reintroducing overlapping strokes. If the graph exceeds its work budget,
+the same predicate admits individual whole paths. Save checks the geometry
+again and refuses invalid ink without modifying the reviewed drawing.
+
+At final placement AdaptivePlotter checks the immutable wire schedule against
+the last completed controller configuration. Each population stroke must span
+at least one configured motor step in X or Y using cumulative serialized moves,
+including paths that return to their start. Missing or invalid axis readback
+blocks approval. Checks repeat before baseline effects and dispatch. This is
+a necessary representability check. It cannot establish contact, mechanical
+accuracy or physical separation for a particular nib on paper. A field width
+is independent of millimeters. A small placement can still merge details.
+Unknown physical width remains valid.
+
+### Selection and scoring
 
 Mark styles samples up to six distinct sets. Controlled studies present up to
 three pairs. Facial detail varies the face-classified subset, feature lines
@@ -342,13 +363,18 @@ A selected specimen can survive intact if crossover keeps failing. Only the
 first selected reference is protected through subsequent automatic selection.
 
 Evolution alternates regional and spatial cuts, assigning a whole line to its
-sampled region or midpoint tile. Mutations thin one region with a bias toward
-retaining salient strokes and recruit ranked paths from another layer. The first
-selected member is copied exactly into a new occurrence. Each fixed round
-considers the current six plus up to twelve children, reserves the best per
-dominant family (after any protected parent), then fills spare slots by score.
-The 12 × 12 occupancy grid measures coverage at the path midpoint. Long paths
-are underrepresented by that approximation. In v1 the fixed score is
+sampled region or midpoint tile. Mutation removes a local patch with a target
+of 2.5–10% of strokes. It favors keeping salient lines and reserves a strong
+stroke in each occupied feature tile when other choices exist. This is a
+coarse spatial heuristic. A pupil can still disappear. A clock step ranks
+changed descendants from the last displayed generation and uses at most the
+original number of breeders. Reference copies are excluded from this ranking.
+A sparse pool may produce fewer than six drawings. A one-line parent has no
+distinct nonempty subset and cannot evolve alone.
+
+Each scored round considers up to 18 drawings and retains up to six including
+the protected reference when applicable. A 12 × 12 grid integrates sampled
+length along each polyline. The fixed score is
 
 ```text
   0.38 feature coverage + 0.30 overall coverage + 0.32 length-weighted salience
@@ -357,19 +383,19 @@ are underrepresented by that approximation. In v1 the fixed score is
 
 Coverage uses occupied pool cells as denominator. Without feature evidence the
 feature term uses overall coverage. Crowding counts ink above 0.7 normalized
-length per tile. Paths have a 0.005 minimum weight to count small stipples.
-These design weights have no calibration against human judgments or plot time.
+length per tile. The weights have no calibration against judgment or plot time.
 
 The optional local ranker uses direct positive and negative votes and pairwise
-feature differences under a regularized logistic loss. The training signal and
-its sign are visible in `PopulationReview.observations`. Browsing supplies no labels. A relative win produces one difference row,
-Both and Neither give two direct labels, and Skip gives none. Corrections remain
-in the event history. The current model fits 24 full-batch steps, shrinks the
-coefficients at every step and limits the adjustment to ±0.20, with a smaller
-bound below eight observations. It uses no network service or pretrained weights.
-Weights and observation count are frozen with the machine-scored search. There
-is no automatic validation or claim of generalization. The older Flow model
-uses a different feature space and stays associated with its historical evidence.
+feature differences under a regularized logistic loss. Features include ink
+share by family and region, a 6 × 6 density map, straightness, vertical travel,
+coverage, salience and lift burden. A relative win produces one difference row.
+Both and Neither give direct labels. Skip, automatic steps and saves give none.
+Correcting the same pair supersedes its earlier comparison. Comparisons against
+different opponents remain separate. The fit takes 24 full-batch steps with
+weight decay. An informative model supplies the ranking utility, with the
+fixed score breaking ties. Weights and observation count are frozen with the
+search. The earlier Flow model has a different feature space and remains
+associated with its historical evidence. No generalization result is implied.
 
 ### Durability and evaluation
 
@@ -387,7 +413,7 @@ part of generation, review, retention or fitting.
 
 For a prospective evaluation, reserve unseen people and lighting conditions
 before tuning. Sample crops with and without glasses. Randomize pair sides and
-compare the fixed score, learned adjustment and unscored panels at equal review
+compare the fixed score, learned utility and unscored panels at equal review
 budgets. Record time to first keeper, the fraction of panels with no keeper,
 repeat-vote agreement, strokes and pen travel. Report per-person results and
 separate ties, skips and rejections. Hold out all versions of the same original
@@ -409,15 +435,9 @@ the exact member order and geometry indices, then branches with learning and
 three automatic rounds enabled. It records retention separately. The one-image
 trial supplies synthetic votes only within its temporary Library.
 
-For scale, a release build on this Intel i9-9880H Mac took 1.02–1.16 s for a
-first six-member panel on three previously studied crops. Votes took 22–28 ms,
-one human-directed generation 39–46 ms, reopening 237–276 ms and evolving
-with three scored rounds 88–102 ms. Saving one result with 2,648–3,629
-strokes took 1.23–1.45 s. These were one pass per crop in one disposable
-Library during development, with a fixed initial seed of 91471 and evolution
-seed of 1337. They exclude display compositing and physical plotting. The
-debug build was particularly slow at retaining dense geometry. Use release
-builds for interactive evaluation.
+Measure release builds on the target machine. Debug geometry validation has
+a substantially different cost. These measurements exclude display compositing
+and physical plotting.
 
 Run the focused suites with `swift test --no-parallel --filter 'Population|SidebarCollapseTests|FlowExplorationTreeTests'`.
 Opt-in offscreen shell checks use `PORTRAIT_NATIVE_AX_CHECK=1` and

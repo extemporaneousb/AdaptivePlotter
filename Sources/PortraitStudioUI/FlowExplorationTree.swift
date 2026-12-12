@@ -19,7 +19,23 @@ package struct FlowExplorationTree {
   package struct Node: Identifiable {
     package let id: ID
     package let value: Value
-    package var children: [Node] = []
+    package private(set) var children: [Node]
+    package let ownDrawingCount: Int
+    package private(set) var descendantDrawingCount: Int
+    // Compute each edge once. Long playback branches otherwise re-traverse
+    // every descendant for every visible ancestor and disclosure.
+    package init(id: ID, value: Value, children: [Node] = [], ownDrawingCount: Int = 0) {
+      self.id = id
+      self.value = value
+      self.children = children
+      self.ownDrawingCount = ownDrawingCount
+      descendantDrawingCount = children.reduce(0) { $0 + $1.drawingCount }
+    }
+    fileprivate mutating func appendPhoto(_ node: Node) {
+      children.append(node)
+      descendantDrawingCount += node.drawingCount
+    }
+    package var drawingCount: Int { ownDrawingCount + descendantDrawingCount }
     package var isGroup: Bool { if case .day = value { true } else { false } }
   }
   package struct Row: Identifiable {
@@ -32,7 +48,8 @@ package struct FlowExplorationTree {
   private let parents: [ID: ID]
 
   package init(photos: [DrawingLibraryPhotoEntry], document: FlowPortfolioSnapshot?, groupByDate: Bool, hierarchical: Bool = false, includesRetainedDrawings: Bool = false,
-    populations: [PopulationSummary] = [], calendar: Calendar = .current) {
+    populations: [PopulationSummary] = [], populationMemberCounts: [UUID: Int] = [:],
+    retainedDrawingCounts: [PhotoRef: Int] = [:], calendar: Calendar = .current) {
     let sources = document?.sources ?? [], rounds = document?.rounds ?? [], candidates = document?.candidates ?? []
     let entries = Dictionary(photos.map { ($0.reference, $0) }, uniquingKeysWith: { _, newest in newest })
     let sourceGroups = Dictionary(grouping: sources.compactMap { source in source.photo.map { ($0, source) } }, by: { $0.0 })
@@ -51,13 +68,19 @@ package struct FlowExplorationTree {
     for reference in allPhotos {
       let entry = entries[reference], photoSources = sourceGroups[reference]?.map(\.1) ?? []
       var children = hierarchical
-        ? Self.populationHierarchy(populationsByPhoto[reference] ?? [])
+        ? Self.populationHierarchy(populationsByPhoto[reference] ?? [], counts: populationMemberCounts)
           + Self.hierarchy((roundsByPhoto[reference] ?? []).map(\.1), candidates: candidateIndex)
-        : (drawingsByPhoto[reference] ?? []).map { Node(id: .drawing($0.1.id), value: .drawing($0.1)) }
-      if includesRetainedDrawings {
+        : (populationsByPhoto[reference] ?? []).sorted { $0.createdAt > $1.createdAt }.map {
+          Node(id: .population($0.id), value: .population($0),
+            ownDrawingCount: max(0, populationMemberCounts[$0.id] ?? $0.memberCount ?? 0))
+        } + (drawingsByPhoto[reference] ?? []).map {
+          Node(id: .drawing($0.1.id), value: .drawing($0.1), ownDrawingCount: 1)
+        }
+      if includesRetainedDrawings, retainedDrawingCounts[reference, default: 0] > 0 {
         // Older revisions and independent drawings have no Flow parent. Give
         // them an explicit branch so they never look like children of a closed set.
-        let rows = Node(id: .retained(reference), value: .retained(reference))
+        let rows = Node(id: .retained(reference), value: .retained(reference),
+          ownDrawingCount: retainedDrawingCounts[reference, default: 0])
         children.append(hierarchical
           ? Node(id: .saved(reference), value: .saved(reference), children: [rows])
           : rows)
@@ -84,7 +107,7 @@ package struct FlowExplorationTree {
       for photo in photoNodes {
         guard case .photo(let value) = photo.value else { continue }
         let day = value.date.map { calendar.startOfDay(for: $0) }
-        if groups.last?.id == .day(day) { groups[groups.count - 1].children.append(photo) }
+        if groups.last?.id == .day(day) { groups[groups.count - 1].appendPhoto(photo) }
         else { groups.append(Node(id: .day(day), value: .day(day), children: [photo])) }
       }
       roots = groups
@@ -93,7 +116,7 @@ package struct FlowExplorationTree {
     var disclosures = Set<ID>(), parents: [ID: ID] = [:]
     var pending = roots
     while let node = pending.popLast() {
-      if !node.isGroup, !node.children.isEmpty { disclosures.insert(node.id) }
+      if !node.isGroup, node.descendantDrawingCount > 0 { disclosures.insert(node.id) }
       for child in node.children { parents[child.id] = node.id }
       pending.append(contentsOf: node.children)
     }
@@ -103,7 +126,7 @@ package struct FlowExplorationTree {
 
   /// A generation can have several successors. A missing predecessor, including
   /// one belonging to another photo, must never hide the available generation.
-  private static func populationHierarchy(_ generations: [PopulationSummary]) -> [Node] {
+  private static func populationHierarchy(_ generations: [PopulationSummary], counts: [UUID: Int]) -> [Node] {
     let ids = Set(generations.map(\.id))
     let sorted = generations.sorted {
       $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt > $1.createdAt
@@ -114,7 +137,8 @@ package struct FlowExplorationTree {
     func node(_ generation: PopulationSummary) -> Node? {
       guard visited.insert(generation.id).inserted else { return nil }
       return .init(id: .population(generation.id), value: .population(generation),
-        children: (next[generation.id] ?? []).compactMap(node))
+        children: (next[generation.id] ?? []).compactMap(node),
+        ownDrawingCount: max(0, counts[generation.id] ?? generation.memberCount ?? 0))
     }
     return (roots + sorted).compactMap(node)
   }
@@ -132,7 +156,8 @@ package struct FlowExplorationTree {
       guard visited.insert(round.id).inserted else { return nil }
       let drawings = round.candidateIDs.compactMap { id -> Node? in
         guard let candidate = candidates[id] else { return nil }
-        return Node(id: .drawing(id), value: .drawing(candidate), children: (refinements[id] ?? []).compactMap(setNode))
+        return Node(id: .drawing(id), value: .drawing(candidate),
+          children: (refinements[id] ?? []).compactMap(setNode), ownDrawingCount: 1)
       }
       return Node(id: .round(round.id), value: .round(round), children: drawings)
     }
@@ -170,7 +195,7 @@ package struct FlowExplorationExpansion {
   private var collapsedBranches: Set<FlowExplorationTree.ID>? = []
   package init() {}
   package mutating func toggle(_ node: FlowExplorationTree.Node, intent: UInt64) {
-    guard !node.children.isEmpty, !node.isGroup else { return }
+    guard node.descendantDrawingCount > 0, !node.isGroup else { return }
     if expanded.insert(node.id).inserted { return }
     var stack = [node]
     while let branch = stack.popLast() {

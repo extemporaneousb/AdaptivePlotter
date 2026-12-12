@@ -3,11 +3,18 @@ import Foundation
 /// Stable identities for the genes. Each artist shares the same crop, coordinate
 /// system, feature labels and tone field. No per-candidate image analysis.
 package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
+  // Original identifiers and declaration order remain part of archive coding.
   case flow, stipple, hatch, ribbon, facets
+  case tone, contour, sketch
+
+  package static let active: [Self] = [.flow, .tone, .contour, .sketch]
 
   package var title: String {
     switch self {
-    case .flow: "Selective Flow"
+    case .flow: "Flow structure"
+    case .tone: "Flow tone"
+    case .contour: "Contour"
+    case .sketch: "Sketch"
     case .stipple: "Stipple"
     case .hatch: "Engraving"
     case .ribbon: "Wave print"
@@ -17,7 +24,10 @@ package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
 
   var limit: Int {
     switch self {
-    case .flow: 540
+    case .flow: 900
+    case .tone: 900
+    case .contour: 1_200
+    case .sketch: 1_200
     case .stipple: 5_100
     case .hatch: 1_150
     case .ribbon: 760
@@ -29,6 +39,9 @@ package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
     let fractions: (features: Double, face: Double, surround: Double)
     switch self {
     case .flow: fractions = (0.97, 0.31, 0.42)
+    case .tone: fractions = (0.80, 0.50, 0.65)
+    case .contour: fractions = (0.94, 0.58, 0.65)
+    case .sketch: fractions = (0.98, 0.55, 0.68)
     case .stipple: fractions = (1, 0.97, 0.92)
     case .hatch: fractions = (0.97, 0.85, 0.76)
     case .ribbon: fractions = (1, 0.96, 0.90)
@@ -44,10 +57,10 @@ package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
   fileprivate func render(_ field: PopulationMarkField) throws -> [PopulationMark] {
     switch self {
     case .flow: try field.selectiveFlow()
-    case .stipple: try field.stipple()
-    case .hatch: try field.engrave()
-    case .ribbon: try field.wavePrint()
-    case .facets: try field.facets()
+    case .tone: try field.flowTone()
+    case .contour: try field.portraitPaths(style: .contours, artist: self)
+    case .sketch: try field.portraitPaths(style: .sketch, artist: self)
+    case .stipple, .hatch, .ribbon, .facets: []
     }
   }
 }
@@ -78,14 +91,17 @@ package struct PopulationMark: Equatable, Codable, Sendable {
 package struct PopulationMarkBank: Codable, Sendable {
   package let layers: [PopulationArtist: [PopulationMark]]
 
-  package init(raster: PortraitRaster) throws {
+  package init(raster: PortraitRaster, width: Double = 0.4) throws {
     try Task.checkCancellation()
     try raster.validateAnalysisEvidence()
     let field = try PopulationMarkField(raster)
     var result: [PopulationArtist: [PopulationMark]] = [:]
-    for artist in PopulationArtist.allCases {
+    let aspect = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
+    for artist in PopulationArtist.active {
       try Task.checkCancellation()
-      result[artist] = try artist.render(field)
+      let marks = try artist.render(field)
+      let paths = try PopulationGeometry.resolve(marks.map(\.points), aspect: aspect, width: width)
+      result[artist] = try field.resolved(paths, artist: artist)
     }
     layers = result
   }
@@ -126,8 +142,8 @@ package struct PopulationMarkBank: Codable, Sendable {
   }
 }
 
-/// Artists work in analysis pixels and can assign density priority independently
-/// of salience. A rank based only on darkness erases the midtones of a stipple.
+/// Artists work in analysis pixels and rank complete observed paths before
+/// the shared physical geometry pass.
 struct PopulationMarkDraft {
   let path: [CGPoint]
   let region: PopulationRegion
@@ -140,7 +156,9 @@ struct PopulationMarkField {
   let width: Int
   let height: Int
   let scale: Double
-  let tone: [Double]
+  let flowLayers: PortraitFlowRenderer.Layers
+  let preparedPortrait: PortraitRaster
+  let portraitOptions: PortraitVectorOptions
   private let regions: [PopulationRegion]
 
   init(_ raster: PortraitRaster) throws {
@@ -148,53 +166,26 @@ struct PopulationMarkField {
     let w = raster.width, h = raster.height
     width = w
     height = h
-    scale = Double(max(w, h)) / 320
+    let resolution = Double(max(w, h)) / 320
+    scale = resolution
+    // Contour and Sketch share the same Gaussian and tone transform.
+    portraitOptions = PortraitVectorOptions(contourLevels: 6,
+      minimumContourLength: max(2.2, 3.2 * resolution), simplificationTolerance: 0.25,
+      tonalStrength: 1, smoothing: 0.7 * resolution, sketchThreshold: 0.009)
+    preparedPortrait = try PortraitVectorizer.preparedRaster(raster, options: portraitOptions)
     let labels = Self.regionMap(raster)
     regions = labels
 
-    // Local contrast recovers fine dark structures in pale faces and lifts
-    // highlights inside deep shadows. Never add ink to a whitened background.
-    let radius = max(2, Int(9 * scale))
-    var integral = [Double](repeating: 0, count: (w + 1) * (h + 1))
-    for y in 0..<h {
-      try Task.checkCancellation()
-      var row = 0.0
-      for x in 0..<w {
-        row += min(1, max(0, raster.luminance[y * w + x]))
-        integral[(y + 1) * (w + 1) + x + 1] = row + integral[y * (w + 1) + x + 1]
-      }
+    // Both contributions are traced together from one source and orientation
+    // field. Tone never changes the image used by structural tracing.
+    if min(w, h) >= 3 {
+      flowLayers = try PortraitFlowRenderer.layers(from: raster,
+        options: PortraitVectorOptions(minimumContourLength: max(2.2, 3.2 * scale),
+          simplificationTolerance: 0.25, hatchSpacing: max(3, Int((6 * scale).rounded())),
+          tonalStrength: 1, smoothing: 1.5 * scale, sketchThreshold: 0.009))
+    } else {
+      flowLayers = .init(structure: [], tone: [], minimumSpacing: 0)
     }
-    // A bright window can leave almost the entire face in the bottom fifth
-    // of the normalized range. Anchor mid-gray on the detected face instead
-    // of spending the artist's contrast on the window. Use the same mapping
-    // throughout the crop so a face boundary never becomes an ink boundary.
-    var histogram = [Int](repeating: 0, count: 256), samples = 0
-    for i in labels.indices where labels[i] != .surround {
-      let bin = Int(min(1, max(0, raster.luminance[i])) * 255)
-      histogram[bin] += 1
-      samples += 1
-    }
-    var remaining = samples / 2
-    let median = histogram.firstIndex { count in remaining -= count; return remaining < 0 }
-    let exposure = min(0.9, max(0.35, Double(median ?? 128) * 1.85 / 255))
-    var values = [Double](repeating: 0, count: w * h)
-    for y in 0..<h {
-      try Task.checkCancellation()
-      let top = max(0, y - radius), bottom = min(h, y + radius + 1)
-      for x in 0..<w {
-        let l = max(0, x - radius), r = min(w, x + radius + 1)
-        let sum = integral[bottom * (w + 1) + r] - integral[top * (w + 1) + r]
-          - integral[bottom * (w + 1) + l] + integral[top * (w + 1) + l]
-        let index = y * w + x
-        let value = min(1, max(0, raster.luminance[index]))
-        let average = sum / Double((r - l) * (bottom - top))
-        let global = max(0, 1 - value / min(1, 0.09 + 0.62 * exposure + 0.43 * average))
-        let local = max(0, 1 - value / max(0.04, average))
-        let contrast = (average - value) / (0.1 + average)
-        values[index] = min(1, max(0, 0.55 * global + 0.45 * local + 0.5 * contrast))
-      }
-    }
-    tone = values
   }
 
   /// Landmarks determine where to spend strokes, never where to invent lines.

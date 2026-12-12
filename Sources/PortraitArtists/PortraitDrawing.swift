@@ -333,22 +333,9 @@ package enum PortraitVectorizer {
     var options = configuration.resolved(rasterHeight: raster.height)
     options.tonalStrength = max(style.tonalStrengthRange.lowerBound, options.tonalStrength)
     if let material = options.materialContext { options = try material.adapting(options, raster: raster) }
-    // Flow keeps structural evidence independent of its tone/coherence controls.
-    // Legacy styles retain their exact preprocessing and archived identities.
     let prepared = style == .flowEdges ? raster : try preparedRaster(raster, options: options)
-    let authoredPaths: [[CGPoint]]
-    switch style {
-    case .flowEdges:
-      if let flowLayers { authoredPaths = flowLayers.structure + flowLayers.tone }
-      else { authoredPaths = try PortraitFlowRenderer.paths(from: raster, options: options) }
-    case .contours: authoredPaths = try contours(prepared, options: options)
-    case .hatch: authoredPaths = try hatching(prepared, crosshatch: false, options: options)
-    case .crosshatch: authoredPaths = try hatching(prepared, crosshatch: true, options: options)
-    case .sketch: authoredPaths = try sketch(prepared, options: options)
-    case .sketchHatch:
-      authoredPaths = try sketch(prepared, options: options)
-        + hatching(prepared, crosshatch: false, options: options)
-    }
+    let authoredPaths = try self.authoredPaths(prepared: prepared, style: style,
+      options: options, flowLayers: flowLayers)
     let eyeTransform = options.eyeExaggeration.map { PortraitEyeTransform(raster: raster, parameters: $0) }
     let eyePaths = try eyeTransform?.paths(authoredPaths) ?? authoredPaths
     // Construct added contours/shadows against the already-deformed frozen
@@ -603,7 +590,7 @@ package enum PortraitVectorizer {
     }
   }
 
-  private static func preparedRaster(_ raster: PortraitRaster, options: PortraitVectorOptions) throws -> PortraitRaster {
+  static func preparedRaster(_ raster: PortraitRaster, options: PortraitVectorOptions) throws -> PortraitRaster {
     let smooth = try gaussian(raster.luminance, width: raster.width, height: raster.height,
                               sigma: options.smoothing)
     let values = smooth.map { pow(min(1, max(0, $0)), options.tonalStrength) }
@@ -643,6 +630,25 @@ package enum PortraitVectorizer {
       }
     }
     return result
+  }
+
+  /// Existing renderer kernels before native conversion, warps or regional
+  /// overlays. Population contributions share this exact legacy preprocessing.
+  static func authoredPaths(prepared: PortraitRaster, style: PortraitStyle,
+    options: PortraitVectorOptions, flowLayers: PortraitFlowRenderer.Layers? = nil) throws -> [[CGPoint]] {
+    try Task.checkCancellation()
+    switch style {
+    case .flowEdges:
+      if let flowLayers { return flowLayers.structure + flowLayers.tone }
+      return try PortraitFlowRenderer.paths(from: prepared, options: options)
+    case .contours: return try contours(prepared, options: options)
+    case .hatch: return try hatching(prepared, crosshatch: false, options: options)
+    case .crosshatch: return try hatching(prepared, crosshatch: true, options: options)
+    case .sketch: return try sketch(prepared, options: options)
+    case .sketchHatch:
+      return try sketch(prepared, options: options)
+        + hatching(prepared, crosshatch: false, options: options)
+    }
   }
 
   /// A local Difference-of-Gaussians sketch, not a learned portrait model.

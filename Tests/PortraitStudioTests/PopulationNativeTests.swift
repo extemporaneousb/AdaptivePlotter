@@ -14,7 +14,7 @@ struct PopulationNativeTests {
   private let provenance = Data(#"{"generation":2,"layers":["flow","stippling"]}"#.utf8)
   private let paths: [[CGPoint]] = [
     [.init(x: 0.1, y: 0.1), .init(x: 0.25, y: 0.1)],
-    [.init(x: 0.4, y: 0.2), .init(x: 0.401, y: 0.2)],
+    [.init(x: 0.4, y: 0.2), .init(x: 0.42, y: 0.2)],
   ]
 
   private func analysis(_ bytes: Data) throws -> PortraitRaster {
@@ -90,7 +90,7 @@ struct PopulationNativeTests {
     #expect(page.entries.first?.title == "Two marks")
     #expect(try await reopened.drawings(in: .photo(sameBytes.reference)).entries.isEmpty)
     let sibling = try await PopulationNativeDrawing.prepare(in: reopened, photo: photo.reference,
-      source: source, raster: raster, paths: [paths[1]], style: style, title: "A stipple",
+      source: source, raster: raster, paths: [paths[1]], style: style, title: "A short stroke",
       provenance: Data(#"{"generation":3,"layers":["stippling"]}"#.utf8), candidateID: UUID(), inputID: pool)
     #expect(try await reopened.commitRetention(sibling).reference != ref)
     let inputs = try await reopened.inputs(for: photo.reference)
@@ -142,7 +142,7 @@ struct PopulationNativeTests {
     await #expect(throws: DrawingExchangeError.self) {
       try await producer.produce(input: .init(photo: photo, source: source, raster: stale, paths: paths), settings: settings)
     }
-    await #expect(throws: GeometryError.self) {
+    await #expect(throws: PlotterModelError.self) {
       try await producer.produce(input: .init(photo: photo, source: source, raster: raster,
         paths: [[.zero, .zero]]), settings: settings)
     }

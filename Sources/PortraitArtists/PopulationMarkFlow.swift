@@ -1,14 +1,12 @@
 import Foundation
 
 extension PopulationMarkField {
-  /// Keep native observed ridges. Tone streamlines are deliberately off here.
+  /// Keep native observed ridges from the shared structural/tonal preparation.
   /// Score along the actual curve so a long rim can survive with a quiet cheek
   /// beside it. Neither a template nor the feature map creates any geometry.
   func selectiveFlow() throws -> [PopulationMark] {
     guard min(width, height) >= 3 else { return [] }
-    let options = PortraitVectorOptions(minimumContourLength: max(2.2, 3.2 * scale),
-      simplificationTolerance: 0.25, tonalStrength: 0, sketchThreshold: 0.009)
-    let curves = try PortraitFlowRenderer.layers(from: raster, options: options).structure
+    let curves = flowLayers.structure
     var drafts: [PopulationMarkDraft] = []
     for path in curves where path.count > 1 {
       try Task.checkCancellation()

@@ -1,4 +1,5 @@
 import Foundation
+import PortraitCore
 
 /// Frozen once per crop. Index is meaningful only inside this ordered pool.
 package struct PortraitLinePool: Codable, Sendable {
@@ -6,10 +7,16 @@ package struct PortraitLinePool: Codable, Sendable {
   package let bank: PopulationMarkBank
   package let order: [PopulationArtist]
 
-  package init(raster: PortraitRaster) throws {
+  // Absent in the first-generation archive. Never reinterpret its line IDs.
+  package let fieldWidth: Double?
+  package var isHistorical: Bool { fieldWidth == nil }
+
+  package init(raster: PortraitRaster, width: Double = 0.4) throws {
+    guard width.isFinite, width > 0 else { throw PopulationError.invalidHistory }
+    fieldWidth = width
     self.raster = raster
-    bank = try PopulationMarkBank(raster: raster)
-    order = PopulationArtist.allCases
+    bank = try PopulationMarkBank(raster: raster, width: width)
+    order = PopulationArtist.active
   }
 
   package func indexed() throws -> PopulationIndex {
@@ -22,9 +29,11 @@ package struct PortraitLinePool: Codable, Sendable {
 }
 
 package enum PopulationError: LocalizedError {
-  case noLines, invalidHistory, noParent, noFace
+  case noLines, invalidHistory, noParent, noFace, noVariation, archived
   package var errorDescription: String? {
     switch self {
+    case .noVariation: "These strokes can't produce two distinct variations. Pick a drawing with more lines or add another parent."
+    case .archived: "This earlier study is available for review. Start a new population from its crop to use checked strokes."
     case .noLines: "Too few distinct marks for a population. Try a larger crop or include the background."
     case .invalidHistory: "The saved population does not match its line pool or source photo."
     case .noParent: "Choose at least one parent to evolve this generation."
@@ -40,27 +49,88 @@ package struct PopulationIndex: Sendable {
     let artist: PopulationArtist
     let mark: PopulationMark
     let tile: Int
+    // A path can cross several grid cells. Compute the coverage and local ink
+    // once per crop, so scoring a subset doesn't have to resample its vertices.
+    let footprint: [(cell: Int, ink: Double)]
+    let length: Double
+    let straightness: Double
+    let vertical: Double
   }
   let lines: [Line]
   let occupied: Int
   let featureCells: Int
   let families: [PopulationArtist]
+  let aspect: Double
+  let penWidth: Double
+  let historical: Bool
+  private let conflicts: [[Int]]?
 
   init(pool: PortraitLinePool) throws {
+    aspect = pool.raster.sourceCropExtent?.aspectRatio ?? Double(pool.raster.width) / Double(pool.raster.height)
+    penWidth = pool.fieldWidth ?? 0.4
+    historical = pool.isHistorical
+    guard aspect.isFinite, aspect > 0, penWidth > 0, penWidth.isFinite else { throw PopulationError.invalidHistory }
+    func cell(_ p: CGPoint) -> Int {
+      min(11, Int(12 * p.x)) + 12 * min(11, Int(12 * p.y))
+    }
     var all = [Line]()
     for artist in pool.order {
       for mark in pool.bank.layers[artist] ?? [] {
-        guard !mark.points.isEmpty else { throw PopulationError.invalidHistory }
-        let p = mark.points[mark.points.count / 2]
-        let tile = min(11, Int(12 * p.x)) + 12 * min(11, Int(12 * p.y))
-        all.append(.init(artist: artist, mark: mark, tile: tile))
+        try Task.checkCancellation()
+        guard let a = mark.points.first, let b = mark.points.last else { throw PopulationError.invalidHistory }
+        var touched = [Int: Double](), length = 0.0, vertical = 0.0
+        for (p, q) in zip(mark.points, mark.points.dropFirst()) {
+          let dx = q.x - p.x, dy = q.y - p.y
+          let segment = hypot(dx * aspect, dy)
+          length += segment
+          vertical += abs(dy)
+          let n = max(1, Int(ceil(max(abs(dx), abs(dy)) * 24)))
+          for j in 0..<n {
+            let t = (Double(j) + 0.5) / Double(n)
+            let pos = CGPoint(x: p.x + dx * t, y: p.y + dy * t)
+            touched[cell(pos), default: 0] += segment / Double(n)
+          }
+        }
+        guard length > 0, length.isFinite else { throw PopulationError.invalidHistory }
+        let straight = hypot((b.x - a.x) * aspect, b.y - a.y) / length
+        all.append(.init(artist: artist, mark: mark, tile: cell(mark.points[mark.points.count / 2]),
+          footprint: touched.sorted { $0.key < $1.key }.map { ($0.key, $0.value) },
+          length: length, straightness: min(1, straight), vertical: vertical / length))
       }
     }
-    guard all.count >= 12 else { throw PopulationError.noLines }
+    guard all.count >= 2 else { throw PopulationError.noLines }
     lines = all
-    occupied = Set(all.map(\.tile)).count
-    featureCells = Set(all.filter { $0.mark.region == .features }.map(\.tile)).count
+    occupied = Set(all.flatMap { $0.footprint.map(\.cell) }).count
+    featureCells = Set(all.filter { $0.mark.region == .features }.flatMap { $0.footprint.map(\.cell) }).count
+    conflicts = historical ? nil : try? PopulationGeometry.conflicts(all.map { $0.mark.points },
+      aspect: aspect, width: penWidth)
+    try Task.checkCancellation()
     families = pool.order.filter { !(pool.bank.layers[$0] ?? []).isEmpty }
+  }
+
+  func featureAnchors(_ ids: [Int]) -> Set<Int> {
+    var best = [Int: Int]()
+    for id in ids where lines[id].mark.region == .features {
+      let line = lines[id]
+      if let other = best[line.tile], lines[other].mark.rank <= line.mark.rank { continue }
+      best[line.tile] = id
+    }
+    return Set(best.values)
+  }
+
+  package func composition(_ member: PopulationMember) -> String {
+    let groups = Dictionary(grouping: member.lines) { lines[$0].artist }
+    return families.compactMap { artist in
+      groups[artist].map { "\(artist.title) \($0.count)" }
+    }.joined(separator: "  ·  ")
+  }
+
+  package func checkedPaths(for candidate: PopulationMember) throws -> [[CGPoint]] {
+    let paths = try paths(for: candidate)
+    guard paths.count <= DrawingExchangeLimits.maximumStrokes,
+      paths.reduce(0, { $0 + $1.count }) <= DrawingExchangeLimits.maximumPoints,
+      compatible(candidate.lines) == candidate.lines else { throw PopulationError.invalidHistory }
+    return paths
   }
 
   package func paths(for candidate: PopulationMember) throws -> [[CGPoint]] {
@@ -68,31 +138,62 @@ package struct PopulationIndex: Sendable {
     return candidate.lines.map { lines[$0].mark.points }
   }
 
-  /// Measure distribution and evidence on actual selected geometry. All terms
-  /// are proxies. Short stipples occupy space but contribute little path length.
+  /// A cross can introduce collinear strokes from two compatible parents.
+  /// Keep admitted paths whole and return canonical traversal order.
+  func compatible(_ ids: [Int]) -> [Int] {
+    if let conflicts {
+      var blocked = Set<Int>(), keep = [Int]()
+      for id in ids where !blocked.contains(id) {
+        keep.append(id)
+        blocked.insert(id)
+        blocked.formUnion(conflicts[id])
+      }
+      return keep.sorted()
+    }
+    let keep = PopulationGeometry.compatibleIndices(ids.map { lines[$0].mark.points },
+      aspect: aspect, width: penWidth)
+    return keep.map { ids[$0] }.sorted()
+  }
+
+  /// Coverage follows the visible centerlines. No RGB, opacity or pressure
+  /// variable can affect either the descriptor or the retained program.
   func evaluate(_ ids: [Int]) -> PopulationMetrics {
     var cells = [Double](repeating: 0, count: 144)
     var featureTiles = Set<Int>()
     var salience = 0.0, ink = 0.0, face = 0.0
     var weights: [PopulationArtist: Double] = [:]
     var parts = [String: Double]()
+    var straight = 0.0, vertical = 0.0
+    var local = [Double](repeating: 0, count: 36)
     for id in ids {
       let line = lines[id], m = line.mark
-      let weight = max(m.length, 0.005)
+      let weight = line.length
+      straight += line.straightness * weight
+      vertical += line.vertical * weight
       weights[line.artist, default: 0] += weight
       parts[line.artist.rawValue + "." + m.region.rawValue, default: 0] += weight
       ink += weight
-      cells[line.tile] += weight
       salience += m.salience * weight
-      if m.region == .features { featureTiles.insert(line.tile) }
+      for (cell, length) in line.footprint {
+        cells[cell] += length
+        local[cell / 24 * 6 + cell % 12 / 2] += length
+        if m.region == .features { featureTiles.insert(cell) }
+      }
       if m.region == .face { face += weight }
     }
     let dominant = families.max { weights[$0, default: 0] < weights[$1, default: 0] }!
     let coverage = Double(cells.filter { $0 > 0 }.count) / Double(occupied)
     let focus = featureCells > 0 ? Double(featureTiles.count) / Double(featureCells) : coverage
     let crowding = cells.reduce(0) { $0 + max(0, $1 - 0.7) } / ink
+    var features = parts.mapValues { $0 / ink }
+    for (i, value) in local.enumerated() where value > 0 {
+      features["ink.\(i)"] = min(1, value / max(0.1, ink) * 6)
+    }
+    features["straightness"] = straight / ink
+    features["vertical"] = vertical / ink
+    features["continuity"] = min(1, ink / (Double(ids.count) * 0.12))
     return .init(family: dominant, salience: salience / ink, coverage: coverage,
-      featureCoverage: focus, faceInk: face / ink, crowding: crowding, ink: ink, lifts: ids.count, shares: parts.mapValues { $0 / ink })
+      featureCoverage: focus, faceInk: face / ink, crowding: crowding, ink: ink, lifts: ids.count, shares: features)
   }
 }
 
@@ -123,6 +224,7 @@ package struct PopulationMember: Codable, Identifiable, Equatable, Sendable {
   package let lines: [Int]
   package let parents: [UUID]
   package let metrics: PopulationMetrics
+  package var isReference: Bool? = nil
   package func valid(in index: PopulationIndex) -> Bool {
     !lines.isEmpty && lines.count == metrics.lifts && lines.first! >= 0
       && lines.last! < index.lines.count && zip(lines, lines.dropFirst()).allSatisfy(<)
@@ -154,6 +256,6 @@ package struct PopulationSearch: Codable, Sendable {
   package let study: PopulationStudy
   package let steps: [[PopulationMember]]
   package var preference: PortraitPreference? = nil
+  package var breederPreference: PortraitPreference? = nil
   package var members: [PopulationMember] { steps.last ?? [] }
 }
-

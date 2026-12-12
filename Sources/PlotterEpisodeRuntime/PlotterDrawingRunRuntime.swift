@@ -840,7 +840,8 @@ public actor PlotterDrawingRunRuntime {
           result = refuse(pending.submission, state: states[environment] ?? SourceState(), owner: Authority.run,
             reason: admissionClosed ? .admissionClosed : .staleProjection,
             remedy: admissionClosed ? .restartApplication : .useCurrentProjection,
-            detail: (error as? DrawingDestinationRefusal) == .unsupportedDrawing ? "This drawing is not admitted for plotting." : nil)
+            detail: (error as? PopulationResolution.Refusal)?.errorDescription
+              ?? ((error as? DrawingDestinationRefusal) == .unsupportedDrawing ? "This drawing is not admitted for plotting." : nil))
         }
         acknowledgeNative(environment, result: result)
       }
@@ -915,6 +916,7 @@ public actor PlotterDrawingRunRuntime {
     }
     let observation = try DrawingRunObservationPlan(executionPlan: plan.plan, acceptedMovementBounds: bounds, currentPosition: position)
     guard let snapshot = await interpreter.snapshot() else { throw PreparationFailure.refused("Controller snapshot is unavailable.") }
+    try PopulationResolution.validate(program: plan.program, plan: plan.plan, probe: snapshot.machine.lastProbe)
     let recipe = try DrawingMotionPolicyContext.makeRecipe(plan: plan.plan,
       travelFeedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute,
       drawingFeedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute,
@@ -1982,6 +1984,13 @@ public actor PlotterDrawingRunRuntime {
         remedy: admissionClosed ? .restartApplication : .waitForActiveRun
       )
     }
+    do {
+      try PopulationResolution.validate(program: owner.plan.program, plan: owner.plan.plan,
+        probe: interpreterSnapshot?.machine.lastProbe)
+    } catch {
+      return PreEffectRefusal(owner: Authority.interpreter, reason: .controllerUnavailable,
+        remedy: .restoreControllerReadiness)
+    }
     guard Self.controllerIsReady(interpreterSnapshot, requiresPenUp: requiresPenUp) else {
       return PreEffectRefusal(
         owner: Authority.interpreter,
@@ -2068,6 +2077,10 @@ public actor PlotterDrawingRunRuntime {
         }
       }
     }
+    do {
+      try PopulationResolution.validate(program: owner.plan.program, plan: owner.plan.plan,
+        probe: actualInterpreter?.machine.lastProbe)
+    } catch { return error.localizedDescription }
     return requiringControllerReady ? Self.controllerReadinessDetail(actualInterpreter, requiresPenUp: true) : nil
   }
 

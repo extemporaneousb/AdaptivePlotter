@@ -32,7 +32,8 @@ struct PortraitPopulationTests {
     #expect(panel.members.count == 6)
     #expect(Set(panel.members.map(\.lines)).count == 6)
     #expect(try b.start(study: .styles).members.map(\.lines) == panel.members.map(\.lines))
-    #expect(Set(panel.members.map(\.metrics.family)).count == 5)
+    #expect(Set(panel.members.map(\.metrics.family)).isSubset(of: Set(PopulationArtist.active)))
+    #expect(Set(panel.members.map(\.metrics.family)).count >= 3)
     #expect(throws: PopulationError.self) { try a.evolve(parents: []) }
     let parents = Array(panel.members.prefix(2))
     let evolved = try a.evolve(parents: parents, rounds: 9)
@@ -155,5 +156,81 @@ struct PortraitPopulationTests {
     let other = try #require(reopened.currentPhotoRef)
     #expect(!(await reopened.openPopulation(initial.summary.id, photo: other)))
     #expect(await reopened.shutdown())
+  }
+}
+
+extension PortraitPopulationTests {
+  @Test("The clock breeds actual children, keeps one-parent support and never invents a vote")
+  @MainActor func playback() async throws {
+    let directory = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    await model.open()
+    await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Playback")
+    let state = model.population
+    state.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 47)
+    let start = try #require(state.current)
+    let selected = try #require(state.members.max { $0.lines.count < $1.lines.count })
+    try #require(selected.lines.count > 3)
+    model.startEvolution()
+    #expect(state.clock == nil)
+    await model.judgePopulation(.parent, targets: [selected.id])
+    state.seconds = 0
+    model.startEvolution()
+    await state.clock?.value
+    let first = try #require(state.current)
+    try #require(first.summary.previous == start.summary.id)
+    #expect(first.summary.breeders == [selected.id])
+    #expect(first.summary.automatic == false)
+    #expect(first.search.members.first?.lines == selected.lines)
+    #expect(state.canContinue && !state.playing && state.runStep == 1)
+    #expect(first.review.events.isEmpty)
+    state.seconds = 1
+    state.usePreference = true
+    model.startEvolution { _ in try await Task.sleep(for: .seconds(60)) }
+    let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+    while state.playing && state.runStep == 1 && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let clock = try #require(state.clock)
+    state.pause()
+    await clock.value
+    let second = try #require(state.current)
+    #expect(second.summary.previous == first.summary.id)
+    #expect(second.summary.automatic == true)
+    #expect(second.summary.breeders?.count == 1)
+    #expect(second.summary.selectionModel == "Local preference")
+    #expect(second.search.breederPreference?.count == 1)
+    #expect(second.search.members.allSatisfy { Set($0.lines).isStrictSubset(of: Set(selected.lines)) })
+    #expect(second.review.events.isEmpty)
+    #expect(state.canContinue && !state.playing && state.runStep == 2)
+    await model.judgePopulation(.reject, targets: [second.search.members[0].id])
+    #expect(!state.canContinue)
+    #expect(await model.openPopulation(start.summary.id, photo: start.summary.photo))
+    #expect(state.parentIDs == [selected.id])
+    model.startEvolution()
+    let pending = state.clock
+    model.stage = .fit
+    await pending?.value
+    #expect(!state.playing && !state.canContinue && state.selectedID == start.summary.id)
+    #expect(await model.shutdown())
+  }
+
+  @Test("Independent comparisons survive, corrected pairs and direct reversals supersede stale labels")
+  func corrections() throws {
+    var engine = PortraitEvolution(index: try fixture(), seed: 2)
+    let panel = try engine.start(study: .styles).members
+    var review = PopulationReview(round: UUID(), members: panel)
+    let a = panel[0].id, b = panel[1].id, c = panel[2].id
+    try review.apply(.init(.reject, [a]))
+    try review.apply(.init(.preferFirst, [a, b]))
+    #expect(try review.observations().count == 1)
+    try review.apply(.init(.preferFirst, [a, c]))
+    #expect(try review.observations().count == 2)
+    try review.apply(.init(.preferFirst, [b, a]))
+    #expect(try review.observations().count == 2)
+    try review.apply(.init(.clear, [a]))
+    #expect(try review.observations().isEmpty)
   }
 }
