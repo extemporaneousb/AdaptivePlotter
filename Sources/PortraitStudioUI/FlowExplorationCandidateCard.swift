@@ -1,39 +1,20 @@
 import SwiftUI
 import PortraitLibrary
 
-/// The primary image/title hit area chooses one direction; editing and training
-/// exclusion remain separate secondary actions.
+/// Historical sets remain available for editing and ranking.
 struct FlowExplorationCandidateCard: View {
   let model: FlowAuthoringModel
   let candidate: FlowPortfolioCandidate
 
   private var drawingTitle: String { model.drawingName(candidate) }
-  private var refinementReason: String? { model.candidateRefinementUnavailableReason(candidate) }
   private var unavailableReason: String? { model.candidateUnavailableReason(candidate) }
-  private var actionLabel: String {
-    if let refinementReason { return drawingTitle + ": " + refinementReason }
-    return "Choose and refine " + drawingTitle
-  }
-  private var actionHelp: String {
-    refinementReason ?? "Choose this direction and generate closer variations. Records one weak preference against this offered set."
-  }
   private var metadata: String {
     candidate.recipe.themeTitle + " · \(candidate.strokeCount) source lines" + (candidate.excluded ? " · excluded" : "")
   }
-  private var availabilityCaption: String? {
-    guard let refinementReason else { return nil }
-    return unavailableReason == nil ? "Variations unavailable: " + refinementReason : refinementReason
-  }
-
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       imageButton
-      HStack {
-        Button("Choose and refine") { Task { await model.exploreCandidate(candidate.id) } }
-          .buttonStyle(.borderedProminent)
-          .accessibilityIdentifier("flowAuthoring.choose.\(candidate.slot)")
-      }.disabled(!model.canRefineCandidate(candidate))
-      if let availabilityCaption {
+      if let availabilityCaption = unavailableReason {
         Text(availabilityCaption).font(.caption).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
@@ -46,7 +27,7 @@ struct FlowExplorationCandidateCard: View {
   }
 
   private var imageButton: some View {
-    Button { Task { await model.exploreCandidate(candidate.id) } } label: {
+    Button { Task { await model.browseCandidate(candidate.id, prune: true) } } label: {
       VStack(alignment: .leading, spacing: 6) {
         FlowAuthoringImage(data: model.previews[candidate.id], identity: model.previewIdentity(candidate: candidate))
           .frame(maxWidth: .infinity).frame(height: 220)
@@ -59,10 +40,10 @@ struct FlowExplorationCandidateCard: View {
         }
         Text(metadata).font(.caption).foregroundStyle(.secondary)
       }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-    }.buttonStyle(.plain).disabled(!model.canRefineCandidate(candidate))
-      .accessibilityLabel(actionLabel)
+    }.buttonStyle(.plain).disabled(unavailableReason != nil || !model.canNavigateExploration)
+      .accessibilityLabel("Edit " + drawingTitle)
       .accessibilityIdentifier("flowAuthoring.tile.\(candidate.slot)")
-      .help(actionHelp)
+      .help(unavailableReason ?? "Open this drawing to edit its strokes.")
   }
 
   private var secondaryActions: some View {

@@ -19,12 +19,13 @@ package struct FlowAuthoringView: View {
   @State private var showingCamera = false
   @Environment(\.drawingPresentationPolicy) private var presentationPolicy
   @State private var message: String?
-  @State private var roundHistory: [UUID] = []
-  @State private var restoringHistory = false
+  package var savedPopulationDrawing: (PhotoRef, DrawingRef) -> Void = { _, _ in }
 
   package init(model: FlowAuthoringModel, camera: PortraitStudioModel,
     selectCamera: @escaping () async -> String? = { nil }, handoffTitle: String = "Export Drawing",
-    handoff: ((Drawing) async -> String?)? = nil, embedded: Bool = false, showsSidebar: Bool = true, photoSelected: @escaping (PhotoRef?) -> Void = { _ in }) {
+    handoff: ((Drawing) async -> String?)? = nil, embedded: Bool = false, showsSidebar: Bool = true, photoSelected: @escaping (PhotoRef?) -> Void = { _ in },
+    savedPopulationDrawing: @escaping (PhotoRef, DrawingRef) -> Void = { _, _ in }) {
+    self.savedPopulationDrawing = savedPopulationDrawing
     self.model = model; self.camera = camera; self.selectCamera = selectCamera
     self.handoffTitle = handoffTitle; self.handoff = handoff
     self.photoSelected = photoSelected; self.embedded = embedded; self.showsSidebar = showsSidebar
@@ -50,22 +51,17 @@ package struct FlowAuthoringView: View {
       Divider()
       HStack {
         if model.isBusy { ProgressView().controlSize(.small) }
-        Text(model.autosaveStatus).font(.caption).foregroundStyle(model.error == nil ? .secondary : .primary)
+        Text(model.stage == .explore && model.error == nil && !model.isBusy && !model.needsRecovery ? (model.population.selectedID == nil ? "Crop settings are applied when you generate." : "Generation and judgments saved") : model.autosaveStatus).font(.caption).foregroundStyle(model.error == nil ? .secondary : .primary)
           .textSelection(.enabled).lineLimit(2)
         Spacer()
         if model.needsRecovery { Button("Recover autosave") { Task { await model.recoverAutosave() } }.disabled(model.isBusy) }
-        if model.isBusy { Button("Cancel") { model.cancel() }.keyboardShortcut(.escape, modifiers: presentationPolicy.modalUnavailableReason == nil ? [] : [.command]) }
-        Text(model.directory.lastPathComponent).font(.caption).foregroundStyle(.secondary).help(model.directory.path)
+        if model.isBusy && (model.stage != .explore || model.population.working != nil) { Button("Cancel") { model.cancel() }.keyboardShortcut(.escape, modifiers: presentationPolicy.modalUnavailableReason == nil ? [] : [.command]) }
+        if model.stage != .explore { Text(model.directory.lastPathComponent).font(.caption).foregroundStyle(.secondary).help(model.directory.path) }
       }.padding(8)
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("flowAuthoring.workspace")
     .task { await model.open() }
-    .onChange(of: model.currentPhotoRef) { _, _ in roundHistory = [] }
-    .onChange(of: model.round?.id) { old, new in
-      if restoringHistory { restoringHistory = false }
-      else if let old, let new, old != new { roundHistory.append(old) }
-    }
     .onChange(of: presentationPolicy.modalUnavailableReason) { _, reason in
       if reason != nil { showingCamera = false; FlowAuthoringFiles.cancelPanel() }
     }
@@ -97,31 +93,36 @@ package struct FlowAuthoringView: View {
             else if permitModal(), let url = await FlowAuthoringFiles.exportDrawing() { try await model.exportDrawing(to: url) }
           } catch { message = error.localizedDescription }
         }
-      }.disabled(model.candidate == nil || model.program?.strokes.count == model.removedIndices.count)
+      }.disabled(model.stage == .explore || model.candidate == nil || model.program?.strokes.count == model.removedIndices.count)
         .accessibilityIdentifier("flowAuthoring.exportDrawing")
     }.disabled(model.isBusy || model.needsRecovery).controlSize(.regular)
   }
 
   private var drawingStages: some View {
     VStack(alignment: .leading, spacing: 12) {
-      stageBar
-      FlowAuthoringTrainingFeedback(model: model)
-      switch model.stage {
-      case .explore: exploration
-      case .prune: pruning
-      case .rank: rankings
-      case .fit: fitting
+      if model.stage == .explore {
+        PopulationView(model: model, workspace: model.population, showDrawing: savedPopulationDrawing)
+      } else {
+        HStack {
+          Button("Crop & draw", systemImage: "crop") {
+            model.population.setup(model.committedAnalysisOptions)
+            model.stage = .explore
+          }
+          Spacer()
+          Picker("Saved work", selection: $model.stage) {
+            ForEach(FlowAuthoringModel.Stage.allCases.filter { $0 != .explore }, id: \.self) { Text($0.rawValue).tag($0) }
+          }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 420)
+        }.disabled(model.isBusy || model.needsRecovery)
+        FlowAuthoringTrainingFeedback(model: model)
+        switch model.stage {
+        case .history: history
+        case .prune: pruning
+        case .rank: rankings
+        case .fit: fitting
+        case .explore: EmptyView()
+        }
       }
-    }.padding(14).frame(maxWidth: .infinity, maxHeight: .infinity)
-  }
-
-  private var stageBar: some View {
-    HStack {
-      Picker("Curation stage", selection: $model.stage) {
-        ForEach(FlowAuthoringModel.Stage.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-      }.pickerStyle(.segmented).frame(maxWidth: 480)
-      Spacer()
-    }.disabled(model.isBusy || model.needsRecovery)
+    }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
   private func permitModal() -> Bool {
@@ -129,106 +130,23 @@ package struct FlowAuthoringView: View {
     return true
   }
 
-  private var exploration: some View {
+  private var history: some View {
     VStack(alignment: .leading, spacing: 12) {
-      explorationControls
-      explorationAnchor
-      if let round = model.round, !round.failures.isEmpty {
-        Text("\(round.failures.count) proposal(s) unavailable: " + round.failures.map(\.message).joined(separator: "; "))
-          .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+      HStack {
+        Text(model.currentBranch).font(.title3.weight(.semibold))
+        Spacer()
+        Button("Compare this set") {
+          if let round = model.round { Task { await model.presentRanking(scope: .round(round.id), count: 2) } }
+        }.disabled(model.roundCandidates.count < 2 || model.isBusy || model.needsRecovery)
       }
       ScrollView {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
-          ForEach(visibleExplorationCandidates) { candidate in
+          ForEach(model.roundCandidates) { candidate in
             FlowExplorationCandidateCard(model: model, candidate: candidate)
           }
         }.padding(2)
       }
-      if model.roundCandidates.isEmpty && !model.isBusy {
-        ContentUnavailableView("Build your portfolio", systemImage: "pencil.and.outline",
-          description: Text("Import or capture a photo, then start broad exploration. Every drawing and choice is saved automatically."))
-      }
-    }.frame(maxWidth: .infinity, maxHeight: .infinity)
-  }
-
-  private var explorationControls: some View {
-    HStack(alignment: .top, spacing: 14) {
-      VStack(alignment: .leading, spacing: 8) {
-        Text(model.selectedSource.map(model.photoName) ?? "Choose a photo to begin").font(.title3.weight(.semibold))
-        HStack {
-          Text(model.currentBranch).font(.callout).foregroundStyle(.secondary)
-          if !model.branchAncestors.isEmpty {
-            Menu("Parent drawings") {
-              ForEach(model.branchAncestors) { parent in
-                Button(model.drawingName(parent)) { Task { await model.browseCandidate(parent.id) } }
-              }
-            }
-          }
-        }
-        PortraitAdaptiveRow {
-          Button("Back") {
-            guard let id = roundHistory.popLast() else { return }
-            restoringHistory = true
-            Task { await model.selectRound(id) }
-          }.disabled(roundHistory.isEmpty)
-            .accessibilityIdentifier("flowAuthoring.back")
-            .help("Restore an earlier set without generating drawings or recording preference.")
-          Stepper("\(model.count) drawings", value: $model.count, in: 3...9).fixedSize()
-          Button("Broad sample") { roundHistory = []; restoringHistory = true; Task { await model.generate(refining: false) } }
-            .disabled(model.selectedSource == nil)
-            .accessibilityIdentifier("flowAuthoring.broad")
-          Button("Choose and refine") { if let id = model.candidate?.id { Task { await model.exploreCandidate(id) } } }
-            .disabled(selectedRefinementDisabled)
-            .help(selectedRefinementHelp)
-            .accessibilityIdentifier("flowAuthoring.refine")
-        }
-        HStack {
-          Button("Edit drawing") { model.beginPruning() }
-            .disabled(selectedEditingDisabled)
-            .help(selectedEditingHelp)
-          Button("Compare this set") { if let round = model.round { Task { await model.presentRanking(scope: .round(round.id), count: 2) } } }.disabled(model.roundCandidates.count < 2 || model.isBusy || model.needsRecovery)
-        }
-      }
-    }.disabled(!model.canNavigateExploration)
-  }
-
-  @ViewBuilder private var explorationAnchor: some View {
-    if let parentID = model.pendingBroadAnchorID ?? model.pendingExplorationParentID ?? model.round?.parentCandidateID,
-      let parent = model.document?.candidates.first(where: { $0.id == parentID }) {
-      HStack {
-        FlowExplorationAnchor(model: model, candidate: parent, frozenPreview: model.pendingBroadAnchorPreview).frame(width: 120, height: 120)
-        VStack(alignment: .leading) {
-          Text(model.pendingBroadAnchorID != nil ? "Starting drawing · Broad sample" : "Chosen direction · " + model.drawingName(parent)).font(.headline)
-          if model.pendingBroadAnchorID != nil { Text("Preparing broad variations…").foregroundStyle(.secondary); ProgressView().controlSize(.small) }
-          else if model.pendingExplorationParentID != nil { Text("Preparing closer variations…").foregroundStyle(.secondary); ProgressView().controlSize(.small) }
-          else { Text("Click a drawing below to choose the next direction.").foregroundStyle(.secondary) }
-        }
-      }
     }
-  }
-
-  private var selectedRefinementDisabled: Bool {
-    guard let candidate = model.candidate else { return true }
-    return !model.canRefineCandidate(candidate)
-  }
-  private var selectedRefinementHelp: String {
-    guard let candidate = model.candidate else { return "Choose this direction and create closer variations." }
-    return model.candidateRefinementUnavailableReason(candidate) ?? "Choose this direction and create closer variations."
-  }
-  private var selectedEditingDisabled: Bool {
-    guard let candidate = model.candidate else { return true }
-    return model.isBusy || model.needsRecovery || model.candidateUnavailableReason(candidate) != nil
-  }
-  private var selectedEditingHelp: String {
-    guard let candidate = model.candidate else { return "Remove or restore whole lines in this drawing." }
-    return model.candidateUnavailableReason(candidate) ?? "Remove or restore whole lines in this drawing."
-  }
-
-  private var visibleExplorationCandidates: [FlowPortfolioCandidate] {
-    if let id = model.pendingBroadAnchorID,
-      let anchor = model.document?.candidates.first(where: { $0.id == id }), model.round?.id == anchor.roundID { return [] }
-    if let id = model.pendingExplorationParentID, model.round?.parentCandidateID != id { return [] }
-    return model.roundCandidates
   }
 
   private var pruning: some View {
@@ -343,13 +261,13 @@ package struct FlowAuthoringView: View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 12) {
         Text("Train your Flow Edge artist").font(.title3.weight(.semibold))
-        Text("Fit a parameter preference model and a line-deletion model from this portfolio. Activate a checkpoint to recommend drawings and propose removals in new rounds.")
+        Text("Analyze earlier Flow choices and line deletions. These checkpoints describe the historical Flow sets. The population uses judgments on its own strokes.")
           .foregroundStyle(.secondary)
         HStack {
           Button("Fit portfolio") { Task { await model.fit() } }.buttonStyle(.borderedProminent)
             .disabled(model.isBusy || model.needsRecovery || model.trainingProgress?.canAttemptFit != true)
             .accessibilityIdentifier("flowAuthoring.fit")
-          Button("Use untrained exploration") { Task { await model.activate(nil) } }
+          Button("Deactivate checkpoint") { Task { await model.activate(nil) } }
             .disabled(model.isBusy || model.needsRecovery || model.document?.activeFitID == nil)
           Text(model.activeCheckpoint == nil ? "No active checkpoint" : "Active: " + [model.activeCheckpoint?.ranker == nil ? nil : "preference", model.activeCheckpoint?.deleter == nil ? nil : "deletion"].compactMap { $0 }.joined(separator: " + ") + (model.activeCheckpoint?.isExperimental == true ? " · experimental" : "")).font(.caption).foregroundStyle(.secondary)
         }
@@ -445,18 +363,5 @@ private struct FlowAuthoringCanvas: NSViewRepresentable {
     view.onUndo = { Task { await model.edit(.undo) } }
     view.onRedo = { Task { await model.edit(.redo) } }
     view.needsDisplay = true
-  }
-}
-
-private struct FlowExplorationAnchor: View {
-  let model: FlowAuthoringModel
-  let candidate: FlowPortfolioCandidate
-  let frozenPreview: Data?
-  @State private var pixels: Data?
-  var body: some View {
-    FlowAuthoringImage(data: frozenPreview ?? model.previews[candidate.id] ?? pixels, identity: model.previewIdentity(candidate: candidate))
-      .task(id: model.previewIdentity(candidate: candidate)) {
-        if frozenPreview == nil { pixels = await model.thumbnail(candidate: candidate) }
-      }
   }
 }

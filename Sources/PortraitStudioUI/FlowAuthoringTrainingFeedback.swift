@@ -36,8 +36,8 @@ package struct FlowAuthoringTrainingFeedback: View {
   }
   private func stageHint(_ progress: FlowAuthoringTrainingProgress) -> String {
     switch model.stage {
-    case .explore:
-      return "Opening drawings only navigates. Choose direction records a weak preference; Compare this set records an explicit artistic judgment."
+    case .explore, .history:
+      return "Open a saved drawing to edit it or compare this set to record a preference."
     case .prune:
       let photo = model.selectedSource.map { progress.photo($0.id) }
       return "This photo: \(photo?.removeLabelCount ?? 0) remove and \(photo?.keepLabelCount ?? 0) keep labels. Finish pruning teaches the complete kept/removed target; edits are already saved."

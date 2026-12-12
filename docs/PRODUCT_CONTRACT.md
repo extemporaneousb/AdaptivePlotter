@@ -1835,28 +1835,24 @@ native tick marks or planning every pointer movement.
 
 ### Independent Portrait Studio and immutable exchange
 
-Portrait Studio owns photo browsing and Flow Edge authoring. Its top destinations
-are **Photo Booth**, **Photos** and **Drawing**, with one right-aligned **Send to
-Plotter** action. File-menu commands own original-photo and photo-set import. Photo
-Booth shows the immutable oriented source and an explicitly committed region beside
-one bounded drawing suggestion. A valid active preference checkpoint may label its
-actual scored winner **Predicted favorite** only for the exact scored removal mask;
-untrained, historical-mask or edited-mask suggestions remain **Suggested drawing**.
-The operator explores a broad parameter panel, clicks a direction to refine it,
-prunes whole lines, ranks outputs and fits/deploys a personal artist. Historical
-Contour, Sketch, SwiftSketch, saved-style, single-canvas Previous/Next and separate
-Review interfaces are not current alternative authoring routes. Earlier archives
-and frozen renderer receipts remain historical; they are not silently migrated.
+Portrait Studio owns photo browsing and population authoring. Its destinations
+are **Photo Booth**, **Photos** and **Drawing**, with one **Send to Plotter**
+action. Imported and captured photos share the same framing and population
+workflow. Selecting an original in Drawing exposes crop controls, previous crops
+and background selection directly. A single pool of ordered, source-derived
+paths supports all current artists, controlled comparisons and descendants.
+Earlier drawings and judgments remain accessible with their original evidence.
 
 The durable authoring catalog belongs to Portrait Studio. Source bytes, prepared
 inputs, retained Drawing revisions, recipes, round outcomes, choices, immutable
 pruning revisions, ranking features/previews, judgments, exclusions, frozen training
 snapshots, reports, checkpoints and activation history use that owner. Each
 operator mutation commits incrementally; no explicit Save is required for curation.
-New generated candidates save exact private durable authoring closures before
-completion publication, independent of retained gallery Drawings and preference
-judgments. Selection, committed pruning or explicit Plot handoff retain immutable
-Drawings in the common Library. Rank retains exact features and previews for its
+A completed population commits its source reference, analyzed crop, exact line
+pool, seed, candidate memberships, ancestry, machine steps and presentation before
+display. Votes persist against that presentation. Saving a member commits the
+Drawing with its source and the save event together. Historical pruning and
+handoff retain the exact original Drawing revision. Rank retains exact features and previews for its
 judgments without promoting every unselected program into the gallery. Missing content,
 corruption or persistence failure is reported; uncertain mutations reconcile before
 retry. One writer owns a library. There is no separate portfolio head/delta writer.
@@ -1867,7 +1863,7 @@ session; leaving live Photo Booth cancels capture, clears illumination and relea
 that session. An original's manual region uses normalized oriented top-left
 coordinates, supersedes automatic face crop, and creates a new prepared input while
 preserving the original Photo and historical drawings. Dragging is draft-only;
-Apply commits once, invalidates stale suggestions and starts bounded regeneration.
+generation freezes the crop. A later crop change cannot relabel an earlier panel.
 
 Camera sources retain exact capture identity/time, frame timestamp, measured extent
 and selection provenance; retrying the same identity cannot duplicate a source.
@@ -1882,11 +1878,17 @@ comparison distinguishes new/withdrawn supervision from navigation and distingui
 latest fit attempt, latest usable checkpoint and active checkpoint. Failed fitting
 does not consume pending feedback.
 
-Broad and local rounds use native Flow Edge parameters. Clicking a produced tile
-records exactly one weak direction choice against its frozen offered set, opens a
-child page immediately and progressively contracts the effective neighborhood to a
-nonzero floor. Broad sample resets depth and radius; Back and branch-history
-navigation generate no drawings or feedback. A count/byte-bounded RAM hot tier
+Population studies compare mark families or hold all but one class of strokes
+constant. Inspection, crop changes and reopening history supply no artistic
+judgment. A parent vote or comparison determines reproductive selection.
+Unanswered items stay unknown. Recombination preserves whole ordered lines,
+and mutations can recruit unused lines from the same pool. Bounded automatic
+rounds preserve multiple styles under a fixed proxy. An optional local preference
+adjustment learns only from eligible human evidence. Neither proxy nor learned
+utility establishes artistic quality. Navigation supersedes stale rendering.
+
+Earlier Flow authoring records keep their original storage semantics.
+A count/byte-bounded RAM hot tier
 rehydrates exact candidate Drawing/producer/units/links, complete prepared input,
 raster and preview from immutable Library CAS assets across multi-level branches,
 source/region navigation and cold reopen. Durable authored history grows with use;
@@ -1903,23 +1905,9 @@ marked CAS entries.
 Actual I/O failure retains normal persistence recovery. Private history adds no
 gallery Drawing, prepared-input browser entry or human judgment. Legacy missing material remains visibly
 unavailable and cannot cast a choice or open a nonfunctional editor.
-Automatic suggestion entry is neutral
-and may display a transient starting anchor without inventing a refinement parent.
-Available completed tiles and history can replace active generation; stale workers
-cannot publish into the new intent.
-
-The selected parent and mask remain an exact refinement anchor when the native
-basis is compatible. New proposals exclude synthesized circular loop marks across
-broad, local and noise/blend sampling. Optional wave and angular-segment marks
-remain inside the same support and occupancy constraints; absent mark coordinates
-retain exact legacy rendering. Older loop-bearing recipes and drawings remain
-readable and renderable as historical anchors. Sanitized descendants rerender their
-new basis and do not inherit an index mask from incompatible old geometry. Rectilinear tonal strokes and supported
-angular regional contours remain distinct mechanisms. The renderer retains its
-image-evidence, point/path and nominal material constraints. New parameter samples
-are not learned drawing quality; failed, duplicate, cancelled and interrupted
-outcomes remain explicit. Late or cancelled work cannot replace another source's
-selection or revive excluded/deleted historical authority.
+New generations never synthesize a Flow recipe or pruning mask to represent
+another artist. The historical renderer remains usable for exact evidence
+and diagnostics.
 
 Pruning removes/restores entire original polylines without changing surviving
 coordinates, order or pen style. Studio's local editing availability is independent
@@ -1949,8 +1937,8 @@ is never inferred from pixels. Curated source-only collections retain exact imag
 bytes and original provenance, import atomically and idempotently, and add no artistic
 preferences or completed targets.
 
-The fitted drawing model consists of Flow Edge generation plus learned whole-line
-selection. A regularized image-conditioned pairwise utility learns recipe/output
+The historical Flow model describes Flow Edge generation and learned whole-line
+selection. Its fitting and evaluation guarantees below apply to earlier Flow records. A regularized image-conditioned pairwise utility learns recipe/output
 preferences. A contextual logistic head learns remove/restore/completed-target
 membership; explicit rankings of masks on an identical basis also constrain
 aggregate deletion utility. Different recipes or photos cannot identify a deletion
@@ -1982,8 +1970,8 @@ identities; incompatible old models require refitting before current inference.
 Unsupported or malformed checkpoints are refused. No-label or
 one-class evidence cannot silently manufacture the missing component. Partial
 fits can be activated explicitly as experimental; absent deletion keeps the full
-basis. Activation/rollback changes only future proposals, and cancellation cannot
-replace the active checkpoint. The [Studio guide](PORTRAIT_STUDIO.md) owns detailed
+basis. Activation and rollback preserve historical model selection and cannot
+change stroke populations. Cancellation cannot replace the active checkpoint. The [Studio guide](PORTRAIT_STUDIO.md) owns detailed
 operator steps, fitting limits and file layout.
 
 Portrait Studio owns the authoring catalog at

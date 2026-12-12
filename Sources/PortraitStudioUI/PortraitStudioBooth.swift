@@ -4,8 +4,7 @@ import PortraitArtists
 import PortraitCore
 import PlotterRuntime
 
-/// A still is immutable; draft region gestures invalidate send immediately and
-/// only Apply commits analysis. Live video never drives drawing generation.
+/// Capture is opt-in. Both destinations edit the same draft and share the same crop preparation.
 package struct PortraitStudioBooth: View {
   @Bindable package var model: FlowAuthoringModel
   @Bindable package var camera: PortraitStudioModel
@@ -14,12 +13,6 @@ package struct PortraitStudioBooth: View {
   package var openDrawing: () -> Void
   package var presentationIsCurrent: @MainActor () -> Bool
   package var photoSelected: (PhotoRef) -> Void
-  @State private var image: NSImage?
-  @State private var draft: PortraitNormalizedRegion?
-  @State private var dirty = false
-  @State private var draftEpoch: UInt64 = 0
-  @State private var applying = false
-  @State private var selectionOnly = false
   @State private var live = false
   @State private var savingCapture = false
   @State private var cameraTask: Task<Void, Never>?
@@ -29,77 +22,42 @@ package struct PortraitStudioBooth: View {
   }
   package var body: some View {
     HSplitView {
-      VStack(alignment: .leading, spacing: 12) {
+      VStack(alignment: .leading, spacing: 16) {
         HStack {
-          Text(live ? "Live camera" : (showsSource ? model.selectedSource.map(model.photoName) : nil) ?? "Choose a photo").font(.title2.weight(.semibold))
+          Text("Camera").font(.title2.bold())
           Spacer()
-          Button(live ? "Use still photo" : "Live preview") {
+          Button(live ? "Stop camera" : "Live preview", systemImage: live ? "video.slash" : "video") {
             live.toggle()
             if !live { stopCamera() }
           }.accessibilityIdentifier("portraitStudio.livePreview")
         }
         if live { liveCamera }
-        else if showsSource, let image {
-          PortraitPhotoRegionView(image: image, region: $draft, selectionOnly: selectionOnly) {
-            markDraftChanged()
-          }.frame(maxWidth: .infinity, maxHeight: .infinity)
-          Picker("Photo view", selection: $selectionOnly) { Text("Whole photo").tag(false); Text("Selection").tag(true) }
-            .pickerStyle(.segmented).frame(maxWidth: 260)
-          HStack {
-            Button("Auto face") { draft = nil; markDraftChanged() }
-            Button("Whole photo") { draft = .init(x: 0, y: 0, width: 1, height: 1); markDraftChanged() }
-            Spacer(minLength: 4)
-            Button("Apply region") { Task { await applyRegion() } }.buttonStyle(.borderedProminent)
-              .disabled(!dirty || applying || model.needsRecovery)
-              .accessibilityIdentifier("portraitStudio.applyRegion")
-          }
-          Text("Drag to select a region. Move it from inside; resize from a corner. Apply once to update the drawing.")
-            .font(.caption).foregroundStyle(.secondary)
-        } else {
-          ContentUnavailableView("Choose your source", systemImage: "photo", description: Text("Open a photo from Photos, use File → Import Photo, or choose Live preview and a camera."))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-      }.padding(16).frame(minWidth: 430, idealWidth: 650, maxWidth: .infinity, maxHeight: .infinity)
-      VStack(alignment: .leading, spacing: 12) {
-        Text(showsSource && model.isRecommendationPredictedFavorite ? "Predicted favorite" : "Suggested drawing").font(.title2.weight(.semibold))
-        Text(showsSource && model.isRecommendationPredictedFavorite ? "Selected from this set by your active preference checkpoint." : "An initial drawing for this photo and region. Explore to find the direction you prefer.")
-          .font(.callout).foregroundStyle(.secondary)
-        if !showsSource { ContentUnavailableView("Choose a photo", systemImage: "photo", description: Text("Open a photo from Photos, import an original, or capture one.")) }
-        else if dirty { ContentUnavailableView("Apply your region", systemImage: "crop", description: Text("The previous suggestion is no longer current.")) }
-        else if let candidate = model.recommendationCandidate {
-          Button {
-            openDrawing()
-            Task { await model.exploreRecommendation() }
-          } label: {
-            VStack(spacing: 10) {
-              FlowAuthoringImage(data: model.previews[candidate.id], identity: model.previewIdentity(candidate: candidate))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-              Text("Explore this drawing").font(.headline)
-            }.contentShape(Rectangle())
-          }.buttonStyle(.plain).disabled(model.isBusy || model.needsRecovery)
-            .accessibilityIdentifier("portraitStudio.suggestion")
-            .help("Open broad Drawing exploration. Automatic recommendation records no preference.")
-        } else if model.isBusy { VStack { ProgressView(); Text("Preparing the drawing…").foregroundStyle(.secondary) }.frame(maxWidth: .infinity, maxHeight: .infinity) }
         else {
-          ContentUnavailableView("No drawing yet", systemImage: "pencil.and.outline", description: Text(model.recommendationError ?? model.error ?? "Select a photo to prepare its suggestion."))
-          if model.selectedSource != nil { Button("Retry suggestion") { Task { await model.ensureRecommendation() } } }
+          ContentUnavailableView("Camera off", systemImage: "camera",
+            description: Text("Start a live preview to take a portrait, or import a photo from the File menu."))
         }
+      }.padding(20).frame(minWidth: 410, idealWidth: 580, maxWidth: .infinity, maxHeight: .infinity)
+      VStack(alignment: .leading, spacing: 16) {
+        Text("Last photo").font(.title2.bold())
+        if showsSource, let ref = model.currentPhotoRef {
+          PopulationCropView(model: model, options: Binding(get: { model.population.options }, set: { model.population.setup($0) }),
+            previous: model.population.rounds.filter { $0.photo == ref }.map(\.options))
+            .disabled(model.isBusy || model.needsRecovery || savingCapture)
+          Button("Draw this photo", systemImage: "pencil.and.outline") {
+            model.newPopulation()
+            openDrawing()
+          }.buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(model.isBusy || model.needsRecovery || savingCapture)
+            .accessibilityIdentifier("portraitStudio.drawPhoto")
+        } else {
+          ContentUnavailableView("No photo selected", systemImage: "photo",
+            description: Text("After capture, choose a crop here or take another photo."))
+        }
+        if let error = model.error { Text(error).foregroundStyle(.red) }
         if model.needsRecovery { Button("Recover autosave") { Task { await model.recoverAutosave() } } }
-      }.padding(16).frame(minWidth: 350, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+      }.padding(20).frame(minWidth: 410, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
     }
-    .task(id: showsSource ? model.currentPhotoRef?.digest.description : nil) {
-      draftEpoch &+= 1; applying = false
-      dirty = false; draft = model.committedAnalysisOptions.manualRegion; image = nil
-      let ref = model.currentPhotoRef
-      guard showsSource else { return }
-      if let data = model.sourceData, let source = model.selectedSource {
-        let decoded = await FlowPresentationImageCache.shared.load(data: data, identity: source.image.sha256)
-        guard !Task.isCancelled, model.currentPhotoRef == ref else { return }
-        image = decoded
-      }
-      await model.ensureRecommendation()
-    }
-    .onDisappear { if dirty { model.discardRegionPreview() }; stopCamera() }
+    .onDisappear { stopCamera() }
     .background {
       if showsCaptureLight { PortraitScreenIllumination(isActive: camera.screenIlluminationActive) { Task { await camera.cancelRendering() } } }
     }
@@ -120,28 +78,11 @@ package struct PortraitStudioBooth: View {
         await camera.captureForPortfolio(strokeStyle: model.strokeStyle)
       }
       if result.presentationIsCurrent(), let reference = result.adopted { photoSelected(reference) }
-      // The photo-ref task prepares its suggestion independently. Neither saving
-      // nor suggestion generation restarts or releases this live camera session.
     }
   }
   private func stopCamera() {
     model.invalidatePhotoAcquisition()
     cameraTask?.cancel(); cameraTask = nil
     Task { await camera.cancelRendering(); await camera.stopCamera() }
-  }
-  private func markDraftChanged() {
-    draftEpoch &+= 1
-    if !dirty || applying { model.invalidateRegionPreview() }
-    dirty = true; applying = false
-  }
-  private func applyRegion() async {
-    let epoch = draftEpoch, source = model.currentPhotoRef, committedDraft = draft
-    applying = true
-    await model.commitRegion(committedDraft)
-    guard epoch == draftEpoch, model.currentPhotoRef == source else { return }
-    applying = false
-    guard !model.needsRecovery, !model.regionPreviewPending else { return }
-    dirty = false; draft = model.committedAnalysisOptions.manualRegion
-    await model.ensureRecommendation()
   }
 }

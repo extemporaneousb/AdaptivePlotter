@@ -23,6 +23,7 @@ package struct PortraitPhotoRegionView: NSViewRepresentable {
   package func makeNSView(context: Context) -> PortraitPhotoRegionNSView { PortraitPhotoRegionNSView() }
   package func updateNSView(_ view: PortraitPhotoRegionNSView, context: Context) {
     view.image = image; view.region = region; view.selectionOnly = selectionOnly
+    view.canEdit = context.environment.isEnabled
     view.changed = { region = $0; changed() }; view.needsDisplay = true
   }
 }
@@ -31,6 +32,9 @@ package final class PortraitPhotoRegionNSView: NSView {
   package var image: NSImage?
   package var region: PortraitNormalizedRegion?
   package var selectionOnly = false
+  var canEdit = true {
+    didSet { if !canEdit { origin = nil; original = nil } }
+  }
   package var changed: ((PortraitNormalizedRegion) -> Void)?
   private var origin: CGPoint?
   private var original: PortraitNormalizedRegion?
@@ -41,7 +45,7 @@ package final class PortraitPhotoRegionNSView: NSView {
     super.init(frame: frame)
     setAccessibilityElement(true); setAccessibilityRole(.image)
     setAccessibilityIdentifier("portraitStudio.regionCanvas")
-    setAccessibilityLabel("Photo region. Drag inside to move, drag corners to resize, or drag outside to select a new region. Apply region commits the change.")
+    setAccessibilityLabel("Photo region. Drag inside to move, drag corners to resize, or drag outside to select a new region.")
   }
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
   override package func draw(_ dirtyRect: NSRect) {
@@ -68,7 +72,7 @@ package final class PortraitPhotoRegionNSView: NSView {
     [.init(x: rect.minX, y: rect.minY), .init(x: rect.maxX, y: rect.minY), .init(x: rect.minX, y: rect.maxY), .init(x: rect.maxX, y: rect.maxY)]
   }
   override package func mouseDown(with event: NSEvent) {
-    guard !selectionOnly, let image else { return }
+    guard canEdit, !selectionOnly, let image else { return }
     let point = convert(event.locationInWindow, from: nil)
     let fit = PortraitPhotoRegionGeometry.imageRect(image: image.size, viewport: bounds.size)
     let selection = region.map { PortraitPhotoRegionGeometry.display($0, in: fit) }
@@ -79,7 +83,7 @@ package final class PortraitPhotoRegionNSView: NSView {
     else if let selection, selection.contains(point) { handle = 1 }
   }
   override package func mouseDragged(with event: NSEvent) {
-    guard let origin, let image else { return }
+    guard canEdit, !selectionOnly, let origin, let image else { return }
     let fit = PortraitPhotoRegionGeometry.imageRect(image: image.size, viewport: bounds.size)
     guard fit.width > 0, fit.height > 0 else { return }
     let point = convert(event.locationInWindow, from: nil)

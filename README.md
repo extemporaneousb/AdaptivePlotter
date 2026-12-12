@@ -7,11 +7,11 @@ and physical-run records shared between them.
 
 ## Independent Portrait Studio
 
-Import or capture a photo, explore Flow Edge drawings, prune lines, rank
-alternatives and fit the artist. Studio owns the library, draft geometry,
-pruning targets and rankings. **Finish pruning** declares a training target
-after the edits are durable. Send the selected revision to AdaptivePlotter or
-export it as a Drawing Exchange ZIP. AdaptivePlotter keeps its own jobs and
+Import or capture a photo, choose a crop, and generate a population of drawings.
+Choose parents or compare pairs to evolve a shared pool of strokes. Save a winner
+to edit it, send it to AdaptivePlotter, or export a Drawing Exchange ZIP.
+Earlier sets, pruning targets and rankings remain available in Studio.
+AdaptivePlotter keeps its own jobs and
 physical-run evidence. Export a run result to link the job, plan and retained
 evidence back to the exact Studio revision.
 [Portrait Studio guide](docs/PORTRAIT_STUDIO.md)

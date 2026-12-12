@@ -15,7 +15,7 @@ extension FlowAuthoringModel {
       self.candidate?.id == candidate.id, program != nil, candidateLoadError == nil else { return nil }
     return candidate
   }
-  private var recommendationProposal: FlowPortfolioCandidate? {
+  var recommendationProposal: FlowPortfolioCandidate? {
     guard !regionPreviewPending, let document, let source = selectedSource else { return nil }
     let rounds = document.rounds.filter {
       $0.sourceID == source.id && $0.status == .completed && $0.analysisOptions == committedAnalysisOptions
@@ -51,50 +51,6 @@ extension FlowAuthoringModel {
   package var isRecommendationPredictedFavorite: Bool {
     recommendationCandidate.map(isPredictedFavorite) ?? false
   }
-  package func ensureRecommendation() async {
-    guard acceptsChanges, !isBusy, !needsRecovery, !regionPreviewPending, let source = selectedSource, let store else { return }
-    let options = committedAnalysisOptions, checkpoint = activeCheckpoint?.id
-    var intent = generationIntentRevision
-    func isCurrent() -> Bool {
-      !Task.isCancelled && acceptsChanges && !regionPreviewPending && !needsRecovery
-        && generationIntentRevision == intent && selectedSource?.id == source.id
-        && committedAnalysisOptions == options && activeCheckpoint?.id == checkpoint
-    }
-    clearRecommendationFailure()
-    // At most one new budget is rendered. Evicted metadata cannot create an
-    // unbounded retry loop, and corrupt retained work stays a truthful failure.
-    for attempt in 0...1 {
-      guard isCurrent() else { return }
-      if let candidate = recommendationProposal {
-        do {
-          _ = try await store.candidateProgram(candidate.id)
-          _ = try await store.candidatePreview(candidate.id)
-          guard isCurrent() else { return }
-          verifiedRecommendationIDs = [candidate.id]; clearRecommendationFailure()
-          await browseCandidate(candidate.id)
-          return
-        } catch {
-          guard isCurrent() else { return }
-          reportRecommendationFailure(candidate.id, reason: "Suggestion unavailable: " + error.localizedDescription, excludeTemporary: candidate.drawing == nil)
-          if candidate.drawing != nil { return }
-        }
-      }
-      guard attempt == 0, isCurrent() else { return }
-      await generate(refining: false, recommendation: true)
-      // generate owns exactly one new admission; any other invalidation wins.
-      guard generationIntentRevision == intent &+ 1 else { return }
-      intent = generationIntentRevision
-    }
-  }
-  package func exploreRecommendation() async {
-    guard let candidate = recommendationCandidate, !isBusy else { return }
-    let source = selectedSource?.id, options = committedAnalysisOptions
-    await browseCandidate(candidate.id)
-    guard !Task.isCancelled, selectedSource?.id == source, committedAnalysisOptions == options,
-      self.candidate?.id == candidate.id else { return }
-    await generate(refining: false, broadAnchor: candidate.id)
-  }
-
   package func photoName(_ source: FlowPortfolioSource) -> String {
     let index = (document?.sources.firstIndex(where: { $0.id == source.id }) ?? 0) + 1
     return PortraitPhotoDisplayName.title(source.title, date: source.captureProvenance?.capturedAt ?? source.createdAt, fallback: "Photo \(index)")
@@ -110,7 +66,7 @@ extension FlowAuthoringModel {
     "Set \(presentationIndex?.roundNumbers[value.id] ?? 1)"
   }
   package var currentBranch: String {
-    guard let round else { return "Start a broad set for this photo" }
+    guard let round else { return "Choose a saved set" }
     if let id = round.parentCandidateID, let parent = presentationIndex?.candidates[id] {
       return roundName(round) + " · refined from " + drawingName(parent)
     }

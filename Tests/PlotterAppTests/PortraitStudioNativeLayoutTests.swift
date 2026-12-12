@@ -58,7 +58,7 @@ struct PortraitStudioNativeLayoutTests {
     let fixture = try await DrawingWorkbenchApplicationFixture.make()
     defer { fixture.stores.remove() }
     let application = fixture.application
-    let pen = application.drawingStrokeStyle, authoring = FlowAuthoringModel(library: owner.library, strokeStyle: application.drawingStrokeStyle)
+    let authoring = FlowAuthoringModel(library: owner.library, strokeStyle: application.drawingStrokeStyle)
     do {
       await authoring.open()
       let photo = try portraitTestImage()
@@ -80,13 +80,14 @@ struct PortraitStudioNativeLayoutTests {
       #expect(authoring.document?.purpose == .artist && authoring.directory.path.hasPrefix(directory.path))
       let store = try #require(authoring.store)
       let renders = authoring.document?.candidates.count ?? 0
-      let stages: [FlowAuthoringModel.Stage] = requiresAX ? [.explore] : FlowAuthoringModel.Stage.allCases
+      let stages: [FlowAuthoringModel.Stage] = requiresAX ? [.explore, .history] : FlowAuthoringModel.Stage.allCases
       for size in [NSSize(width: 1000, height: 550), NSSize(width: 1280, height: 650)] {
         for stage in stages {
           authoring.stage = stage
           let revision = authoring.document?.revision, choices = authoring.document?.choices.count
           let selectedSource = authoring.selectedSource?.id, selectedCandidate = authoring.candidate?.id
           let programHash = authoring.program?.contentHash
+          let generationHistory = authoring.population.rounds
           let host = NSHostingController(rootView:
             FlowAuthoringView(model: authoring, camera: owner, selectCamera: { nil })
               .background(Color(nsColor: .windowBackgroundColor))
@@ -99,6 +100,12 @@ struct PortraitStudioNativeLayoutTests {
           window.backgroundColor = .windowBackgroundColor
           window.contentViewController = host; window.setContentSize(size); window.orderFront(nil)
           do {
+            if stage == .explore {
+              let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+              while !views(host.view).contains(where: { $0 is PortraitPhotoRegionNSView }) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+              }
+            }
             await settle(host.view)
             let name = "authoring-" + stage.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")
             try captureOptionalSnapshots(host: host.view, width: Int(size.width), stage: name)
@@ -109,6 +116,7 @@ struct PortraitStudioNativeLayoutTests {
             #expect(authoring.document?.revision == revision && authoring.document?.choices.count == choices)
             #expect(authoring.selectedSource?.id == selectedSource && authoring.candidate?.id == selectedCandidate)
             #expect(authoring.program?.contentHash == programHash && authoring.stage == stage)
+            #expect(authoring.population.rounds == generationHistory && authoring.population.selectedID == nil)
             if requiresAX {
               try await exerciseAuthoringAX(authoring, in: window, host: host.view)
               #expect((authoring.document?.candidates.count ?? 0) == renders)
@@ -122,12 +130,13 @@ struct PortraitStudioNativeLayoutTests {
               #expect(authoring.selectedSource?.id == selectedSource && authoring.candidate?.id == selectedCandidate)
               #expect(authoring.document?.candidates.count ?? 0 == renders)
               try captureOptionalSnapshots(host: host.view, width: Int(size.width), stage: name + "-scrolled")
-              if stage == .fit {
+              if stage == .fit || stage == .explore {
                 let observation = try renderedAuthoringLabels(host.view)
                 let visible = observation.labels.map(normalizeAuthoringLabel)
-                for title in ["Curation stage", "Results", "Activate"] {
+                let actions = stage == .fit ? ["Crop & draw", "Results", "Activate"] : ["Generate population", "Draw background"]
+                for title in actions {
                   #expect(visible.contains { $0.contains(normalizeAuthoringLabel(title)) },
-                    "Fit history and the pinned stage selector must remain reachable after scrolling at \(size): \(visible). OCR modes: \(observation.diagnostic)")
+                    "\(stage.rawValue) controls must remain reachable after scrolling at \(size): \(visible). OCR modes: \(observation.diagnostic)")
                 }
               }
             }
@@ -160,9 +169,14 @@ struct PortraitStudioNativeLayoutTests {
       window.convertToScreen(a.convert(a.bounds, to: nil)).minY
         < window.convertToScreen(b.convert(b.bounds, to: nil)).minY
     })
-    // The branch sidebar is shared across stages; OCR it once at each size.
-    if stage == .explore {
+    // Framing targets the original photo. History reveals its chosen drawing.
+    if stage == .history {
       try assertVisibleBranchRow(branchScroll.contentView, host: host, size: size, stage: stage)
+    }
+    if stage == .explore {
+      let crop = try #require(all.first { $0 is PortraitPhotoRegionNSView })
+      #expect(crop.bounds.width >= 340 && crop.bounds.height >= 180)
+      #expect(bounds.contains(crop.convert(crop.bounds, to: host)))
     }
     let controls = all.compactMap { $0 as? NSControl }.filter {
       !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 && $0.bounds.height > 0 && !($0 is NSTableView)
@@ -182,11 +196,15 @@ struct PortraitStudioNativeLayoutTests {
     guard size.width == 1000 || stage == .fit else { return }
     let observation = try renderedAuthoringLabels(host)
     let labels = observation.labels.map(normalizeAuthoringLabel)
-    let required = ["Drawing", "Capture Photo", "Photos & Drawings",
-      "Curation stage", "Explore", "Prune", "Rank", "Fit & deploy"]
-      + (stage == .explore ? ["Broad sample", "Compare this set"]
-        : stage == .prune ? ["Finish pruning", "Original"]
-        : stage == .rank ? ["Rank by artistic preference", "Next pair"] : ["Fit portfolio"])
+    var required = ["Drawing", "Capture Photo", "Photos & Drawings"]
+    if stage != .explore { required += ["Crop & draw", "Earlier sets", "Prune", "Rank", "Flow training"] }
+    switch stage {
+    case .explore: required += ["Start a population", "Whole photo", "Previous", "Draw background"]
+    case .history: required += ["Compare this set"]
+    case .prune: required += ["Finish pruning", "Original"]
+    case .rank: required += ["Rank by artistic preference", "Next pair"]
+    case .fit: required += ["Fit portfolio"]
+    }
     for title in required {
       #expect(labels.contains { $0.contains(normalizeAuthoringLabel(title)) },
         "Embedded \(stage.rawValue) core control '\(title)' is not visible at \(size): \(labels). OCR modes: \(observation.diagnostic)")
@@ -244,6 +262,13 @@ struct PortraitStudioNativeLayoutTests {
   private func assertReachableDocument(_ scroll: NSScrollView, host: NSView) async throws {
     let document = try #require(scroll.documentView), clip = scroll.contentView
     guard document.bounds.height > clip.bounds.height + 2 else { return }
+    // Selecting the original photo can already have scrolled to the final row.
+    let initialTail = document.isFlipped ? document.bounds.maxY - 1 : document.bounds.minY + 1
+    if clip.bounds.minY <= initialTail && clip.bounds.maxY >= initialTail {
+      let start = document.isFlipped ? document.bounds.minY : document.bounds.maxY - clip.bounds.height
+      document.scrollToVisible(NSRect(x: document.bounds.minX, y: start, width: clip.bounds.width, height: clip.bounds.height))
+      scroll.reflectScrolledClipView(clip); await settle(host)
+    }
     let before = clip.bounds.origin
     var reachedStableEnd = false
     // LazyVStack replaces estimated heights when the final rows materialize.
@@ -305,9 +330,7 @@ struct PortraitStudioNativeLayoutTests {
   }
 
   private func exerciseAuthoringAX(_ authoring: FlowAuthoringModel, in window: NSWindow, host: NSView) async throws {
-    for id in ["flowAuthoring.workspace", "flowAuthoring.broad", "flowAuthoring.refine"] {
-      _ = try requiredElement(id, in: window)
-    }
+    _ = try requiredElement("flowAuthoring.workspace", in: window)
     // SwiftUI can expose the workspace's inherited identifier on these header
     // buttons. Their exact accessible action label is the native fallback.
     for (id, title) in [("flowAuthoring.openCamera", "Capture Photo")] {
@@ -317,24 +340,30 @@ struct PortraitStudioNativeLayoutTests {
             .contains { normalizeAuthoringLabel($0) == normalizeAuthoringLabel(title) })
       }, "Missing native header action: \(title).")
     }
-    #expect(!descendants(window).contains { ["portrait.style", "portrait.adjustmentInspector", "portrait.exploration.next"].contains($0.accessibilityIdentifier() ?? "") })
+    #expect(!descendants(window).contains {
+      ["portrait.style", "portrait.adjustmentInspector", "portrait.exploration.next", "flowAuthoring.broad", "flowAuthoring.refine"]
+        .contains($0.accessibilityIdentifier() ?? "")
+    })
+    if authoring.stage == .explore {
+      for id in ["population.crop.previous", "population.crop.background", "population.history", "population.generate"] {
+        let control = try requiredElement(id, in: window)
+        reveal(control, in: window); await settle(host)
+        #expect(control.isAccessibilityEnabled() && window.frame.contains(control.accessibilityFrame()))
+      }
+      #expect(authoring.population.selectedID == nil && authoring.population.rounds.isEmpty)
+      return
+    }
+    try #require(authoring.stage == .history)
     let originalChoices = authoring.document?.choices.count ?? 0
     let candidate = try #require(authoring.roundCandidates.first)
-    let browse = try #require(descendants(window).first { element in
-      element.accessibilityRole() == .button
-        && [element.accessibilityLabel(), (element as? NSButton)?.title].compactMap { $0 }
-          .contains { normalizeAuthoringLabel($0) == "editdrawing" }
-    }, "Missing native Edit drawing action.")
+    let browse = try requiredElement("flowAuthoring.tile." + String(candidate.slot), in: window)
     reveal(browse, in: window); await settle(host)
     #expect(browse.accessibilityPerformPress())
     let browseDeadline = ContinuousClock.now.advanced(by: .seconds(3))
     while authoring.stage != .prune && ContinuousClock.now < browseDeadline { try await Task.sleep(for: .milliseconds(10)) }
     #expect(authoring.stage == .prune && authoring.candidate?.id == candidate.id)
     #expect(authoring.document?.choices.count == originalChoices, "Opening a drawing must not cast a preference vote.")
-    authoring.stage = .explore; await settle(host)
-    // Choose-and-refine is exercised by the standalone shell test against the
-    // same tile control. This geometry host preserves its frozen render count.
-
+    authoring.stage = .history; await settle(host)
   }
 
   private func runPanelChecks(requiresAX: Bool) async throws {

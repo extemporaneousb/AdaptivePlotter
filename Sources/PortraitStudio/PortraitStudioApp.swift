@@ -129,7 +129,8 @@ struct PortraitStudioAuthoringWindow: View {
     guard routeEpoch == epoch, route.wrappedValue.photo == ref, route.wrappedValue.workspace == openingWorkspace else { return "The Library selection changed." }
     if let failure { return failure }
     guard authoring.currentPhotoRef == ref, authoring.error == nil else { return authoring.error ?? "The exact Photo is unavailable for authoring." }
-    destinationBinding.wrappedValue = .booth
+    route.wrappedValue.drawing = nil
+    destinationBinding.wrappedValue = .drawing
     return nil
   }
   private var showsRetainedDrawing: Bool {
@@ -143,11 +144,10 @@ struct PortraitStudioAuthoringWindow: View {
       return browserModel.canSendSelected ? nil : "Finish loading or editing a supported nonempty drawing before sending."
     }
     guard authoring.currentPhotoRef == route.wrappedValue.photo else { return "Open the exact selected photo before sending." }
-    if let reason = authoring.sendUnavailableReason { return reason }
-    if destination == .booth, authoring.recommendationCandidate?.id != authoring.candidate?.id {
-      return "Wait for a drawing for this exact photo and region."
+    guard destination == .drawing, authoring.stage == .prune || authoring.stage == .history else {
+      return "Save and open a drawing before sending it."
     }
-    return nil
+    return authoring.sendUnavailableReason
   }
   var canSendToPlotter: Bool { sendUnavailableReason == nil }
   private func sendToPlotter() async {
@@ -184,16 +184,25 @@ struct PortraitStudioAuthoringWindow: View {
     guard current(), result.presentationIsCurrent() else { return }
     if let reference = result.adopted {
       route.wrappedValue.selectPhoto(reference)
-      destinationBinding.wrappedValue = .booth
+      destinationBinding.wrappedValue = .drawing
     }
     libraryError = result.failures.isEmpty ? nil : result.failures.joined(separator: "\n")
   }
   private func exportSelected() async {
-    guard canSendToPlotter, let url = await FlowAuthoringFiles.exportDrawing() else { return }
+    guard canSendToPlotter else { return }
+    let epoch = routeEpoch, opening = route.wrappedValue, tab = destination
+    let retained = showsRetainedDrawing
+    let generated = retained ? nil : PortraitStudioGeneratedHandoffSelection(model: authoring)
+    guard let url = await FlowAuthoringFiles.exportDrawing(), epoch == routeEpoch,
+      route.wrappedValue == opening, tab == destination, canSendToPlotter else { return }
     do {
-      if showsRetainedDrawing, let ref = acquisition.sketches.selected?.reference { try await library.exportDrawing(ref, to: url) }
-      else { try await authoring.exportDrawing(to: url) }
-    } catch { libraryError = error.localizedDescription }
+      if retained {
+        guard let reference = opening.drawing, acquisition.sketches.selected?.reference == reference else { return }
+        try await library.exportDrawing(reference, to: url)
+      } else if generated?.isCurrent(in: authoring) == true {
+        try await authoring.exportDrawing(to: url)
+      }
+    } catch { if epoch == routeEpoch { libraryError = error.localizedDescription } }
   }
   private var drawingWorkspace: some View {
     HSplitView {
@@ -220,7 +229,12 @@ struct PortraitStudioAuthoringWindow: View {
         ContentUnavailableView("Choose a photo", systemImage: "photo", description: authoring.error.map { Text($0) })
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        FlowAuthoringView(model: authoring, camera: acquisition, embedded: true, showsSidebar: false)
+        FlowAuthoringView(model: authoring, camera: acquisition, embedded: true, showsSidebar: false,
+          savedPopulationDrawing: { photo, drawing in
+            guard destination == .drawing, route.wrappedValue.photo == photo else { return }
+            browsedDrawing = nil
+            route.wrappedValue.showDrawing(drawing, forPhoto: photo)
+          })
       }
     }
   }

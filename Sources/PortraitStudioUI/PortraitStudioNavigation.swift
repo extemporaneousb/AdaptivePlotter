@@ -8,6 +8,9 @@ package enum PortraitStudioDestination: String, CaseIterable, Sendable {
   package var title: String {
     switch self { case .booth: "Photo Booth"; case .photos: "Photos"; case .drawing: "Drawing" }
   }
+  var symbol: String {
+    switch self { case .booth: "camera"; case .photos: "photo.stack"; case .drawing: "pencil.and.outline" }
+  }
   package static func restored(_ value: String, route: DrawingLibraryRoute, hasSavedRoute: Bool) -> Self {
     if let destination = Self(rawValue: value) { return destination }
     guard hasSavedRoute else { return .booth }
@@ -27,9 +30,16 @@ package struct PortraitStudioHeader: View {
   package var body: some View {
     HStack(spacing: 6) {
       ForEach(PortraitStudioDestination.allCases, id: \.self) { item in
-        Button(item.title) { destination = item }
-          .buttonStyle(.bordered)
-          .tint(destination == item ? .accentColor : nil)
+        let selected = destination == item
+        Button { destination = item } label: {
+          Label(item.title, systemImage: item.symbol)
+            .font(.body.weight(.medium))
+            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: Capsule())
+            .contentShape(Capsule())
+        }
+          .buttonStyle(.plain)
           .accessibilityIdentifier("portraitStudio.destination.\(item.rawValue)")
           .accessibilityAddTraits(destination == item ? .isSelected : [])
       }

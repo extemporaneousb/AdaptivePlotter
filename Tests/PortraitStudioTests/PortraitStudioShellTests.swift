@@ -1,6 +1,7 @@
 import AppKit
 import DrawingLibrary
 import Foundation
+import Observation
 import PortraitArtists
 import PortraitCore
 import PortraitLibrary
@@ -122,29 +123,29 @@ struct PortraitStudioShellTests {
     #expect(await model.shutdown())
   }
 
-  @Test("AX-capable host: production shell exposes three destinations, zero-drawing Photo 29, recommendation and one exact Send",
+  @Test("AX-capable host: a photo opens directly into framing, selection evolves a population and the saved revision owns Send",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func productionShellControls() async throws {
     _ = NSApplication.shared
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(29), title: "Photo 29")
     let photo = try #require(model.currentPhotoRef)
     #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
-    var navigation = DrawingLibraryRoute(); navigation.selectPhoto(photo)
+    let navigation = StudioShellNavigation(); navigation.route.selectPhoto(photo)
     let delegate = PortraitStudioApplicationDelegate(); delegate.destinationRoot = directory.appendingPathComponent("fake-destination")
     var deliveries: [URL] = []
     delegate.openDestination = { deliveries.append($0) }
     let shell = PortraitStudioAuthoringWindow(authoring: model, acquisition: owner, library: library,
-      delegate: delegate, route: Binding(get: { navigation }, set: { navigation = $0 }))
+      delegate: delegate, route: Binding(get: { navigation.route }, set: { navigation.route = $0 }))
     let host = NSHostingController(rootView: shell.frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
     host.sizingOptions = []
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850),
       styleMask: [.titled, .closable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua)
-    window.contentViewController = host; window.orderFront(nil)
+    window.contentViewController = host; window.setContentSize(NSSize(width: 1280, height: 850)); window.orderFront(nil)
     defer { window.orderOut(nil); window.contentViewController = nil; window.close() }
     try #require(await wait { self.button("portraitStudio.destination.photos", in: window) != nil })
     let actions = tree(window).filter { $0.accessibilityRole() == .button }
@@ -152,57 +153,74 @@ struct PortraitStudioShellTests {
     for id in ["booth", "photos", "drawing"] { #expect(button("portraitStudio.destination." + id, in: window) != nil) }
     let send = try #require(button("portraitStudio.send", in: window))
     #expect(!send.isAccessibilityEnabled())
-    try press("portraitStudio.destination.booth", in: window)
-    try #require(await wait { model.recommendationCandidate != nil && !model.isBusy })
-    try #require(await wait { self.button("portraitStudio.suggestion", in: window) != nil })
+    try press("portraitStudio.destination.drawing", in: window)
+    try #require(await wait {
+      self.button("population.generate", in: window)?.isAccessibilityEnabled() == true
+        && self.views(host.view).contains { $0 is PortraitPhotoRegionNSView }
+    })
     #expect(!owner.cameraIsRunning && !owner.isCapturing && owner.selectedDeviceID == nil)
-    try press("portraitStudio.suggestion", in: window)
-    try #require(await wait { model.roundCandidates.count >= 3 && !model.isBusy })
-    #expect(model.document?.choices.isEmpty == true, "Automatic suggestion entry is neutral.")
-    let broadRound = try #require(model.round?.id)
-    try press("flowAuthoring.tile.0", in: window)
-    try #require(await wait { model.round?.id != broadRound && model.roundCandidates.count >= 3 && !model.isBusy })
-    #expect(model.document?.choices.count == 1 && model.round?.explorationDepth == 1)
-    let radius = try #require(model.round?.refinementRadius)
-    try press("flowAuthoring.tile.1", in: window)
-    try #require(await wait { model.round?.explorationDepth == 2 && !model.isBusy })
-    #expect(try #require(model.round?.refinementRadius) < radius)
-    let count = model.document?.candidates.count, choices = model.document?.choices.count
-    try press("flowAuthoring.back", in: window)
-    try #require(await wait { model.round?.explorationDepth == 1 && !model.isBusy })
-    #expect(model.document?.candidates.count == count && model.document?.choices.count == choices)
-    let expected = try await model.retainedDrawing()
+    #expect(model.population.rounds.isEmpty)
+    try snapshot(host.view, name: "studio-production-crop.png")
+    try press("population.generate", in: window)
+    try #require(await wait { !model.isBusy && self.button("population.parent.0", in: window) != nil })
+    let first = try #require(model.population.selectedID)
+    let members = model.population.members
+    try #require(members.count == 6)
+    #expect(model.population.review?.events.isEmpty == true)
+    #expect(button("population.evolve", in: window)?.isAccessibilityEnabled() == false)
+    #expect(button("portraitStudio.send", in: window)?.isAccessibilityEnabled() == false)
+    try snapshot(host.view, name: "studio-production-shell.png")
+    try press("population.parent.0", in: window)
+    try #require(await wait { !model.isBusy && model.population.review?.labels[members[0].id] == .parent })
+    try press("population.parent.1", in: window)
+    try #require(await wait { !model.isBusy && model.population.review?.labels[members[1].id] == .parent })
+    try press("population.reject.2", in: window)
+    try #require(await wait { !model.isBusy && model.population.review?.labels[members[2].id] == .reject })
+    try snapshot(host.view, name: "studio-production-judged.png")
+    try press("population.evolve", in: window)
+    try #require(await wait {
+      !model.isBusy && model.population.rounds.first?.previous == first
+        && self.button("population.save.0", in: window)?.isAccessibilityEnabled() == true
+    })
+    let child = try #require(model.population.members.first)
+    #expect(child.parents == [members[0].id])
+    #expect(model.population.review?.events.isEmpty == true)
+    #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
+    try snapshot(host.view, name: "studio-production-evolved.png")
+    try press("population.save.0", in: window)
+    try #require(await wait {
+      navigation.route.drawing != nil && owner.sketches.selected?.reference == navigation.route.drawing
+        && self.button("portraitStudio.send", in: window)?.isAccessibilityEnabled() == true
+    })
+    let expected = try #require(navigation.route.drawing)
+    let saved = try #require(model.population.review?.events.last)
+    #expect(saved.vote == .save && saved.targets == [child.id] && saved.drawing == expected)
+    #expect(try await library.drawing(expected).program.strokes.count == child.lines.count)
+    #expect(model.document?.choices.isEmpty == true)
+    try snapshot(host.view, name: "studio-production-retained.png")
     try press("portraitStudio.send", in: window)
     try #require(await wait { deliveries.count == 1 })
     let delivery = try JSONDecoder().decode(DrawingDestinationDelivery.self, from: Data(contentsOf: try #require(deliveries.first)))
-    #expect(delivery.request == .prepare(try #require(expected.reference)))
+    #expect(delivery.request == .prepare(expected))
     #expect(delegate.documentError == nil)
-    // This proves durable enqueue and fake activation, not a receiver ACK.
-    if let snapshots = ProcessInfo.processInfo.environment["PORTRAIT_WORKSPACE_SNAPSHOT_DIR"] {
-      try FileManager.default.createDirectory(atPath: snapshots, withIntermediateDirectories: true)
-      host.view.layoutSubtreeIfNeeded()
-      let bitmap = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
-      host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
-      try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: snapshots).appendingPathComponent("studio-production-shell.png"))
-    }
+    // The test delegate records a local request without opening a receiver.
     window.contentViewController = nil
     _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
   }
 
-  @Test("AX-capable host: a newer crop draft survives an older Apply awaiting cancelled rendering",
+  @Test("AX-capable host: the latest Booth crop transfers without rendering and survives generation and restoration",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
-  func newerRegionDraftSurvivesApply() async throws {
+  func latestBoothCropTransfersToPopulation() async throws {
     _ = NSApplication.shared
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
-    let library = DrawingLibrary(directoryURL: directory), gate = StudioShellRenderGate()
+    let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: { data, recipe, pen in
-      await gate.pauseIfArmed()
-      return try await FlowAuthoringFixture.render(data, recipe, pen)
-    })
-    await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Region race fixture")
-    await model.ensureRecommendation()
-    let host = NSHostingController(rootView: PortraitStudioBooth(model: model, camera: owner, openDrawing: {})
+    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Region fixture")
+    let photo = try #require(model.currentPhotoRef)
+    let original = try #require(model.document)
+    var opened = false
+    let host = NSHostingController(rootView: PortraitStudioBooth(model: model, camera: owner, openDrawing: { opened = true })
       .frame(width: 1200, height: 800).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1200, height: 800),
       styleMask: [.titled], backing: .buffered, defer: false)
@@ -212,25 +230,24 @@ struct PortraitStudioShellTests {
     let canvas = try #require(views(host.view).compactMap { $0 as? PortraitPhotoRegionNSView }.first)
     let fit = PortraitPhotoRegionGeometry.imageRect(image: try #require(canvas.image).size, viewport: canvas.bounds.size)
     func point(_ x: Double, _ y: Double) -> CGPoint { .init(x: fit.minX + x * fit.width, y: fit.minY + y * fit.height) }
-    defer { Task { await gate.release() } }
-    await gate.arm()
-    let rendering = Task { await model.generate(refining: false) }
-    try #require(await gate.waitUntilPaused(), "The render did not reach the held test slot before its deadline.")
-    try drag(canvas, from: point(0.1, 0.1), to: point(0.7, 0.7))
-    try #require(await wait { self.button("portraitStudio.applyRegion", in: window)?.isAccessibilityEnabled() == true })
-    try press("portraitStudio.applyRegion", in: window)
-    for _ in 0..<10 { await Task.yield() }
-    // Start outside A and make B, while A is waiting behind the cancelled worker.
-    try drag(canvas, from: point(0.8, 0.2), to: point(0.95, 0.6))
+    try drag(canvas, from: point(0.2, 0.2), to: point(0.7, 0.7))
+    let first = try #require(canvas.region)
+    try drag(canvas, from: point(0.05, 0.05), to: point(0.95, 0.9))
     let newer = try #require(canvas.region)
-    await gate.release(); await rendering.value
-    try #require(await wait { !model.isBusy })
-    #expect(model.regionPreviewPending && !model.canSendToPlotter)
-    try #require(await wait { self.button("portraitStudio.applyRegion", in: window)?.isAccessibilityEnabled() == true })
-    try press("portraitStudio.applyRegion", in: window)
-    try #require(await wait { !model.regionPreviewPending && !model.isBusy })
-    #expect(model.committedAnalysisOptions.manualRegion == newer)
+    #expect(newer != first && model.population.options.manualRegion == newer)
+    #expect(model.document == original && model.population.rounds.isEmpty)
+    try snapshot(host.view, name: "studio-booth-manual-crop.png")
+    try press("portraitStudio.drawPhoto", in: window)
+    try #require(await wait { opened })
+    #expect(model.population.options.manualRegion == newer && model.population.rounds.isEmpty)
     window.contentViewController = nil
+    await model.generatePopulation(seed: 40)
+    let generated = try #require(model.population.rounds.first)
+    #expect(generated.options.manualRegion == newer)
+    model.newPopulation()
+    #expect(model.population.selectedID == nil && model.population.options.manualRegion == newer)
+    let restored = await model.openPopulation(generated.id, photo: photo)
+    #expect(restored && model.population.options.manualRegion == newer && model.population.review?.events.isEmpty == true)
     _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
   }
 
@@ -274,36 +291,58 @@ struct PortraitStudioShellTests {
     _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
   }
 
-  @Test("AX-capable host: a completed image tile interrupts later slots and opens its child immediately",
+  @Test("AX-capable host: collapsing and reopening a generation never votes or recreates a child",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
-  func completedTileInterruptsGeneration() async throws {
+  func generationDisclosureAndRestoration() async throws {
     _ = NSApplication.shared
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
-    let library = DrawingLibrary(directoryURL: directory), gate = StudioShellRenderGate()
+    let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: { data, recipe, pen in
-      await gate.pauseIfArmed()
-      return try await FlowAuthoringFixture.render(data, recipe, pen)
-    })
-    await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(7), title: "Streamed tile fixture")
-    model.count = 3
-    let host = NSHostingController(rootView: FlowAuthoringView(model: model, camera: owner, embedded: true).frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
-    let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850), styleMask: [.titled], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua); window.contentViewController = host; window.orderFront(nil)
-    defer { window.orderOut(nil); window.contentViewController = nil; window.close(); Task { await gate.release() } }
-    await gate.arm(after: 2)
-    let rendering = Task { await model.generate(refining: false) }
-    try #require(await gate.waitUntilPaused(), "The render did not reach the held test slot before its deadline.")
-    let broad = try #require(model.round), parent = try #require(model.roundCandidates.first)
-    #expect(model.roundCandidates.count == 1 && model.isBusy)
-    try #require(await wait { self.button("flowAuthoring.tile.0", in: window)?.isAccessibilityEnabled() == true })
-    try press("flowAuthoring.tile.0", in: window)
-    try #require(await wait { model.pendingExplorationParentID == parent.id })
-    #expect(model.isBusy, "The child intent must appear while the old later slot is still paused.")
-    await gate.release(); await rendering.value
-    try #require(await wait { model.round?.parentCandidateID == parent.id && model.roundCandidates.count == 3 && !model.isBusy })
-    #expect(model.document?.rounds.first(where: { $0.id == broad.id })?.status == .cancelled)
-    #expect(model.document?.choices.count == 1 && model.round?.refinementRadius == 0.06)
+    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(7), title: "Generation tree")
+    await model.generatePopulation(seed: 7)
+    let parent = try #require(model.population.selectedID)
+    await model.judgePopulation(.parent, targets: [try #require(model.population.members.first?.id)])
+    let review = try #require(model.population.review)
+    await model.generatePopulation(evolving: true, seed: 8)
+    let child = try #require(model.population.selectedID)
+    try #require(child != parent)
+    let rounds = model.population.rounds
+    let host = NSHostingController(rootView: FlowAuthoringView(model: model, camera: owner, embedded: true)
+      .frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
+    let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua)
+    window.contentViewController = host; window.orderFront(nil)
+    defer { window.orderOut(nil); window.contentViewController = nil; window.close() }
+    let first = "flowAuthoring.population." + parent.uuidString
+    let next = "flowAuthoring.population." + child.uuidString
+    let disclosure = "flowAuthoring.disclosure.population." + parent.uuidString
+    try #require(await wait { self.button("flowAuthoring.expandAll", in: window) != nil })
+    try sendKey(window, keyCode: 4, characters: "h", modifiers: [.command, .option])
+    try #require(await wait { self.button(next, in: window) != nil })
+    try snapshot(host.view, name: "studio-generation-tree.png")
+    try press(disclosure, in: window)
+    try #require(await wait { self.button(first, in: window) != nil && self.button(next, in: window) == nil })
+    #expect(model.population.selectedID == child)
+    try snapshot(host.view, name: "studio-generation-collapsed.png")
+    try press(first, in: window)
+    try #require(await wait { model.population.selectedID == parent && !model.isBusy })
+    #expect(model.population.review?.events == review.events)
+    #expect(button(next, in: window) == nil)
+    try press(disclosure, in: window)
+    try #require(await wait { self.button(next, in: window)?.isAccessibilityEnabled() == true })
+    try press(next, in: window)
+    try #require(await wait { model.population.selectedID == child && !model.isBusy })
+    #expect(model.population.rounds == rounds && model.population.review?.events.isEmpty == true)
+    try press("flowAuthoring.collapseAll", in: window)
+    try #require(await wait { self.button(first, in: window) == nil && self.button(next, in: window) == nil })
+    #expect(model.population.selectedID == child)
+    try press("flowAuthoring.expandAll", in: window)
+    try #require(await wait { self.button(next, in: window) != nil })
+    try press("population.crop", in: window)
+    try #require(await wait { self.button("population.generate", in: window) != nil })
+    #expect(model.population.selectedID == nil && model.population.rounds == rounds)
     window.contentViewController = nil
     _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
   }
@@ -453,6 +492,11 @@ struct PortraitStudioShellTests {
     for _ in 0..<500 { if predicate() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
     return predicate()
   }
+}
+
+@MainActor @Observable
+private final class StudioShellNavigation {
+  var route = DrawingLibraryRoute()
 }
 
 private actor StudioShellRenderGate {

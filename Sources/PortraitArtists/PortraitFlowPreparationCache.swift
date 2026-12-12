@@ -48,6 +48,18 @@ package actor PortraitFlowPreparationCache {
       inputBytes: inputBinding?.retainedByteCount ?? 0)
   }
 
+  /// Crop preview uses the identical orientation, face evidence and person mask
+  /// as generation. Do not precompute a raster during a crop gesture.
+  package func preparedSource(data: Data, extent: PortraitSourceCropExtent? = nil) throws -> PortraitSourcePreparation {
+    try Task.checkCancellation()
+    let key = PortraitSourcePreparation.Key(data: data, sourcePixelExtent: extent)
+    if let source, source.key == key { return source }
+    let prepared = try PortraitImageAnalyzer.prepareSource(data: data, sourcePixelExtent: extent)
+    try Task.checkCancellation()
+    source = prepared.retainedByteCount <= sourceByteLimit ? prepared : nil
+    return prepared
+  }
+
   private func prepare(data: Data, extent: PortraitSourceCropExtent?, options: PortraitAnalysisOptions,
     photo: PhotoRef? = nil)
     throws -> (PortraitSourcePreparation, PortraitRaster, Key, PortraitRenderTimings, String) {
@@ -55,14 +67,8 @@ package actor PortraitFlowPreparationCache {
     let clock = ContinuousClock(), began = clock.now
     let sourceKey = PortraitSourcePreparation.Key(data: data, sourcePixelExtent: extent)
     var timings = PortraitRenderTimings()
-    let prepared: PortraitSourcePreparation
-    if let source, source.key == sourceKey {
-      prepared = source; timings.sourceCacheHit = true
-    } else {
-      prepared = try PortraitImageAnalyzer.prepareSource(data: data, sourcePixelExtent: extent)
-      try Task.checkCancellation()
-      source = prepared.retainedByteCount <= sourceByteLimit ? prepared : nil
-    }
+    timings.sourceCacheHit = source?.key == sourceKey
+    let prepared = try preparedSource(data: data, extent: extent)
     timings.sourceMS = Self.ms(began.duration(to: clock.now))
     let nextKey = Key(source: sourceKey, options: options, photo: photo, maximumDimension: 320)
     let analyzed: PortraitRaster

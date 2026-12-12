@@ -1,8 +1,7 @@
 # Portrait Studio
 
-Portrait Studio owns authoring and the photo library. Browse photos with or without
-drawings, explore Flow Edge alternatives, prune lines, rank drawings and fit the
-artist. Send the selected revision to AdaptivePlotter for placement and execution.
+Portrait Studio owns authoring and the photo library. Choose a crop, compare different ways to
+make marks, breed drawings from the same pool of strokes, then save and edit a winner. Send the selected revision to AdaptivePlotter for placement and execution.
 
 [Product Contract](PRODUCT_CONTRACT.md) defines the operator controls and evidence.
 [Drawing Exchange](DRAWING_EXCHANGE.md) defines the files the apps exchange.
@@ -43,22 +42,11 @@ The top row has **Photo Booth**, **Photos**, **Drawing**, and one right-aligned
 **File → Import Photo Set…** imports several original images or an existing curated
 photo-collection folder. Import and export commands belong to the active window.
 
-**Photo Booth** has resizable photo and drawing panes. The left pane shows the
-immutable, oriented original: drag outside the current rectangle to make a region,
-drag inside to move it, or drag a corner to resize. **Whole photo** bypasses face
-cropping; **Auto face** restores automatic face framing. **Selection** inspects the
-draft without changing it. **Apply region** commits once and requests a drawing for
-that exact region; dragging never renders on each pixel. Leaving with an unapplied
-draft discards it. Historical regions and their drawings remain available in Drawing.
-
-The right pane shows **Suggested drawing** for an untrained artist. It says
-**Predicted favorite** only when a valid active preference checkpoint scored the
-bounded produced set and selected its actual best candidate with the exact displayed
-removal mask. Editing that mask downgrades the label to Suggested drawing; undoing
-back to the scored membership can restore it. Clicking the suggestion
-opens Drawing immediately and begins broad exploration without recording feedback.
-The clicked suggestion remains a temporary Starting drawing anchor while that broad
-set loads; it creates no parent relation or direction-choice judgment.
+**Drawing** opens the crop editor when you click a photo. In **Photos**, use
+**Crop & draw…** on the selected original. Import takes you straight to Drawing.
+**Photo Booth** shows the camera and the latest still. Frame it there and choose
+**Draw this photo** to continue in Drawing. All three routes share a single
+population workflow. Choosing a photo or editing the frame runs no drawing artist.
 
 No camera starts at launch or on tab changes. **Live preview** selects the available
 FaceTime camera by default, or the only available camera; a valid explicit choice
@@ -68,7 +56,7 @@ and **Start preview** / **Restart preview** sit directly below the selector.
 **Capture photo** button below the preview or press **Space** while live Photo Booth
 is open. The shutter stays below its status text as the preview shrinks with the window.
 Repeated captures reuse the owned session without refresh, freeze separate immutable
-originals, and update the suggestion without rendering continuously from video. **Use still photo**,
+originals, and update the crop pane. **Stop camera**,
 leaving Photo Booth, and closing Studio cancel capture, clear illumination and release
 Studio's session. File-photo authoring works without a camera. Explicit capture uses the
 existing camera acquisition owner. Quit cancels and joins generation and fitting,
@@ -147,46 +135,54 @@ process/log/XML/refusal artifacts and scope are in
 
 ## Build a portfolio
 
-In **Drawing**, expand a photo in the single sidebar to browse drawing previews.
-Photo rows use large thumbnails. The default list shows drawings directly under their
-photo. Enable **Hierarchy** to see the original exploration sets and refinement
-relationships. Both views use exact Photo references, so photos with identical pixels
-can have different drawings. Browsing restores the selected drawing and region
-without generating work or recording feedback.
+1. Click a photo in **Drawing**. Choose **Face**, **Whole photo** or **Custom**.
+   Drag a new rectangle, move it from inside or resize a corner. **Previous** shows
+   thumbnails of that exact photo's earlier crops, including older Flow sessions,
+   with their background setting. The draft stays local until generation. Without a
+   detected face, automatic framing uses the whole image. **Draw background** off
+   uses the person mask when available. Check the warning if segmentation fails.
+2. Choose a study. **Mark styles** starts with selective Flow, stippling, diagonal
+   engraving, waves, facets and a hybrid when those layers have enough marks.
+   **Facial detail** and **Feature lines** compare matched pairs. A controlled
+   comparison changes only strokes classified in one region. Whole strokes may
+   cross its boundary. There is no synthetic glasses template. If a crop lacks
+   the necessary evidence, change the study or reframe.
+3. **Generate population** saves the round with its exact crop and line pool.
+   Click a drawing to inspect it at larger size. **Parent** selects a breeder,
+   thumbs down rejects it, and pressing either again clears that label. With
+   **Compare pairs**, click the image you prefer, choose **Both** to use both
+   parents, **Neither** to reject both or **Skip** to leave the pair alone.
+   A pair win supplies a relative preference. Browsing supplies no judgment.
+4. Choose **Evolve**. One parent produces variations. With several, children can
+   inherit paths from different parents. The first parent in display order stays
+   as an unchanged reference. **History** and **Resume last generation** reopen
+   earlier work. Evolving an earlier set creates another branch. **Crop** returns
+   to framing without deleting prior work.
+5. **Auto rounds** runs zero to five rounds before showing a set. Zero is the
+   default. The fixed score rewards spatial coverage and image support and
+   penalizes crowding, excessive face ink and pen lifts. **Learn from past votes**
+   (or **Learn** in the gallery) optionally adjusts this score using local
+   judgments. Matched pairs bypass automatic rounds when first generated.
+6. **Save** publishes the chosen geometry and its source as a native Drawing,
+   then opens it for **Edit**, **Export Drawing** or **Send to Plotter**. The
+   other candidates stay available in their generation. Stipples are tiny
+   nonzero strokes and can require thousands of lifts. Check the plan before
+   committing to a physical run.
 
-**Expand all** and **Collapse all** control the loaded photos. **Group by date**
-optionally adds date headings. **More Photos** loads additional Library originals.
+**Hierarchy** shows generations and their branches, earlier Flow sets, and a
+separate **Saved drawings** branch. The default flat view shows drawing previews
+under the photo. Collapsing a branch closes its descendants. **Expand all** and
+**Collapse all** control loaded photos. **Group by date** adds date headings and
+**More Photos** loads more originals. Identity follows the exact Photo reference,
+even when two originals have identical pixels.
 
-1. Import originals with **File → Import Photo…**, **Import Photo Set…**, or
-   **Capture photo**. Import records source provenance. Browse or rename drawings
-   without changing pixels, geometry or judgments.
+## Review earlier Flow sets
 
-2. In **Drawing → Explore**, choose three to nine drawings and start **Broad sample**.
-   A seeded, bounded panel spans native Flow Edge settings and named geometry
-   families. Source context and an activated preference model can guide a bounded
-   portion of the panel; generation still performs the requested number of full
-   renders. Each completed candidate saves an exact private authoring closure of
-   its Drawing, producer, units, prepared input, raster and preview before completion
-   is published. This does not add a gallery Drawing or an artistic judgment.
-   **Choose**, pruning or explicit Plot handoff retains the exact Drawing revision
-   and dependencies in the gallery. Rank captures durable exact
-   feature capsules and previews for its presentations.
-   Failed, duplicate and cancelled slots remain recorded; a failed slot does not
-   silently become another source or a successful drawing.
-3. Click any completed drawing tile to **Choose and refine**: this records one
-   weak direction choice against the exact offered alternatives and immediately
-   opens a child page around that recipe. The chosen parent and its existing mask
-   remain the unchanged anchor while nearby results appear. The first neighborhood
-   has radius 0.06; each deeper choice contracts it by 0.85 to a floor of 0.015.
-   **Broad sample** starts a fresh wide root; **Back** and branch history restore
-   saved sets without rendering or recording preference. Saved alternatives
-   rehydrate from the Library. Missing legacy geometry appears as **Preview only**.
-   Completed tiles remain navigable during generation.
+Opening a saved Flow set or a Flow result keeps its original editing, comparison
+and training evidence accessible. **Crop & draw** reuses its framing for a new
+population. The historical checkpoint and its reports describe Flow data only.
 
-   **Edit drawing** opens line editing separately from the tile's direction choice.
-   Refinement preserves earlier rounds and supplies no strong rating or explicit
-   pairwise ranking for unchosen drawings.
-4. **Prune** opens the frozen drawing. Click to Delete removes an entire polyline;
+1. **Prune** opens the frozen drawing. Click to Delete removes an entire polyline;
    Lasso selects whole intersecting polylines for Delete Selected. **Restore**
    recovers original lines. Undo/Redo retain their operation relationships.
    **Original**, **Photo**, zoom and Fit provide inspection; **Return to editing**
@@ -194,12 +190,12 @@ optionally adds date headings. **More Photos** loads additional Library original
    Any disabled editor reports its local reason. A separate running Plotter has no
    authority over Studio line editing. There is no drawing,
    replacement or reshaping tool: every target is an exact subset of its basis.
-5. **Finish pruning** declares the current kept/removed mask to be the intended
+2. **Finish pruning** declares the current kept/removed mask to be the intended
    training target. It is not a Save button: every preceding edit is already on
    disk. An unfinished edit supplies explicit correction labels only; finishing
    supplies target-membership supervision for the entire mask. Further edits create
    a new unfinished revision.
-6. In **Rank**, request random sets from this round, this photo, the selected
+3. In **Rank**, request random sets from this round, this photo, the selected
    drawing's revisions, or the whole portfolio. Rank 1 is the favorite. Equal ranks
    are explicit ties; unranked items remain unknown. Each rank change is autosaved.
    **Neither / none worth keeping** and **Skip** are distinct retained outcomes and
@@ -209,11 +205,10 @@ optionally adds date headings. **More Photos** loads additional Library original
    Two-item sets prefer pairs with no current judgment; when exhausted, revise a
    previous comparison or create another version. Previous comparisons reopen their
    exact presentation and latest judgment.
-7. In **Fit & deploy**, **Fit portfolio** freezes a dataset revision, fits the two
-   model components and retains the report and any compatible checkpoint. **Activate**
-   makes that checkpoint govern recommendations and proposed removals in new rounds.
-   Activate an older retained checkpoint to roll back, or use **Use untrained
-   exploration**. Existing drawings and edits never change when activation changes.
+4. Under **Flow training**, **Fit portfolio** freezes a dataset revision, fits
+   the two historical components and retains the report and compatible checkpoint.
+   Activation preserves the historical model selection. Population scoring uses
+   its own explicit votes and has no dependency on these checkpoints.
 
 Photo and portfolio coverage report effective choices/comparisons, artistic rankings,
 remove/keep labels and completed targets. Counts do not treat generated alternatives,
@@ -229,14 +224,14 @@ The status bar distinguishes busy work, committed revision and persistence error
 A failed mutation never reports success; it retains pending intent and reconciles
 the durable library state before retrying when the commit outcome is uncertain. The
 acknowledged in-memory state stays unchanged until reconciliation succeeds.
-There is no requirement to save photos, drawings, choices, rankings or line edits
-explicitly. Source identity declarations and training exclusions are also retained.
+Originals, generation history and judgments are autosaved. Save promotes a
+population member to the Drawing gallery. Source identity declarations and training exclusions are also retained.
 
 In **Photos**, choose a Photo to edit its optional title, subject/session
 and training exclusion. These fields replace the Curate popover and use the same
 neutral metadata authority. Accepted edits drain before shutdown. Exclusion retains
 images, descendants and judgments; subject identity is never inferred from appearance.
-**Open in Photo Booth** uses the photo’s exact reference and preserves its dates and
+**Crop & draw…** uses the photo’s exact reference and preserves its dates and
 cleared metadata. Supported PNG/JPEG sources remain authorable; raw/unsupported sources
 stay browsable/exportable with an explicit authoring refusal. Photos show capture,
 import-fallback or unknown date truthfully, with exact prepared Inputs and branches.
@@ -262,36 +257,180 @@ activation. Existing sealed snapshots are immutable.
 
 ## What the artist learns
 
-The drawing model is a deterministic Flow Edge renderer followed by learned
-whole-line selection. Its native recipe has twelve normalized coordinates:
-spacing, minimum line length, simplification, tone density, coherence, edge
-threshold, rectilinearity, tone support, structure support, evidence scale,
-seed irregularity and angularity. An optional version-two mark recipe adds wave,
-polygon, loop and scale coordinates. Missing mark settings preserve exact legacy
-rendering. New broad samples use Outline, Fluid, Rectilinear, Angular, Wavy and
-supported blends. New proposals and refinements exclude synthesized circular loop
-marks, including noise or blend paths that previously reintroduced them. Natural
-curved image contours remain supported. Historical circle-bearing recipes still
-decode and render exactly; their old drawings remain available.
+The population uses an ordered bank of complete centerlines. Each genome lists
+the exact indices it draws. The same mark can survive many generations without
+being traced again. Regional and spatial crossover transfer paths, while mutation
+drops paths or recruits others from the shared bank. The local learner uses
+mark-family and region shares, coverage, salience, density and lift burden. Only
+explicit decisions enter fitting. Excluding an original in Photos removes its
+examples from future fits without erasing the history. A saved or edited native
+Drawing retains its provenance independently. Edits never retroactively change
+the population's training targets.
 
-Local exploration perturbs nearby effective controls within the contracting radius.
-An older circle-bearing parent remains a historical anchor. Its new descendants use
-sanitized recipes and are rendered again; their new geometry does not inherit an
-index-based removal mask from the incompatible old basis.
+The unit of inheritance is a whole observed or constructed pen path. An artist
+contributes ranked marks to a pool, with salience, region, geometry and drawing
+order. A drawing lists the pool indices to keep. Offspring inherit lines from
+parents and may also pick up unused lines. They never need to estimate glasses
+from a template, average two polylines, or retrace a photograph.
 
-Rectilinearity controls straight horizontal/vertical tonal strokes. Angularity
-uses the existing supported face-region contour treatment; it requires applicable
-landmark evidence and is not a promise of arbitrary jagged geometry. Source
-preparation and the renderer's existing point/path/material bounds still apply.
-Wave and polygon controls mix native tonal constructions within the same
-image-evidence and occupancy field. Their maximum controls the probability of a
-new mark form, their relative weights choose the form, and the remainder uses
-legacy tonal flow. Scale controls wave period and angular segment length. The
-historical renderer also supports polygon/loop mixtures and loop-only circles for
-retained recipes; these controls do not enter new authoring proposals. Every
-segment is checked against support, image/field bounds and occupancy before
-commitment. These are generated bases, not an edit-time line-add operation. The source photo, recipe and resulting complete geometry remain available
-even when the learned mask removes most lines.
+This choice limits the search to the available marks. A missing rim or pupil
+cannot be recovered by voting. It also makes an individual stroke traceable
+across comparisons and keeps human iteration independent of Vision and tracing.
+Independent full-image renderers would make that correspondence ambiguous.
+Varying only Flow parameters would make stipples and tonal cuts unreachable.
+
+### Research basis
+
+- [Sims, Artificial Evolution for Computer Graphics](https://karlsims.com/papers/siggraph91-backup.html)
+  used perceptual selection to explore procedural images. Here the operator
+  can select several breeders and retain an unchanged reference.
+- [Secretan et al., Picbreeder](https://pubmed.ncbi.nlm.nih.gov/20964537/)
+  explored branching from existing images. Here previous generations stay
+  available, even when a later branch loses the likeness. This implementation
+  uses local stroke sets instead of evolving neural networks.
+- [Mouret and Clune, Illuminating search spaces by mapping elites](https://arxiv.org/abs/1504.04909)
+  motivate preserving different kinds of high-scoring output. Studio uses a
+  small per-generation archive indexed by dominant mark family. It has no global
+  MAP-Elites grid or guarantee that the six drawings look equally distinct.
+- [Koyama, Sato and Goto, Sequential Gallery](https://staff.aist.go.jp/m.goto/PAPER/ACMSIGGRAPH2020koyama.pdf)
+  study choices in a gallery to reduce burdensome design queries. Studio
+  combines simultaneous inspection with paired decisions. It does not implement
+  the paper's Bayesian plane search.
+- [Style and Abstraction in Portrait Sketching](https://studios.disneyresearch.com/wp-content/uploads/2019/03/Style-and-Abstraction-in-Portrait-Sketching.pdf)
+  reports preferential reduction of detail by artists. This motivates a test
+  with face-classified marks thinned while the surrounding and feature strokes
+  remain identical. The classification can be wrong, especially in a rotated
+  crop or with strong glare. The test does not presume the preferred outcome.
+- [Secord, Weighted Voronoi Stippling](https://www.cs.ubc.ca/labs/imager/tr/pdf/secord.2002b.pdf)
+  motivates tonal density and spacing. Studio uses deterministic rejection
+  sampling with a spatial hash to bound work, without Voronoi relaxation.
+  [DiPaola's Evolving Darwin's Gaze](https://www.darwinsgaze.com/artwork.php)
+  illustrates the difference between targeting resemblance and exploring
+  alternative portraits. Fixed scoring here measures only visual and path proxies.
+
+### Implementation and experiments
+
+`PortraitImageAnalyzer` prepares one oriented source with face and person
+evidence. `PopulationMarkField` derives shared tone and region fields on the
+selected crop at a maximum of 320 pixels. `PopulationArtist` supplies the
+dispatch, title, path budget and three initial inclusion fractions. To add a
+family, implement a field method, return drafts through `finish`, register the
+case and test normalization, travel order, blank input and archive decoding.
+Persisted layer names and the pool's own order keep historical indices stable.
+
+- **Selective Flow** ranks traced structure using evidence sampled on both sides
+  of a curve, its length and continuity. Tone streamlines are disabled.
+- **Stipple** places many short nonzero paths. Serpentine strips reduce travel.
+- **Engraving** cuts diagonal lines at tonal thresholds and crosses the shadows.
+- **Wave print** modulates continuous lines and breaks them in highlights.
+- **Facets** simplifies tone boundaries into angular closed shapes.
+- **Ink & grain** combines observed detail and outer Flow paths with lighter
+  stippling on the face. This is a selection from the same pool.
+
+Mark styles samples up to six distinct sets. Controlled studies present up to
+three pairs. Facial detail varies the face-classified subset, feature lines
+substitutes Flow for a different feature treatment. Each pair's left/right
+order is seeded. These are within-photo contrasts. Long strokes can cross a
+region boundary, and greater ink can itself affect preference. Neither leading
+a comparison nor matching a diagnostic establishes better portrait quality.
+
+When more bases qualify than fit, controlled studies shuffle the eligible
+styles by seed before forming pairs. The unscored gallery also samples by seed
+if more than six candidates are available. The first human-directed generation
+prioritizes selected parents whose paths have yet to enter an accepted child.
+A selected specimen can survive intact if crossover keeps failing. Only the
+first selected reference is protected through subsequent automatic selection.
+
+Evolution alternates regional and spatial cuts, assigning a whole line to its
+sampled region or midpoint tile. Mutations thin one region with a bias toward
+retaining salient strokes and recruit ranked paths from another layer. The first
+selected member is copied exactly into a new occurrence. Each fixed round
+considers the current six plus up to twelve children, reserves the best per
+dominant family (after any protected parent), then fills spare slots by score.
+The 12 × 12 occupancy grid measures coverage at the path midpoint. Long paths
+are underrepresented by that approximation. In v1 the fixed score is
+
+```text
+  0.38 feature coverage + 0.30 overall coverage + 0.32 length-weighted salience
+− 0.18 crowding − 0.08 face ink share − 0.06 min(1, stroke count / 4000)
+```
+
+Coverage uses occupied pool cells as denominator. Without feature evidence the
+feature term uses overall coverage. Crowding counts ink above 0.7 normalized
+length per tile. Paths have a 0.005 minimum weight to count small stipples.
+These design weights have no calibration against human judgments or plot time.
+
+The optional local ranker uses direct positive and negative votes and pairwise
+feature differences under a regularized logistic loss. The training signal and
+its sign are visible in `PopulationReview.observations`. Browsing supplies no labels. A relative win produces one difference row,
+Both and Neither give two direct labels, and Skip gives none. Corrections remain
+in the event history. The current model fits 24 full-batch steps, shrinks the
+coefficients at every step and limits the adjustment to ±0.20, with a smaller
+bound below eight observations. It uses no network service or pretrained weights.
+Weights and observation count are frozen with the machine-scored search. There
+is no automatic validation or claim of generalization. The older Flow model
+uses a different feature space and stays associated with its historical evidence.
+
+### Durability and evaluation
+
+The existing Drawing Library stores `adaptiveplotter.portrait-population/1`
+navigation rows with exact Photo reference, crop, root and previous generation.
+Two content-addressed assets store the ordered pool with analysis evidence and
+the search with its survivor lists, scores' component metrics, seed and parent
+IDs. Children reference the same pool. A branch records which review event IDs
+existed when it was created. Only the selected pool needs to be opened.
+`adaptiveplotter.portrait-review/1` records the offered order, feature vectors,
+dated actions, exact targets and saved Drawing references. A save and its event
+commit atomically. The native producer binds the member, pool digest, crop and
+generation. Edits produce immutable native children. No plotter operation is
+part of generation, review, retention or fitting.
+
+For a prospective evaluation, reserve unseen people and lighting conditions
+before tuning. Sample crops with and without glasses. Randomize pair sides and
+compare the fixed score, learned adjustment and unscored panels at equal review
+budgets. Record time to first keeper, the fraction of panels with no keeper,
+repeat-vote agreement, strokes and pen travel. Report per-person results and
+separate ties, skips and rejections. Hold out all versions of the same original
+and connected subject/session groups. Inspect physical output separately before
+treating microstroke density as a reliable proxy for ink.
+
+### Local performance checks
+
+Run a single-crop trial on a local image with
+
+```sh
+PORTRAIT_POPULATION_IMAGE="/absolute/path/to/photo.jpg" swift test -c release --no-parallel --filter PortraitPopulationBenchmark
+```
+
+This opt-in test creates a disposable Library. The first panel timer begins after
+photo retention and includes analysis, mark construction, the Library commit
+and vector preview preparation. The restore step reads the stored pool, verifies
+the exact member order and geometry indices, then branches with learning and
+three automatic rounds enabled. It records retention separately. The one-image
+trial supplies synthetic votes only within its temporary Library.
+
+For scale, a release build on this Intel i9-9880H Mac took 1.02–1.16 s for a
+first six-member panel on three previously studied crops. Votes took 22–28 ms,
+one human-directed generation 39–46 ms, reopening 237–276 ms and evolving
+with three scored rounds 88–102 ms. Saving one result with 2,648–3,629
+strokes took 1.23–1.45 s. These were one pass per crop in one disposable
+Library during development, with a fixed initial seed of 91471 and evolution
+seed of 1337. They exclude display compositing and physical plotting. The
+debug build was particularly slow at retaining dense geometry. Use release
+builds for interactive evaluation.
+
+Run the focused suites with `swift test --no-parallel --filter 'Population|SidebarCollapseTests|FlowExplorationTreeTests'`.
+Opt-in offscreen shell checks use `PORTRAIT_NATIVE_AX_CHECK=1` and
+`--filter PortraitStudioShellTests`. They use a disposable catalog, fake driver
+and fake destination.
+
+### Historical Flow reports
+
+Earlier Flow Edge recipes use spacing, minimum line length, simplification,
+tone density, coherence, edge threshold, rectilinearity, tone support, structure
+support, evidence scale, seed irregularity and angularity. Their optional mark
+recipe includes wave, polygon, loop and scale coordinates. Frozen historical
+drawings remain readable with their original geometry.
 
 The fitted artist has two components:
 
@@ -330,7 +469,7 @@ and [grouped evaluation](https://scikit-learn.org/stable/modules/cross_validatio
 provide the statistical basis; the runtime implementation is local Swift and does
 not require Python, a cloud API, pretrained weights or network access.
 
-## Fitting, evaluation and deployment
+## Historical Flow fitting, evaluation and deployment
 
 Train freezes an exact feature-only task before fitting. It pins canonical human
 feedback, exact feature/label bytes, producer receipts, extractor and trainer versions,

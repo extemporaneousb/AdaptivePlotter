@@ -9,6 +9,8 @@ struct FlowRetainedDrawingRows: View {
   let selectionValidated: Bool
   let revisions: Set<DrawingRef>
   let excluded: Set<DrawingRef>
+  let retentionRevision: UInt64
+  let showsEmptyState: Bool
   let editedName: (DrawingRef) -> String?
   let selected: (DrawingLibraryEntry) -> Void
   @State private var entries: [DrawingLibraryEntry] = []
@@ -16,14 +18,20 @@ struct FlowRetainedDrawingRows: View {
   @State private var failure: String?
   @State private var loading = false
   @State private var requestRevision: UInt64 = 0
+  private struct LoadKey: Equatable {
+    let photo: PhotoRef
+    let flowRevisions: Set<DrawingRef>
+    let retentionRevision: UInt64
+  }
 
   var body: some View {
+    let visible = entries.filter { $0.reference == selection || !excluded.contains($0.reference) }
     LazyVStack(alignment: .leading, spacing: 6) {
       if selectionValidated, let selection, !entries.contains(where: { $0.reference == selection }) {
         drawingRow(selection, title: nil)
           .accessibilityAddTraits(.isSelected)
       }
-      ForEach(entries.filter { $0.reference == selection || !excluded.contains($0.reference) }) { entry in
+      ForEach(visible) { entry in
         Button { selected(entry) } label: { drawingRow(entry.reference, title: entry.title) }
           .buttonStyle(.plain)
           .accessibilityIdentifier("flowAuthoring.retainedDrawing." + entry.reference.revision.uuidString)
@@ -33,9 +41,11 @@ struct FlowRetainedDrawingRows: View {
         Button("Reload drawings") { Task { await load() } }.disabled(loading)
       } else if cursor != nil {
         Button("More drawings") { Task { await load(more: true) } }.disabled(loading)
+      } else if showsEmptyState && visible.isEmpty && selection == nil && !loading {
+        Text("No other saved drawings").font(.caption).foregroundStyle(.secondary)
       }
       if loading { ProgressView().controlSize(.small) }
-    }.task(id: revisions) { await load() }
+    }.task(id: LoadKey(photo: photo, flowRevisions: revisions, retentionRevision: retentionRevision)) { await load() }
       .onChange(of: selection) {
         if let selection, !entries.contains(where: { $0.reference == selection }) { Task { await load() } }
       }

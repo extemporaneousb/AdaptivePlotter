@@ -4,13 +4,18 @@ import PortraitCore
 import PortraitLibrary
 
 package struct FlowExplorationTree {
-  package enum ID: Hashable { case day(Date?), photo(PhotoRef), round(UUID), drawing(UUID), retained(PhotoRef) }
+  package enum ID: Hashable {
+    case day(Date?), photo(PhotoRef), population(UUID), round(UUID), drawing(UUID), saved(PhotoRef), retained(PhotoRef)
+  }
   package struct Photo {
     package let reference: PhotoRef
     package let title: String
     package let date: Date?
   }
-  package enum Value { case day(Date?), photo(Photo), round(FlowPortfolioRound), drawing(FlowPortfolioCandidate), retained(PhotoRef) }
+  package enum Value {
+    case day(Date?), photo(Photo), population(PopulationSummary), round(FlowPortfolioRound)
+    case drawing(FlowPortfolioCandidate), saved(PhotoRef), retained(PhotoRef)
+  }
   package struct Node: Identifiable {
     package let id: ID
     package let value: Value
@@ -27,11 +32,12 @@ package struct FlowExplorationTree {
   private let parents: [ID: ID]
 
   package init(photos: [DrawingLibraryPhotoEntry], document: FlowPortfolioSnapshot?, groupByDate: Bool, hierarchical: Bool = false, includesRetainedDrawings: Bool = false,
-    calendar: Calendar = .current) {
+    populations: [PopulationSummary] = [], calendar: Calendar = .current) {
     let sources = document?.sources ?? [], rounds = document?.rounds ?? [], candidates = document?.candidates ?? []
     let entries = Dictionary(photos.map { ($0.reference, $0) }, uniquingKeysWith: { _, newest in newest })
     let sourceGroups = Dictionary(grouping: sources.compactMap { source in source.photo.map { ($0, source) } }, by: { $0.0 })
-    let allPhotos = Set(entries.keys).union(sourceGroups.keys)
+    let populationsByPhoto = Dictionary(grouping: populations, by: \.photo)
+    let allPhotos = Set(entries.keys).union(sourceGroups.keys).union(populationsByPhoto.keys)
     let candidateIndex = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
     let sourcePhotos = Dictionary(uniqueKeysWithValues: sources.compactMap { source in source.photo.map { (source.id, $0) } })
     let sourceNumbers = Dictionary(uniqueKeysWithValues: sources.enumerated().map { ($0.element.id, $0.offset + 1) })
@@ -45,9 +51,17 @@ package struct FlowExplorationTree {
     for reference in allPhotos {
       let entry = entries[reference], photoSources = sourceGroups[reference]?.map(\.1) ?? []
       var children = hierarchical
-        ? Self.hierarchy((roundsByPhoto[reference] ?? []).map(\.1), candidates: candidateIndex)
+        ? Self.populationHierarchy(populationsByPhoto[reference] ?? [])
+          + Self.hierarchy((roundsByPhoto[reference] ?? []).map(\.1), candidates: candidateIndex)
         : (drawingsByPhoto[reference] ?? []).map { Node(id: .drawing($0.1.id), value: .drawing($0.1)) }
-      if includesRetainedDrawings { children.append(Node(id: .retained(reference), value: .retained(reference))) }
+      if includesRetainedDrawings {
+        // Older revisions and independent drawings have no Flow parent. Give
+        // them an explicit branch so they never look like children of a closed set.
+        let rows = Node(id: .retained(reference), value: .retained(reference))
+        children.append(hierarchical
+          ? Node(id: .saved(reference), value: .saved(reference), children: [rows])
+          : rows)
+      }
       let rawTitle = entry.map { $0.metadata.title } ?? photoSources.first?.title
       let fallback = photoSources.first.map { "Photo \(sourceNumbers[$0.id] ?? 1)" } ?? "Photo"
       let title = PortraitPhotoDisplayName.title(rawTitle, date: entry?.sortDate, fallback: fallback)
@@ -85,6 +99,24 @@ package struct FlowExplorationTree {
     }
     self.disclosures = disclosures
     self.parents = parents
+  }
+
+  /// A generation can have several successors. A missing predecessor, including
+  /// one belonging to another photo, must never hide the available generation.
+  private static func populationHierarchy(_ generations: [PopulationSummary]) -> [Node] {
+    let ids = Set(generations.map(\.id))
+    let sorted = generations.sorted {
+      $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt > $1.createdAt
+    }
+    let next = Dictionary(grouping: sorted, by: \.previous)
+    let roots = sorted.filter { $0.previous.map(ids.contains) != true }
+    var visited = Set<UUID>()
+    func node(_ generation: PopulationSummary) -> Node? {
+      guard visited.insert(generation.id).inserted else { return nil }
+      return .init(id: .population(generation.id), value: .population(generation),
+        children: (next[generation.id] ?? []).compactMap(node))
+    }
+    return (roots + sorted).compactMap(node)
   }
 
   private static func hierarchy(_ rounds: [FlowPortfolioRound], candidates: [UUID: FlowPortfolioCandidate]) -> [Node] {
@@ -127,26 +159,46 @@ package struct FlowExplorationTree {
   }
 }
 
-/// Local disclosure state never writes selection or artistic feedback. A new
-/// navigation action reveals its path; thumbnail refresh does not undo Collapse all.
+/// Selection reveals ancestors only. Disclosure is an independent action.
+/// A manual collapse revokes both a pending reveal and its deferred scroll.
 package struct FlowExplorationExpansion {
   package private(set) var expanded = Set<FlowExplorationTree.ID>()
   package private(set) var collapseRevision: UInt64 = 0
   private var collapsedIntent: UInt64?
+  /// Nil suppresses the entire tree after Collapse all. A closed branch must
+  /// leave other photos free to reveal their own selected paths.
+  private var collapsedBranches: Set<FlowExplorationTree.ID>? = []
   package init() {}
-  package mutating func toggle(_ id: FlowExplorationTree.ID) {
-    if !expanded.insert(id).inserted { expanded.remove(id) }
+  package mutating func toggle(_ node: FlowExplorationTree.Node, intent: UInt64) {
+    guard !node.children.isEmpty, !node.isGroup else { return }
+    if expanded.insert(node.id).inserted { return }
+    var stack = [node]
+    while let branch = stack.popLast() {
+      expanded.remove(branch.id)
+      stack.append(contentsOf: branch.children)
+    }
+    if collapsedIntent != intent { collapsedBranches = [] }
+    collapsedIntent = intent
+    collapsedBranches?.insert(node.id)
+    collapseRevision &+= 1
   }
-  package mutating func expandAll(in tree: FlowExplorationTree) { expanded.formUnion(tree.disclosures) }
+  package mutating func reconcile(in tree: FlowExplorationTree) {
+    expanded.formIntersection(tree.disclosures)
+  }
+  package mutating func expandAll(in tree: FlowExplorationTree) {
+    collapsedIntent = nil; collapsedBranches = []
+    expanded = tree.disclosures
+  }
   package mutating func collapseAll(intent: UInt64? = nil) {
-    expanded.removeAll(); collapsedIntent = intent; collapseRevision &+= 1
+    expanded.removeAll(); collapsedIntent = intent; collapsedBranches = nil; collapseRevision &+= 1
   }
   @discardableResult package mutating func reveal(_ id: FlowExplorationTree.ID?, in tree: FlowExplorationTree,
     automaticIntent: UInt64? = nil, afterCollapseRevision: UInt64? = nil) -> Bool {
     if let afterCollapseRevision, afterCollapseRevision != collapseRevision { return false }
-    if let automaticIntent, collapsedIntent == automaticIntent { return false }
     guard let id, let path = tree.path(to: id) else { return false }
-    expanded.formUnion(path.filter(tree.disclosures.contains))
+    if let automaticIntent, collapsedIntent == automaticIntent,
+      collapsedBranches?.isDisjoint(with: path) != true { return false }
+    expanded.formUnion(path.dropLast().filter(tree.disclosures.contains))
     return true
   }
 }

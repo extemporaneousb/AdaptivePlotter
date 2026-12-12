@@ -9,7 +9,7 @@ import DrawingLibrary
 
 @Observable @MainActor
 package final class FlowAuthoringModel {
-  package enum Stage: String, CaseIterable { case explore = "Explore", prune = "Prune", rank = "Rank", fit = "Fit & deploy" }
+  package enum Stage: String, CaseIterable { case explore = "Population", history = "Earlier sets", prune = "Prune", rank = "Rank", fit = "Flow training" }
   package nonisolated static var defaultDirectory: URL {
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/PortraitStudio/DrawingLibrary", isDirectory: true)
   }
@@ -27,9 +27,9 @@ package final class FlowAuthoringModel {
   package private(set) var program: DrawingProgram?
   package private(set) var candidateLoadError: String?
   package private(set) var candidateUnavailableReasons: [UUID: String] = [:]
-  package private(set) var pendingExplorationParentID: UUID?
-  package private(set) var pendingBroadAnchorID: UUID?
-  package private(set) var pendingBroadAnchorPreview: Data?
+  package internal(set) var pendingExplorationParentID: UUID?
+  package internal(set) var pendingBroadAnchorID: UUID?
+  package internal(set) var pendingBroadAnchorPreview: Data?
   package private(set) var regionPreviewPending = false
   package var verifiedRecommendationIDs: Set<UUID> = []
   package var unavailableRecommendationIDs: Set<UUID> = []
@@ -42,14 +42,14 @@ package final class FlowAuthoringModel {
     verifiedRecommendationIDs.remove(id); recommendationError = reason
   }
   package func clearRecommendationFailure() { recommendationError = nil }
-  @ObservationIgnored private var generationRevision: UInt64 = 0
-  @ObservationIgnored private var generationActive = false
-  @ObservationIgnored private var explorationAdmission: String?
+  @ObservationIgnored var generationRevision: UInt64 = 0
+  @ObservationIgnored var generationActive = false
+  @ObservationIgnored var explorationAdmission: String?
   package private(set) var previews: [UUID: Data] = [:]
   package private(set) var rankingPreviews: [UUID: Data] = [:]
   package private(set) var isBusy = false
-  package private(set) var progress = "Opening portfolio…"
-  package private(set) var error: String?
+  package internal(set) var progress = "Opening portfolio…"
+  package internal(set) var error: String?
   package private(set) var needsRecovery = false
   package private(set) var pendingMetadataCount = 0
   package var stage: Stage = .explore { didSet { if stage == .prune { returnToEditing() } } }
@@ -75,16 +75,17 @@ package final class FlowAuthoringModel {
   /// Optional offscreen acceptance barrier after real durable/read boundaries.
   @ObservationIgnored package var publicationDidPublish: (@MainActor (UUID?) -> Void)?
   @ObservationIgnored package var publicationBarrier: (@MainActor (FlowAuthoringPublicationBoundary) async -> Void)?
-  @ObservationIgnored private let renderer = FlowAuthoringRenderer()
+  @ObservationIgnored let renderer: FlowAuthoringRenderer
+  package let population: PopulationWorkspace
   @ObservationIgnored private var work: Task<Void, Never>?
   @ObservationIgnored private var recoveryWork: Task<Void, Never>?
-  @ObservationIgnored private var rendering: Task<FlowAuthoringRenderer.GeneratedCandidate, Error>?
-  @ObservationIgnored private var proposing: Task<[FlowArtistRecipe], Error>?
+  @ObservationIgnored var rendering: Task<FlowAuthoringRenderer.GeneratedCandidate, Error>?
+  @ObservationIgnored var proposing: Task<[FlowArtistRecipe], Error>?
   @ObservationIgnored private var fitting: Task<FlowArtistFitReport, Error>?
   @ObservationIgnored private var lastWorkID: UUID?
-  @ObservationIgnored private var cancelRequested = false
+  @ObservationIgnored var cancelRequested = false
   @ObservationIgnored private var closed = false
-  @ObservationIgnored private var closing = false
+  @ObservationIgnored var closing = false
   @ObservationIgnored private var failedIntent: (status: String, baseline: Int, replayPartial: Bool, isStillCurrent: @MainActor () -> Bool, reconcile: (@MainActor () async throws -> Void)?, clearsRegionOnRecovery: Bool, operation: @MainActor () async throws -> Void)?
   @ObservationIgnored private var blockedIntents: [(String, Bool, Bool, @MainActor () -> Bool, (@MainActor () async throws -> Void)?, Bool, @MainActor () async throws -> Void)] = []
   @ObservationIgnored private var loadedSourceHash: String?
@@ -109,7 +110,7 @@ package final class FlowAuthoringModel {
   @ObservationIgnored private var verifiedAvailabilityIDs: Set<UUID> = []
   @ObservationIgnored private var previewKeys: [UUID: String] = [:]
   @ObservationIgnored private let purpose: FlowPortfolioPurpose?
-  @ObservationIgnored private let renderOverride: (@Sendable (Data, FlowArtistRecipe, StrokeStyle) async throws -> PortraitRenderResult)?
+  @ObservationIgnored let renderOverride: (@Sendable (Data, FlowArtistRecipe, StrokeStyle) async throws -> PortraitRenderResult)?
   @ObservationIgnored private let fitOverride: (@Sendable ([FlowArtistExample], [FlowArtistRanking]) async throws -> FlowArtistFitReport)?
   package private(set) var strokeStyle: StrokeStyle
   package private(set) var nominalPenWidthMM: Double?
@@ -119,6 +120,9 @@ package final class FlowAuthoringModel {
     render: (@Sendable (Data, FlowArtistRecipe, StrokeStyle) async throws -> PortraitRenderResult)? = nil,
     fit: (@Sendable ([FlowArtistExample], [FlowArtistRanking]) async throws -> FlowArtistFitReport)? = nil,
     metadataJoinHook: (@MainActor () async -> Void)? = nil, historyPolicy: FlowAuthoringHistoryPolicy = .init()) {
+    let renderer = FlowAuthoringRenderer()
+    self.renderer = renderer
+    population = PopulationWorkspace(worker: renderer)
     self.historyPolicy = historyPolicy
     self.directory = library?.directoryURL ?? directory; self.library = library; self.purpose = purpose
     self.nominalPenWidthMM = nominalPenWidthMM
@@ -160,6 +164,14 @@ package final class FlowAuthoringModel {
       guard self.acceptsChanges else { return }
       self.store = store
       try await self.refresh()
+      do {
+        let history = try await store.populationHistory()
+        self.population.rounds = history.summaries
+        if history.unavailable > 0 {
+          self.population.historyIssue = "\(history.unavailable) saved generations could not be read."
+        }
+      } catch { self.population.historyIssue = "Generation history unavailable. " + error.localizedDescription }
+      self.population.setup(self.committedAnalysisOptions)
       try await self.restoreRanking()
     }
   }
@@ -317,10 +329,11 @@ package final class FlowAuthoringModel {
     state.lease = nil
     invalidateGeneration(includingAcquisition: false); regionPreviewPending = false; returnToEditing()
     photoSelectionRevision &+= 1; stage = .explore
+    population.setup(population.rounds.first(where: { $0.photo == reference })?.options ?? committedAnalysisOptions)
     return reference
   }
 
-  @ObservationIgnored private var photoSelectionRevision: UInt64 = 0
+  @ObservationIgnored var photoSelectionRevision: UInt64 = 0
   package var currentPhotoRef: PhotoRef? { selectedSource?.photo }
   package var drawingLibrary: DrawingLibrary? { library ?? store?.library }
   @discardableResult package func selectPhoto(_ reference: PhotoRef, preservingPreviousPhotoOnFailure: Bool = false, isStillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
@@ -353,13 +366,13 @@ package final class FlowAuthoringModel {
     invalidateGeneration(); regionPreviewPending = false; returnToEditing()
     photoSelectionRevision &+= 1
     guard let store else { return }
-    await perform("Opening photo…", autosave: false) { try await store.selectSource(id); try await self.refresh(); self.stage = .explore }
+    await perform("Opening photo…", autosave: false) { try await store.selectSource(id); try await self.refresh(); self.population.setup(self.committedAnalysisOptions); self.stage = .explore }
   }
   package func selectRound(_ id: UUID) async {
     invalidateGeneration(); regionPreviewPending = false; returnToEditing(); photoSelectionRevision &+= 1
     guard let store else { return }
     await perform("Opening round…", autosave: false) {
-      try await store.selectRound(id); try await self.refresh(); self.stage = .explore
+      try await store.selectRound(id); try await self.refresh(); self.population.setup(self.committedAnalysisOptions); self.stage = .history
     }
   }
   package func selectCandidate(_ id: UUID, prune: Bool = false) async {
@@ -369,7 +382,8 @@ package final class FlowAuthoringModel {
     guard let store else { return }
     await perform("Retaining choice…") {
       try await store.chooseCandidate(id); try await self.refresh()
-      self.stage = prune ? .prune : .explore
+      self.population.setup(self.committedAnalysisOptions)
+      self.stage = prune ? .prune : .history
     }
   }
 
@@ -379,7 +393,8 @@ package final class FlowAuthoringModel {
     guard let store else { return }
     await perform("Opening drawing…", autosave: false) {
       try await store.selectCandidate(id); try await self.refresh()
-      self.stage = prune ? .prune : .explore
+      self.population.setup(self.committedAnalysisOptions)
+      self.stage = prune ? .prune : .history
     }
   }
 
@@ -450,45 +465,8 @@ package final class FlowAuthoringModel {
       // preference. Publish that durable head for the same navigation epoch;
       // otherwise discarding the draft could resurrect the preceding round.
       if navigation == self.photoSelectionRevision { try await self.refresh() }
-      if request == self.generationRevision { self.regionPreviewPending = false }
+      if request == self.generationRevision { self.regionPreviewPending = false; self.population.setup(options) }
     }
-  }
-
-  /// A tile click is the existing weak, exact offered-set choice, once. History
-  /// and automatic recommendations use neutral browsing instead.
-  package func exploreCandidate(_ id: UUID) async {
-    guard acceptsChanges, !needsRecovery, let selected = document?.candidates.first(where: { $0.id == id }),
-      selected.sourceID == selectedSource?.id,
-      document?.rounds.first(where: { $0.id == selected.roundID })?.analysisOptions == committedAnalysisOptions,
-      let store else { return }
-    if let reason = candidateRefinementUnavailableReason(selected) { error = reason; return }
-    guard let offeredRound = document?.rounds.first(where: { $0.id == selected.roundID }), let document else { return }
-    let offered = offeredRound.displayedCandidateIDs.isEmpty ? offeredRound.candidateIDs : offeredRound.displayedCandidateIDs
-    let items = offered.compactMap { candidateID -> FlowPortfolioPresentationItem? in
-      guard let value = document.candidates.first(where: { $0.id == candidateID }),
-        candidateRefinementUnavailableReason(value) == nil else { return nil }
-      let edit = document.latestPrune(candidateID: candidateID)
-      return .init(id: edit?.id ?? candidateID, candidateID: candidateID, revisionID: edit?.id,
-        sourceID: value.sourceID, removedIndices: edit?.removedIndices ?? [])
-    }
-    guard items.contains(where: { $0.candidateID == id }) else {
-      error = "This drawing is unavailable for exploration."; return
-    }
-    let admission = id.uuidString + ":" + items.map { $0.id.uuidString }.joined(separator: ":")
-    guard explorationAdmission != admission else { return }
-    explorationAdmission = admission
-    defer { if explorationAdmission == admission { explorationAdmission = nil } }
-    invalidateGeneration(); let request = generationRevision
-    pendingExplorationParentID = id; returnToEditing(); stage = .explore
-    await perform("Retaining exploration choice…") {
-      try await store.chooseCandidate(id, offeredItems: items)
-      if request == self.generationRevision { try await self.refresh() }
-    }
-    guard request == generationRevision, !needsRecovery, !closing, error == nil else {
-      if request == generationRevision { pendingExplorationParentID = nil }
-      return
-    }
-    await generate(refining: true)
   }
 
   package func renameSource(_ id: UUID, title: String) async {
@@ -556,171 +534,6 @@ package final class FlowAuthoringModel {
     guard !closed, !closing else { return }
     strokeStyle = style
     self.nominalPenWidthMM = nominalPenWidthMM
-  }
-
-  package func generate(refining: Bool, recommendation: Bool = false, broadAnchor: UUID? = nil) async {
-    guard let store, let source = selectedSource else { return }
-    guard acceptsChanges, !needsRecovery else { return }
-    let parent = refining ? candidate : nil
-    if let parent, let reason = candidateRefinementUnavailableReason(parent) { error = reason; return }
-    guard !refining || parent != nil else { return }
-    let options = committedAnalysisOptions, checkpoint = activeCheckpoint
-    guard broadAnchor == nil || (!refining && broadAnchor == candidate?.id && program != nil
-      && candidate?.sourceID == source.id
-      && document?.rounds.first(where: { $0.id == candidate?.roundID })?.analysisOptions == options) else { return }
-    let broadPreview = broadAnchor.flatMap { previews[$0] }
-    invalidateGeneration()
-    let request = generationRevision, navigation = photoSelectionRevision
-    let terminalRevision = terminalPublicationRevision
-    generationActive = true
-    pendingBroadAnchorID = broadAnchor; pendingBroadAnchorPreview = broadPreview
-    defer {
-      if generationRevision == request {
-        generationActive = false; pendingExplorationParentID = nil
-        pendingBroadAnchorID = nil; pendingBroadAnchorPreview = nil
-      }
-    }
-    let parentDepth = parent.flatMap { value in document?.rounds.first { $0.id == value.roundID }?.explorationDepth } ?? 0
-    let depth = refining ? min(10_000, parentDepth + 1) : 0
-    let radius: Double? = refining ? max(0.015, 0.06 * pow(0.85, Double(depth - 1))) : nil
-    let inheritedRevision = parent.flatMap { self.document?.latestPrune(candidateID: $0.id) }
-    pendingExplorationParentID = parent?.id
-    returnToEditing()
-    let pen = strokeStyle, nominalWidth = nominalPenWidthMM, panelCount = recommendation ? (checkpoint?.ranker == nil ? 1 : 3) : min(9, max(3, count))
-    let terminalCurrent: @MainActor () -> Bool = {
-      self.acceptsChanges && self.photoSelectionRevision == navigation
-        && self.terminalPublicationRevision == terminalRevision && self.selectedSource?.id == source.id
-        && self.committedAnalysisOptions == options
-    }
-    await perform(refining ? "Preparing refinement…" : "Preparing broad exploration…", isStillCurrent: terminalCurrent) {
-      guard request == self.generationRevision, self.selectedSource?.id == source.id,
-        self.committedAnalysisOptions == options, !self.closing else { throw CancellationError() }
-      self.cancelRequested = false
-      let data = try await store.sourceData(source.id)
-      guard request == self.generationRevision, !self.closing else { throw CancellationError() }
-      let seed = UInt64.random(in: 1...UInt64.max)
-      do { try checkpoint?.validateForInference() }
-      catch { throw FlowPortfolioError.invalid(error.localizedDescription) }
-      let recipes: [FlowArtistRecipe]
-      if self.renderOverride != nil {
-        recipes = parent?.recipe.refined(count: panelCount, seed: seed, radius: radius ?? 0.06)
-          ?? FlowArtistRecipe.broad(count: panelCount, seed: seed)
-      } else {
-        let renderer = self.renderer
-        let worker = Task.detached(priority: .userInitiated) {
-          try await renderer.proposals(data: data, count: panelCount, seed: seed,
-            parent: parent?.recipe, checkpoint: checkpoint, analysisOptions: options,
-            refinementRadius: radius ?? 0.06, photoReference: source.photo)
-        }
-        self.proposing = worker
-        defer { self.proposing = nil }
-        recipes = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-      }
-      guard request == self.generationRevision, !self.closing else { throw CancellationError() }
-      let round = try await store.beginRound(sourceID: source.id, recipes: recipes,
-        parentCandidateID: parent?.id, modelID: checkpoint?.id, seed: seed, analysisOptions: options,
-        explorationDepth: depth, refinementRadius: radius, explorationPolicy: "contracting-neighborhood-v1")
-      guard terminalCurrent() else {
-        try await store.finishRound(round.id, cancelled: true); return
-      }
-      await self.publicationBarrier?(.roundBegan(round.id))
-      if terminalCurrent() { self.stage = .explore }
-      do { try await self.refresh(photoRevision: navigation, isStillCurrent: terminalCurrent) }
-      catch is CancellationError { /* Finish the admitted round below. */ }
-      var scores: [(UUID, Double, [Int])] = []
-      var cancelled = false
-      var historyRefusal: String?
-      var frozenInput: PortraitFlowDrawingProducer.Input?
-      for (slot, recipe) in recipes.enumerated() {
-        if Task.isCancelled || self.cancelRequested || request != self.generationRevision { cancelled = true; break }
-        self.progress = "Drawing \(slot + 1) of \(recipes.count)…"
-        let generated: FlowAuthoringRenderer.GeneratedCandidate
-        let isExactAnchor = slot == 0 && parent?.recipe == recipe
-        do {
-          let renderer = self.renderer, override = self.renderOverride
-          let input: PortraitFlowDrawingProducer.Input
-          if let frozenInput { input = frozenInput }
-          else {
-            let parentLink: SourceLink<DrawingRef>
-            if let parent {
-              let retained = try await store.retainedDrawing(candidateID: parent.id, revisionID: inheritedRevision?.id)
-              guard let reference = retained.reference else { throw DrawingExchangeError.mismatchedParent }
-              parentLink = .present(reference)
-            } else { parentLink = .none }
-            input = .init(data: data, parent: parentLink, photo: try await store.sourcePhoto(source.id))
-            frozenInput = input
-          }
-          let settings = PortraitFlowDrawingProducer.Settings(recipe: recipe,
-            analysisOptions: options, strokeStyle: pen, nominalPenWidthMM: nominalWidth)
-          var anchor: FlowAuthoringRenderer.Anchor?
-          if isExactAnchor, let parent {
-            anchor = .init(result: PortraitRenderResult(raster: try await store.candidateRaster(parent.id),
-              program: try await store.candidateProgram(parent.id)), preview: try await store.candidatePreview(parent.id),
-              removed: Set(inheritedRevision?.removedIndices ?? []))
-          }
-          guard request == self.generationRevision, !self.cancelRequested else { throw CancellationError() }
-          let frozenAnchor = anchor
-          let worker = Task.detached(priority: .userInitiated) {
-            try await renderer.generate(input: input, settings: settings, anchor: frozenAnchor, checkpoint: checkpoint, override: override)
-          }
-          self.rendering = worker
-          generated = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-          self.rendering = nil
-        } catch is CancellationError {
-          self.rendering = nil; cancelled = true
-          try await store.failCandidate(roundID: round.id, slot: slot, message: "Cancelled")
-          break
-        } catch {
-          self.rendering = nil
-          try await store.failCandidate(roundID: round.id, slot: slot, message: error.localizedDescription)
-          continue
-        }
-        let production = generated.production, preview = generated.preview, removed = generated.removed
-        let probabilities = generated.probabilities, score = generated.score
-        // An obsolete renderer may finish after cancellation (e.g. Vision).
-        // It has no authority to commit a candidate into the visible new input.
-        if request != self.generationRevision || self.cancelRequested { cancelled = true; break }
-        // Storage failures are not renderer failures. Stop without overwriting a
-        // completed slot; recovery marks any unfinished round interrupted.
-        let saved: FlowPortfolioCandidate
-        do {
-          saved = try await store.completeCandidate(roundID: round.id, slot: slot,
-            production: production, previewPNG: preview)
-        } catch let refusal as FlowAuthoringHistoryAdmissionError {
-          // A finite-history refusal is local admission, not failed autosave.
-          // Settle the exact slot and round through the normal terminal path.
-          try await store.failCandidate(roundID: round.id, slot: slot, message: refusal.reason)
-          historyRefusal = refusal.reason; cancelled = true; break
-        }
-        await self.publicationBarrier?(.candidateAdmitted(saved.id))
-        if isExactAnchor, let inheritedRevision {
-          _ = try await store.applyPrune(candidateID: saved.id, action: .inheritedSelection,
-            indices: removed.sorted(), inheritedFromRevisionID: inheritedRevision.id)
-        } else if let checkpoint, let probabilities {
-          _ = try await store.applyPrune(candidateID: saved.id, action: .modelProposal,
-            indices: removed.sorted(), modelID: checkpoint.id, probabilities: probabilities,
-            threshold: 0.65, policy: "threshold-keep-one-v1")
-        }
-        scores.append((saved.id, score, removed.sorted()))
-        if request == self.generationRevision {
-          do { try await self.refresh(photoRevision: navigation, isStillCurrent: terminalCurrent) }
-          catch is CancellationError { /* Navigation still requires durable settlement. */ }
-        }
-      }
-      cancelled = cancelled || self.cancelRequested || request != self.generationRevision
-      let ordered = checkpoint?.ranker == nil ? scores.map(\.0) : scores.sorted { $0.1 > $1.1 }.map(\.0)
-      let winner = checkpoint?.ranker == nil ? nil : ordered.first
-      let scoredMask = winner.flatMap { id in scores.first(where: { $0.0 == id })?.2 }
-      try await store.finishRound(round.id, cancelled: cancelled, displayOrder: ordered,
-        recommendedCandidateID: winner, recommendedRemovedIndices: scoredMask)
-      if terminalCurrent(), self.round?.id == round.id {
-        await self.publicationBarrier?(.terminalRefresh(round.id))
-        try await self.refresh(photoRevision: navigation, isStillCurrent: { terminalCurrent() && self.round?.id == round.id })
-      }
-      guard terminalCurrent(), self.round?.id == round.id else { return }
-      if let historyRefusal { self.error = historyRefusal; self.progress = historyRefusal; return }
-      self.progress = cancelled ? "Generation cancelled; completed previews remain in this session." : "Choose a drawing to retain and refine or prune."
-    }
   }
 
   package func edit(_ action: FlowPruneAction, ids: Set<StrokeID> = []) async {
@@ -888,9 +701,10 @@ package final class FlowAuthoringModel {
     try await store.exportDrawing(drawing, to: url)
   }
 
-  @ObservationIgnored private var terminalPublicationRevision: UInt64 = 0
-  private func invalidateGeneration(includingAcquisition: Bool = true) {
+  @ObservationIgnored var terminalPublicationRevision: UInt64 = 0
+  func invalidateGeneration(includingAcquisition: Bool = true) {
     if includingAcquisition { navigationRevision &+= 1; invalidatePhotoAcquisition() }
+    population.working?.cancel()
     terminalPublicationRevision &+= 1
     generationRevision &+= 1; cancelRequested = true; rendering?.cancel(); proposing?.cancel()
     generationActive = false; pendingExplorationParentID = nil
@@ -922,7 +736,7 @@ package final class FlowAuthoringModel {
   }
   package func clearError() { error = nil }
 
-  private func perform(_ status: String, replayAfterPartialCommit: Bool = false, autosave: Bool = true, alreadyAdmitted: Bool = false, replayingRecovery: Bool = false, isStillCurrent: @escaping @MainActor () -> Bool = { true }, reconcile: (@MainActor () async throws -> Void)? = nil, clearsRegionOnRecovery: Bool = true, operation: @escaping @MainActor () async throws -> Void) async {
+  func perform(_ status: String, replayAfterPartialCommit: Bool = false, autosave: Bool = true, alreadyAdmitted: Bool = false, replayingRecovery: Bool = false, isStillCurrent: @escaping @MainActor () -> Bool = { true }, reconcile: (@MainActor () async throws -> Void)? = nil, clearsRegionOnRecovery: Bool = true, operation: @escaping @MainActor () async throws -> Void) async {
     guard !closed, !closing || alreadyAdmitted else { return }
     if recoveryWork != nil && !replayingRecovery {
       blockedIntents.append((status, replayAfterPartialCommit, autosave, isStillCurrent, reconcile, clearsRegionOnRecovery, operation))
@@ -992,7 +806,7 @@ package final class FlowAuthoringModel {
     recoveryWork = nil
     if work == nil { isBusy = false }
   }
-  private func refresh(photoRevision: UInt64? = nil, atomicPresentation: Bool = false, prunedCandidateID: UUID? = nil, isStillCurrent: @MainActor () -> Bool = { true }) async throws {
+  func refresh(photoRevision: UInt64? = nil, atomicPresentation: Bool = false, prunedCandidateID: UUID? = nil, isStillCurrent: @MainActor () -> Bool = { true }) async throws {
     guard let store else { return }
     func assertCurrent() throws {
       guard !closed, isStillCurrent() else { throw CancellationError() }
@@ -1088,7 +902,9 @@ package final class FlowAuthoringModel {
       }
     } else { checkpoint = nil; issue = nil }
     let round = snapshot.rounds.first { $0.id == snapshot.currentRoundID }
-    let ids = round.map { $0.displayedCandidateIDs.isEmpty ? $0.candidateIDs : $0.displayedCandidateIDs } ?? []
+    // Opening a photo leads to framing. Defer reading sibling previews until
+    // the user actually opens the historical set.
+    let ids = atomicPresentation ? [] : round.map { $0.displayedCandidateIDs.isEmpty ? $0.candidateIDs : $0.displayedCandidateIDs } ?? []
     let visibleIDs = Set(ids)
     let availabilityIDs = visibleIDs.union(candidate.map { [$0.id] } ?? [])
     let existing = prunedCandidateID != nil ? Set(verifiedAvailabilityIDs.filter {

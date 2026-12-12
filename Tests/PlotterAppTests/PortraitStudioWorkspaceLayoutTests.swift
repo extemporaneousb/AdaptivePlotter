@@ -12,10 +12,10 @@ import Vision
 
 /// Owned offscreen hosts and a disposable validation portfolio only. This proves
 /// native layout and rendered controls, not interactive inspection of the app.
-@Suite("Flow Edge authoring bounded workspace", .serialized)
+@Suite("Portrait Studio bounded workspace", .serialized)
 @MainActor
 struct PortraitStudioWorkspaceLayoutTests {
-  @Test("Explore, Prune, Rank and Fit retain visible core actions without regenerating on layout")
+  @Test("Framing, population review, historical sets, pruning, ranking and fitting survive resize without regenerating")
   func controlsFit() async throws {
     _ = NSApplication.shared
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -62,6 +62,7 @@ struct PortraitStudioWorkspaceLayoutTests {
         authoring.stage = stage
         let renderCalls = await renderer.calls
         let revision = authoring.document?.revision
+        let populations = authoring.population.rounds
         let programHash = authoring.program?.contentHash
         let roundID = authoring.round?.id
         for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
@@ -70,6 +71,7 @@ struct PortraitStudioWorkspaceLayoutTests {
           #expect(authoring.document?.revision == revision, "Layout must not create portfolio records or judgments.")
           #expect(authoring.program?.contentHash == programHash && authoring.round?.id == roundID)
           #expect(authoring.stage == stage && authoring.candidate?.id == chosen.id)
+          #expect(authoring.population.rounds == populations)
         }
         if stage == .rank {
           await authoring.presentRanking(scope: .round(try #require(authoring.round?.id)), count: 2)
@@ -88,6 +90,21 @@ struct PortraitStudioWorkspaceLayoutTests {
             #expect(await renderer.calls == renderCalls)
           }
         }
+      }
+      authoring.newPopulation()
+      await authoring.generatePopulation(seed: 25)
+      let generation = try #require(authoring.population.selectedID)
+      let members = authoring.population.members
+      try #require(members.count == 6)
+      await authoring.judgePopulation(.parent, targets: [members[0].id])
+      let votes = try #require(authoring.population.review?.events)
+      try #require(votes.count == 1)
+      let calls = await renderer.calls
+      for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
+        try await inspect(owner, authoring: authoring, stroke: stroke, stage: .explore, size: size, suffix: "-gallery")
+        #expect(authoring.population.selectedID == generation && authoring.population.members == members)
+        #expect(authoring.population.review?.events == votes && authoring.population.rounds.count == 1)
+        #expect(await renderer.calls == calls)
       }
       _ = await authoring.shutdown(); await owner.shutdown()
     } catch {
@@ -165,6 +182,13 @@ struct PortraitStudioWorkspaceLayoutTests {
     window.setContentSize(size)
     window.orderFront(nil)
     defer { window.close() }
+    let framing = stage == .explore && authoring.population.selectedID == nil
+    if framing {
+      let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+      while !descendants(host.view).contains(where: { $0 is PortraitPhotoRegionNSView }) && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+      }
+    }
     try await settle(host.view)
     #expect(!window.isKeyWindow)
     #expect(abs(host.view.bounds.width - size.width) < 1 && abs(host.view.bounds.height - size.height) < 1)
@@ -205,7 +229,7 @@ struct PortraitStudioWorkspaceLayoutTests {
     let normalized = (rendered + nativeLabels).map(normalize)
     let diagnostic = "stage=\(stage.rawValue) size=\(size) native=\(nativeLabels) rendered=\(rendered)"
     print("FLOW_AUTHORING_HOSTED_LAYOUT \(diagnostic)")
-    for label in ["Drawing", "Photos & Drawings"] + coreLabels(stage) {
+    for label in ["Drawing", "Photos & Drawings"] + coreLabels(stage, framing: framing) {
       #expect(normalized.contains { $0.contains(normalize(label)) }, "Core action '\(label)' is not visibly rendered: \(diagnostic)")
     }
 
@@ -228,7 +252,12 @@ struct PortraitStudioWorkspaceLayoutTests {
       let rect = scroll.convert(scroll.bounds, to: host.view)
       #expect(bounds.contains(rect), "\(stage.rawValue) scroll viewport exceeds \(size): \(rect).")
     }
-    if stage == .explore || stage == .rank {
+    if framing {
+      let crop = try #require(views.first { $0 is PortraitPhotoRegionNSView })
+      #expect(crop.bounds.width >= 340 && crop.bounds.height >= 280)
+      #expect(bounds.contains(crop.convert(crop.bounds, to: host.view)))
+    }
+    if stage == .explore || stage == .history || stage == .rank {
       let contentViewport = try #require(scrolls.first { scroll in
         scroll.convert(scroll.bounds, to: host.view).midX > size.width / 2
       })
@@ -258,12 +287,15 @@ struct PortraitStudioWorkspaceLayoutTests {
     }
   }
 
-  private func coreLabels(_ stage: FlowAuthoringModel.Stage) -> [String] {
+  private func coreLabels(_ stage: FlowAuthoringModel.Stage, framing: Bool) -> [String] {
     switch stage {
-    case .explore: return ["Broad sample", "Choose and refine", "Edit drawing"]
+    case .explore: return framing
+      ? ["Whole photo", "Previous", "Draw background", "Start a population", "Mark styles"]
+      : ["Generation 1", "Compare pairs", "Parent", "Save", "Evolve"]
+    case .history: return ["Crop & draw", "Compare this set", "Edit drawing"]
     case .prune: return ["Delete Selected", "Undo", "Redo", "Finish pruning", "Original"]
     case .rank: return ["Rank by artistic preference", "This set", "Across photos", "Next pair", "Skip"]
-    case .fit: return ["Fit portfolio", "Use untrained exploration", "Results", "Training loss", "Holdout loss"]
+    case .fit: return ["Fit portfolio", "Deactivate checkpoint", "Results", "Training loss", "Holdout loss"]
     }
   }
   private func normalize(_ value: String) -> String {
