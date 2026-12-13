@@ -127,11 +127,14 @@ project unavailable or nonmatching until analysis or an explicit exact capture
 seals the digest. Merely rebuilding presentation or currentness state must not
 promote or hash the passive frame.
 
-The supported local signed application uses a debug build by default to reduce
-development build latency. Optimized app builds require explicit
-`APP_CONFIGURATION=release`. Bundles and performance reports identify their build
-configuration. Developer `make build` and ordinary Swift tests also default to
-debug builds. Timing of image kernels in a debug build must not be presented as
+Direct `make app` and `make portrait-studio-app` requests default to the same
+optimized two-product release as `make release`. Delivery succeeds only after
+the managed Desktop shortcuts resolve to the validated pair with matching
+executables and Info.plist files. Explicit `APP_CONFIGURATION=debug` builds
+of either app stay local. Validation and the local launcher default to debug
+and do not publish. Developer `make build` and ordinary Swift tests also default
+to debug. Bundles and performance reports identify their configuration.
+Timing of image kernels in a debug build must not be presented as
 optimized application performance.
 
 Ordinary preview publication is a video-local presentation event. It may

@@ -2,6 +2,7 @@
 """Refresh the two stable Desktop bundles, with a retryable rollback journal."""
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,18 @@ def validate(bundle, product):
             raise RuntimeError(f'{product} Desktop publication requires an optimized release bundle')
     script = 'validate_local_app_bundle.sh' if product == 'AdaptivePlotter' else 'validate_portrait_studio_app_bundle.sh'
     subprocess.run(['sh', str(ROOT / 'Scripts' / script), str(bundle)], check=True)
+
+
+def bundle_fingerprints(bundle, product):
+    """Pin the signed executable and launch metadata to the validated source."""
+    result = {}
+    for relative in (Path('Contents/Info.plist'), Path('Contents/MacOS') / product):
+        digest = hashlib.sha256()
+        with (bundle / relative).open('rb') as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                digest.update(chunk)
+        result[relative] = digest.digest()
+    return result
 
 
 def guard_bundle(bundle, product):
@@ -74,8 +87,10 @@ def publish(source, home):
 
         # Recover an interrupted publication before preparing a new generation.
         rollback()
+        source_fingerprints = {}
         for product, label in PRODUCTS.items():
             validate(source / f'{product}.app', product)
+            source_fingerprints[product] = bundle_fingerprints(source / f'{product}.app', product)
             guard_bundle(destination / f'{product}.app', product)
             link = desktop / label
             expected = str(destination / f'{product}.app')
@@ -104,6 +119,20 @@ def publish(source, home):
                 link = desktop / label
                 if not os.path.lexists(link):
                     link.symlink_to(destination / f'{product}.app')
+            # Verify the actual launch paths and installed generation before commit.
+            # Signature validation above establishes validity; these hashes establish
+            # that publication installed the exact validated source generation.
+            for product, label in PRODUCTS.items():
+                target = destination / f'{product}.app'
+                link = desktop / label
+                if (not link.is_symlink() or os.readlink(link) != str(target)
+                        or link.resolve(strict=True) != target.resolve(strict=True)):
+                    raise RuntimeError(f'Desktop shortcut does not resolve to installed {product}: {link}')
+                expected = source_fingerprints[product]
+                if bundle_fingerprints(source / f'{product}.app', product) != expected:
+                    raise RuntimeError(f'{product} source changed during Desktop publication')
+                if bundle_fingerprints(target, product) != expected:
+                    raise RuntimeError(f'Installed {product} executable or plist bytes do not match source')
             journal.unlink()  # Commit point: both applications and links are ready.
         except BaseException:
             rollback()

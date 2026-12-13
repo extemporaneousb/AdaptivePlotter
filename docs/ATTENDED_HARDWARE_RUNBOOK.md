@@ -24,7 +24,7 @@ The gate script immediately asks the existing launcher to activate only its
 exact spawned PID, preserving arguments and prohibiting a new-instance fallback.
 It does not await the physical review marker before activation because Connect
 is a native action preceding that marker. Build the existing launcher before
-invoking the script directly. Use `make app launcher APP_CONFIGURATION=release`
+invoking the script directly. Use `make package-plotter launcher APP_CONFIGURATION=release`
 for an optimized bundle; `make preview-performance-gate APP_CONFIGURATION=release`
 includes both build steps and the preview measurement:
 
@@ -81,7 +81,7 @@ physical-ink claim.
 4. Inspect existing processes with `ps -axo pid=,command= | rg '[A]daptivePlotter'`.
    Do not terminate an unknown or user-owned process.
 5. From the repository root, build and validate the signed bundle with
-   `make app` and `make validate-app`.
+   `make package-plotter` and `make validate-app`.
 6. Launch only with `make run-app`. Do not use the raw SwiftPM executable for
    camera or controller validation.
 7. Confirm exactly one intended bundle instance owns the camera and serial

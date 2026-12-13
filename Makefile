@@ -3,7 +3,9 @@
 .DEFAULT_GOAL := help
 
 SWIFT_FLAGS ?=
-APP_CONFIGURATION ?= debug
+# Direct app requests deliver both products. Development and validation
+# targets package locally and never publish as a side effect of testing.
+APP_CONFIGURATION ?= $(if $(filter app portrait-studio-app release release-build,$(MAKECMDGOALS)),release,debug)
 NATIVE_LAYOUT_TEST_FILTER := PortraitStudioWorkspaceLayoutTests|PortraitStudioNativeLayoutTests
 JOURNEY_TEST_FILTER := $(NATIVE_LAYOUT_TEST_FILTER)|PlotterApplicationRuntimeSparseTipCalibrationTests/(fullFourCornerMarkAcceptance|checkpointRevalidationRestoresWithoutAnotherMark|stageFourConsumesExactTipRevision)|PlotterBoundaryEpisodeTests/(boundaryRepeatActionsAggregateAndReplaceAcceptedSet|boundaryAtomicFailurePreservesAcceptedAuthority)|PlotterApplicationRuntimeTests/(resetBoundaryForwardRetainsEarlierLearning|resetObservedTrialAtomically)|PlotterCausalEpisodeEnvironmentTests/(drawingCompletion|cooperativeBoundaryStopRaces|cooperativeBoundaryAtTruth)
 RESPONSIVENESS_TEST_FILTER := Plotter(PenInteraction|CameraCalibration|SpeechEffect|ControllerSession)EpisodeTests|PlotterEpisodeCompositionTests|PlotterApplicationRuntimeTests/resetAllKeepsCameraCalibrationReusable|OperatorWorkspaceAuthorityTests|OperatorWorkspaceSparseTipCalibrationTests|CameraCaptureTests|OverlayStateTests|WorkbenchTopBarLayoutTests|PlotterEpisodeUIActionabilityTests|PlotterLearningPresentationCompilerTests
@@ -20,8 +22,10 @@ help:
 		'  release-build      Build both optimized signed apps without publishing.' \
 		'  publish-desktop    Safely refresh Desktop items from prepared release bundles.' \
 		'  desktop-release-test Test publication, rollback, and collision handling in disposable homes.' \
-		'  app                Build the signed debug app (APP_CONFIGURATION=release enables optimization).' \
-		'  portrait-studio-app Build the independent signed Portrait Studio app.' \
+		'  app                Build and publish both signed Desktop releases. APP_CONFIGURATION=debug builds only the local Plotter.' \
+		'  portrait-studio-app Build and publish both Desktop releases. APP_CONFIGURATION=debug builds only the local Studio.' \
+		'  package-plotter     Package only the local Plotter without publishing.' \
+		'  package-studio      Package only the local Studio without publishing.' \
 		'  validate-portrait-studio-app Validate the independent Studio bundle without launching.' \
 		'  launcher           Build the single-instance application launcher.' \
 		'  run-app            Build and launch the supported local application.' \
@@ -46,32 +50,40 @@ help:
 build:
 	swift build $(SWIFT_FLAGS)
 
-app:
+.PHONY: package-plotter package-studio
+ifeq ($(APP_CONFIGURATION),release)
+app portrait-studio-app: release
+else
+app: package-plotter
+portrait-studio-app: package-studio
+endif
+
+package-plotter:
 	swift build $(SWIFT_FLAGS) -c "$(APP_CONFIGURATION)"
 	@binary_directory="$$(swift build $(SWIFT_FLAGS) -c "$(APP_CONFIGURATION)" --show-bin-path)" && \
 	case "$$binary_directory" in /*) ;; *) echo 'SwiftPM returned no absolute binary directory' >&2; exit 1 ;; esac && \
 	APP_BINARY_DIRECTORY="$$binary_directory" sh Scripts/build_local_app.sh "$(APP_CONFIGURATION)"
 
-portrait-studio-app:
+package-studio:
 	swift build $(SWIFT_FLAGS) -c "$(APP_CONFIGURATION)" --product PortraitStudio
 	@binary_directory="$$(swift build $(SWIFT_FLAGS) -c "$(APP_CONFIGURATION)" --show-bin-path)" && \
 	case "$$binary_directory" in /*) ;; *) echo 'SwiftPM returned no absolute binary directory' >&2; exit 1 ;; esac && \
 	APP_BINARY_DIRECTORY="$$binary_directory" sh Scripts/build_portrait_studio_app.sh "$(APP_CONFIGURATION)"
 
-validate-portrait-studio-app: portrait-studio-app
+validate-portrait-studio-app: package-studio
 	@sh Scripts/validate_portrait_studio_app_bundle.sh .build/PortraitStudio.app
 
 launcher:
 	@sh Scripts/build_local_app_launcher.sh
 
-validate-launcher: app launcher
+validate-launcher: package-plotter launcher
 	@sh Scripts/test_local_app_launcher.sh "$(CURDIR)/.build/AdaptivePlotter.app" "$(CURDIR)/.build/AdaptivePlotterLauncher"
 
-validate-app: app validate-launcher
+validate-app: package-plotter validate-launcher
 	@sh Scripts/validate_local_app_bundle.sh .build/AdaptivePlotter.app
 	@sh Scripts/test_local_app_bundle_validation.sh .build/AdaptivePlotter.app
 
-preview-performance-gate: app launcher
+preview-performance-gate: package-plotter launcher
 	@sh Scripts/check_running_app_preview_performance.sh \
 		"$(CURDIR)/.build/AdaptivePlotter.app" \
 		"$(PREVIEW_PERFORMANCE_EVIDENCE)" "$(or $(PREVIEW_PERFORMANCE_SCENARIO),preview)"
@@ -101,10 +113,10 @@ portrait-experiment-check:
 drawing-app-test:
 	swift test $(SWIFT_FLAGS) --no-parallel --filter '$(DRAWING_APP_TEST_FILTER)'
 
-run-app: app launcher
+run-app: package-plotter launcher
 	@.build/AdaptivePlotterLauncher "$(CURDIR)/.build/AdaptivePlotter.app"
 
-run-app-simulated: app launcher
+run-app-simulated: package-plotter launcher
 	@.build/AdaptivePlotterLauncher --simulated "$(CURDIR)/.build/AdaptivePlotter.app"
 
 quick-test:
@@ -134,8 +146,8 @@ release: release-build
 	@$(MAKE) publish-desktop
 
 release-build:
-	@$(MAKE) app APP_CONFIGURATION=release
-	@$(MAKE) portrait-studio-app APP_CONFIGURATION=release
+	@$(MAKE) package-plotter APP_CONFIGURATION=release
+	@$(MAKE) package-studio APP_CONFIGURATION=release
 	@sh Scripts/validate_local_app_bundle.sh .build/AdaptivePlotter.app
 	@sh Scripts/validate_portrait_studio_app_bundle.sh .build/PortraitStudio.app
 
@@ -144,5 +156,6 @@ publish-desktop:
 
 .PHONY: desktop-release-test
 desktop-release-test:
+	@PYTHONDONTWRITEBYTECODE=1 python3 Scripts/test_app_make_targets.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 Scripts/test_desktop_release.py
 	@PYTHONDONTWRITEBYTECODE=1 python3 Scripts/test_drawing_app_packaging.py

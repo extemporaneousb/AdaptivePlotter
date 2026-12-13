@@ -65,6 +65,73 @@ class DesktopReleaseTests(unittest.TestCase):
         for product, label in publisher.PRODUCTS.items():
             self.assertEqual(self.generation(product), 'new')
             self.assertEqual((self.home / 'Desktop' / label).resolve(), (self.destination / f'{product}.app').resolve())
+            self.assertEqual(publisher.bundle_fingerprints(self.destination / f'{product}.app', product),
+                             publisher.bundle_fingerprints(self.source / f'{product}.app', product))
+
+    def test_copied_executable_or_plist_mismatch_restores_both_bundles(self):
+        for product in publisher.PRODUCTS:
+            self.bundle(self.destination, product, 'old')
+        for relative in ('Contents/MacOS/PortraitStudio', 'Contents/Info.plist'):
+            with self.subTest(relative=relative):
+                def corrupt_copy(argv, **kwargs):
+                    result = self.run_command(argv, **kwargs)
+                    if argv[0] == '/usr/bin/ditto' and Path(argv[1]).name == 'PortraitStudio.app':
+                        copied = Path(argv[2]) / relative
+                        # A trailing newline keeps the fixture plist parseable and
+                        # unrelated-bundle protection active during rollback.
+                        copied.write_bytes(copied.read_bytes() + b'\n')
+                    return result
+
+                with patch.object(publisher.subprocess, 'run', side_effect=corrupt_copy):
+                    with self.assertRaisesRegex(RuntimeError, 'bytes do not match source'):
+                        self.publish()
+                for product, label in publisher.PRODUCTS.items():
+                    self.assertEqual(self.generation(product), 'old')
+                    self.assertFalse((self.home / 'Desktop' / label).exists())
+                self.assertFalse((self.destination / '.release-transaction.json').exists())
+        self.publish()
+        for product in publisher.PRODUCTS:
+            self.assertEqual(self.generation(product), 'new')
+
+    def test_redirected_shortcut_before_commit_restores_bundles_without_overwriting_it(self):
+        for product, label in publisher.PRODUCTS.items():
+            self.bundle(self.destination, product, 'old')
+            (self.home / 'Desktop' / label).symlink_to(self.destination / f'{product}.app')
+        stale = self.bundle(self.root / 'stale', 'PortraitStudio', 'stale')
+        link = self.home / 'Desktop/Portrait Studio.app'
+
+        def redirect_after_install(bundle, product):
+            if bundle == self.destination / 'PortraitStudio.app':
+                link.unlink()
+                link.symlink_to(stale)
+
+        with patch.object(publisher, 'validate', side_effect=redirect_after_install):
+            with self.assertRaisesRegex(RuntimeError, 'shortcut does not resolve'):
+                self.publish()
+        for product in publisher.PRODUCTS:
+            self.assertEqual(self.generation(product), 'old')
+        self.assertFalse((self.destination / '.release-transaction.json').exists())
+        # A concurrent unrelated Desktop change must not be overwritten by rollback.
+        self.assertEqual(link.resolve(), stale.resolve())
+        other = self.home / 'Desktop/AdaptivePlotter.app'
+        self.assertEqual(other.resolve(), (self.destination / 'AdaptivePlotter.app').resolve())
+
+    def test_source_changes_during_copy_refuse_and_restore_previous_generation(self):
+        for product in publisher.PRODUCTS:
+            self.bundle(self.destination, product, 'old')
+
+        def change_source_after_copy(argv, **kwargs):
+            result = self.run_command(argv, **kwargs)
+            if argv[0] == '/usr/bin/ditto' and Path(argv[1]).name == 'PortraitStudio.app':
+                (Path(argv[1]) / 'Contents/MacOS/PortraitStudio').write_text('newer')
+            return result
+
+        with patch.object(publisher.subprocess, 'run', side_effect=change_source_after_copy):
+            with self.assertRaisesRegex(RuntimeError, 'source changed during'):
+                self.publish()
+        for product in publisher.PRODUCTS:
+            self.assertEqual(self.generation(product), 'old')
+        self.assertFalse((self.destination / '.release-transaction.json').exists())
 
     def test_unrelated_desktop_item_refused_before_refresh(self):
         (self.home / 'Desktop').mkdir(parents=True)

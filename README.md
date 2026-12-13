@@ -18,10 +18,10 @@ evidence back to the exact Studio revision.
 
 ```sh
 make portrait-studio-app
-make validate-portrait-studio-app
 ```
 
-The signed bundle is `.build/PortraitStudio.app` (`com.bullard.PortraitStudio`).
+Use the `Portrait Studio.app` Desktop shortcut to open the signed release
+(`com.bullard.PortraitStudio`).
 The default catalog is `~/Library/Application Support/PortraitStudio/DrawingLibrary/`.
 Pass `--library` with an absolute path to use a different catalog.
 
@@ -153,9 +153,10 @@ sequentially. `make test` runs the complete suite. `make check` adds signed app,
 launcher, repository-contract, and diff validation; `make strict-check` repeats
 that gate with complete Swift concurrency checking and warnings as errors.
 
-`make app`, `make run-app`, and `make build` default to **debug** for faster
-development builds. Use `make app APP_CONFIGURATION=release` (or
-`make run-app APP_CONFIGURATION=release`) for an optimized app. Debug builds can
+`make app` and `make portrait-studio-app` deliver optimized, signed apps to
+the Desktop. For a local debug build of one product use `make app APP_CONFIGURATION=debug`
+or `make portrait-studio-app APP_CONFIGURATION=debug`. Developer `make run-app`,
+`make build` and validation targets still default to debug. Debug builds can
 run camera and Vision processing more slowly. Use
 `make preview-performance-gate APP_CONFIGURATION=release` when measuring optimized
 application performance. The bundle and preview-performance report record the
@@ -205,10 +206,15 @@ automated or simulator results into attended physical evidence.
 
 ### Desktop release
 
-Run `make release` to build both optimized, signed apps and refresh the two
-clickable Desktop items, `AdaptivePlotter.app` and `Portrait Studio.app`.
+Run `make app`, `make portrait-studio-app` or `make release` to build both
+optimized, signed apps and refresh the two clickable Desktop items,
+`AdaptivePlotter.app` and `Portrait Studio.app`. Either app target delivers
+the pair so Studio and the plotter share the same Drawing implementation.
 Quit both apps normally before refreshing. The command refuses to replace a
-running bundle or an unrelated Desktop item. These items are symbolic links to
+running bundle or an unrelated Desktop item. If publication was blocked by an
+open Desktop app, quit it normally and retry with `make publish-desktop` from
+the same checkout while the prepared release pair is still in place.
+The shortcuts are symbolic links to
 `~/Desktop/AdaptivePlotter/AdaptivePlotter.app` and
 `~/Desktop/AdaptivePlotter/PortraitStudio.app`; existing verification files in
 that directory are retained. Each bundle has its own signed icon resource.
@@ -217,11 +223,13 @@ explicit launcher option.
 
 `make release-build` builds and validates without publishing; `make publish-desktop`
 refreshes from already prepared `.build` bundles. Publication stages and validates
-both apps before replacing either, rolls back failures, and recovers an interrupted
-transaction on retry. For a disposable publication test, use
+both apps before replacing either. Before committing, it follows both Desktop
+shortcuts and checks that the executables and Info.plist files match the signed
+source bundles. A failure rolls back the pair. The next publication recovers an
+interrupted transaction. For a disposable publication test, use
 `python3 Scripts/publish_desktop_apps.py --home /absolute/temporary/home`.
-The existing individual `make app`, `make portrait-studio-app`, and launcher
-interfaces remain available for debug work.
+Package-only targets, explicit debug builds, tests, validation and the local
+launcher keep the existing Desktop release intact.
 
 `make desktop-release-test` tests rollback and collisions, then signs disposable
 Mach-O fixture apps and tests output overrides, icon tampering, and publication

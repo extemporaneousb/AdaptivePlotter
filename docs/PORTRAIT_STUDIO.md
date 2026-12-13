@@ -10,18 +10,20 @@ make marks, breed drawings from the same pool of strokes, then save and edit a w
 
 ```sh
 make portrait-studio-app
-make validate-portrait-studio-app
 ```
 
-These commands build and sign `.build/PortraitStudio.app` without launching it.
-Use `APP_CONFIGURATION=release` for an optimized build. The bundle identifier is
-`com.bullard.PortraitStudio`, version 0.1.0; it requires macOS 14 or later. Its
-Info.plist contains camera permission wording. Launch the signed bundle explicitly;
-the raw SwiftPM executable does not have that application identity.
+`make portrait-studio-app` builds and signs the optimized application pair,
+then refreshes and verifies the [Desktop shortcuts](../README.md#desktop-release).
+Quit both Desktop apps normally before updating. The command leaves them closed.
+For a local Studio-only debug build use `make portrait-studio-app APP_CONFIGURATION=debug`.
+`make validate-portrait-studio-app` checks a local bundle without publishing.
+To check the optimized configuration use `make validate-portrait-studio-app APP_CONFIGURATION=release`.
 
-Use the same `SWIFT_FLAGS` and configuration for custom scratch builds. Validation
-checks the local signature and exact source executable. `make release` refreshes
-the stable Desktop shortcuts described in the [README](../README.md#desktop-release).
+Use the same `SWIFT_FLAGS` and configuration for custom scratch builds. Local
+validation checks the signature and exact source executable. The bundle identifier
+is `com.bullard.PortraitStudio`, version 0.1.0, and it requires macOS 14 or later.
+Its Info.plist contains the camera permission wording. Launch the signed bundle
+explicitly. The raw SwiftPM executable lacks that application identity.
 
 Portrait Studio opens the following authoring library by default.
 
