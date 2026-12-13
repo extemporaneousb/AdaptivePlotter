@@ -156,9 +156,10 @@ struct PopulationLifecycleTests {
     #expect(migration.breeders.isEmpty)
     #expect(state.migrated)
     #expect(state.slot == 0)
-    #expect(state.reserve.isEmpty)
+    #expect(state.reserve == [initial.members[0]])
     #expect(state.sparseChoices == 0)
-    #expect(state.anchors == [migration.search.steps[0][0]])
+    #expect(state.anchors.first == migration.search.steps[0][0])
+    #expect(state.anchors.contains(initial.members[0]))
     #expect(Set(state.eligibleIDs) == Set([migration.search.members[0].id]))
     for step in migration.search.steps {
       #expect(step[0].lines != initial.members[0].lines)

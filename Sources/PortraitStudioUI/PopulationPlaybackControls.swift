@@ -5,36 +5,37 @@ struct PopulationPlaybackControls: View {
   let model: PortraitAuthoringModel
   @Bindable var workspace: PopulationWorkspace
   let train: () -> Void
-  let more: () -> Void
+  let browse: (_ removed: Bool) -> Void
 
   var body: some View {
-    let reserve = workspace.sheet?.record.search.reserve ?? []
-    let killed = workspace.review?.killed ?? []
-    let survivors = (workspace.members + reserve).filter { !killed.contains($0.id) }.count
+    let gallery = workspace.gallery
+    let survivors = gallery.count
     return VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
         if survivors == 0 {
           Label(model.isBusy ? "All killed · migrating" : "All killed · migration due", systemImage: "arrow.triangle.branch")
-        } else if workspace.sheet?.record.search.lineage?.migrated == true {
-          Text("Migrated · \(survivors) survivors")
         } else {
-          Text("\(survivors) \(survivors == 1 ? "survivor" : "survivors") · growing mating pool")
+          Text("Showing \(gallery.panel.count) of \(survivors) \(survivors == 1 ? "survivor" : "survivors")")
+            .monospacedDigit()
+          if workspace.sheet?.record.search.lineage?.migrated == true { Text("Migrated") }
         }
         Spacer()
-        if model.isBusy && workspace.playing {
-          ProgressView().controlSize(.small)
-          Text("Replacing one drawing…")
-        } else if let lineage = workspace.sheet?.record.search.lineage, !workspace.members.isEmpty {
-          Text("Updated \(lineage.slot + 1) · next \((lineage.slot + 1) % workspace.members.count + 1)")
-        } else {
-          Text("Next position 1")
+        if !gallery.more.isEmpty {
+          Button("Resample", systemImage: "shuffle") { workspace.resample() }
+            .help("Rotate other survivors into view without breeding or voting.")
+            .accessibilityIdentifier("population.resample")
+          Button("More drawings (\(gallery.more.count))", systemImage: "square.stack") { browse(false) }
+            .accessibilityIdentifier("population.reserve")
         }
-      }.font(.caption).foregroundStyle(.secondary)
+        if !gallery.removed.isEmpty {
+          Button("Removed (\(gallery.removed.count))", systemImage: "arrow.uturn.backward") { browse(true) }
+            .accessibilityIdentifier("population.removed")
+        }
+      }.font(.callout).foregroundStyle(.secondary).controlSize(.small).disabled(model.isBusy)
       HStack(spacing: 10) {
         Button("Train A/B", systemImage: "rectangle.split.2x1", action: train)
           .disabled(model.isBusy || survivors < 2).accessibilityIdentifier("population.compare")
-        Button("More drawings (\(reserve.count))", systemImage: "square.stack", action: more)
-          .disabled(model.isBusy || reserve.isEmpty).accessibilityIdentifier("population.reserve")
+        if model.isBusy && workspace.playing { ProgressView().controlSize(.small) }
         Spacer(minLength: 0)
         PopulationScoring(workspace: workspace).disabled(model.isBusy || workspace.playing)
       }

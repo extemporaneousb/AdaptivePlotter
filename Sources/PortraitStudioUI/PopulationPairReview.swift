@@ -25,6 +25,7 @@ struct PopulationPairReview<Preview: View>: View {
     let round: UUID
     let revision: Int
     let guide: Bool
+    let killed: Set<UUID>
   }
 
   private struct Clock: Equatable {
@@ -44,14 +45,14 @@ struct PopulationPairReview<Preview: View>: View {
     return VStack(spacing: 12) {
       HStack {
         Button("All drawings", systemImage: "chevron.left") {
-          model.population.pause()
+          session.dismiss(model)
           close()
         }.accessibilityIdentifier("population.allDrawings")
         Spacer()
         Text("Which drawing do you prefer?").font(.headline)
         Spacer()
         Button("Previous", systemImage: "arrow.uturn.backward") { session.restorePrevious(model) }
-          .disabled(session.previous == nil || (model.isBusy && !model.population.playing))
+          .disabled(!session.canRecall(model) || (model.isBusy && !model.population.playing))
           .accessibilityIdentifier("population.previousPair")
           .help("Recall the last question and hold it. A or B replaces an earlier preference.")
       }
@@ -93,12 +94,15 @@ struct PopulationPairReview<Preview: View>: View {
       }
       controls
     }
-    .task(id: Query(round: round, revision: session.revision, guide: model.population.guidePresented)) { await session.sample(model, round: round) }
+    .task(id: Query(round: round, revision: session.revision, guide: model.population.guidePresented,
+      killed: model.population.review?.killed ?? [])) {
+      await session.sample(model, round: round)
+    }
     .task(id: timer) {
       guard let timer else { return }
       await session.countdown(model, ticket: timer.ticket)
     }
-    .onDisappear { model.population.pause() }
+    .onDisappear { session.dismiss(model) }
   }
 
   private func questionHelp(_ pair: PopulationPairSession.Question) -> String {

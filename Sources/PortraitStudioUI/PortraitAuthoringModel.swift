@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import os
 import PlotterModel
 import PortraitArtists
 import PortraitCore
@@ -43,7 +44,8 @@ package final class PortraitAuthoringModel {
   }
   package func clearRecommendationFailure() { recommendationError = nil }
   @ObservationIgnored var generationRevision: UInt64 = 0
-  @ObservationIgnored var generationActive = false
+  // Navigation becomes available when the queued operation starts cancellable work.
+  var generationActive = false
   @ObservationIgnored var explorationAdmission: String?
   package private(set) var previews: [UUID: Data] = [:]
   package private(set) var rankingPreviews: [UUID: Data] = [:]
@@ -83,6 +85,7 @@ package final class PortraitAuthoringModel {
   @ObservationIgnored let renderer: PortraitAuthoringRenderer
   package let population: PopulationWorkspace
   @ObservationIgnored private var work: Task<Void, Never>?
+  @ObservationIgnored private var openingPortfolio = false
   @ObservationIgnored private var recoveryWork: Task<Void, Never>?
   @ObservationIgnored var rendering: Task<PortraitAuthoringRenderer.GeneratedCandidate, Error>?
   @ObservationIgnored var proposing: Task<[FlowArtistRecipe], Error>?
@@ -159,8 +162,13 @@ package final class PortraitAuthoringModel {
     return "All changes saved · revision \(document?.revision ?? 0)"
   }
 
-  package func open() async {
-    guard store == nil, !isBusy, !closed else { return }
+  package func open(forFraming: Bool = false) async {
+    // The window and its child views may request the same session on launch.
+    // Publishing a store alone doesn't mean the initial presentation is ready.
+    if openingPortfolio { await work?.value; return }
+    guard store == nil, !isBusy, acceptsChanges else { return }
+    openingPortfolio = true
+    defer { openingPortfolio = false }
     await perform("Opening portfolio…", autosave: false) {
       let store = FlowPortfolioStore(directory: self.directory, purpose: self.purpose,
         library: self.library, historyPolicy: self.historyPolicy)
@@ -168,7 +176,7 @@ package final class PortraitAuthoringModel {
       try await store.markInterruptedRounds()
       guard self.acceptsChanges else { return }
       self.store = store
-      try await self.refresh()
+      // A missing bookmarked original must not hide other photos’ generations.
       do {
         let history = try await store.populationHistory()
         self.population.rounds = history.summaries
@@ -177,7 +185,8 @@ package final class PortraitAuthoringModel {
           self.population.historyIssue = "\(history.unavailable) saved generations could not be read."
         }
       } catch { self.population.historyIssue = "Generation history unavailable. " + error.localizedDescription }
-      self.population.setup(self.committedAnalysisOptions)
+      try await self.refresh(includeRoundPreviews: !forFraming)
+      self.setupPhotoCrop()
       try await self.restoreRanking()
     }
   }
@@ -320,9 +329,8 @@ package final class PortraitAuthoringModel {
           _ = try await store.restoreSelectionIfUnchanged(lease); state.lease = nil
           throw CancellationError()
         }
-        document = failedSnapshot; sourceData = nil; loadedSourceHash = nil
-        program = nil; loadedProgramID = nil; candidateLoadError = nil
-        previews = [:]; previewKeys = [:]; state.lease = nil
+        publishUnavailablePhoto(failedSnapshot)
+        state.lease = nil
         throw FlowPortfolioError.invalid(error.localizedDescription)
       }
       // Capture/import/sidebar do not own a new route until complete load.
@@ -338,44 +346,78 @@ package final class PortraitAuthoringModel {
     state.lease = nil
     invalidateGeneration(includingAcquisition: false); regionPreviewPending = false; returnToEditing()
     photoSelectionRevision &+= 1; stage = .explore
-    population.setup(population.rounds.first(where: { $0.photo == reference })?.options ?? committedAnalysisOptions)
+    setupPhotoCrop()
     return reference
+  }
+
+  func setupPhotoCrop() {
+    let saved = currentPhotoRef.flatMap { photo in population.rounds.first { $0.photo == photo } }
+    population.setup(saved?.options ?? committedAnalysisOptions)
+  }
+
+  private func publishUnavailablePhoto(_ snapshot: FlowPortfolioSnapshot) {
+    document = snapshot; sourceData = nil; loadedSourceHash = nil
+    program = nil; loadedProgramID = nil; candidateLoadError = nil
+    previews = [:]; previewKeys = [:]
+    candidateUnavailableReasons = [:]; verifiedAvailabilityIDs = []
+    returnToEditing(); regionPreviewPending = false
+    setupPhotoCrop(); stage = .explore
   }
 
   @ObservationIgnored var photoSelectionRevision: UInt64 = 0
   package var currentPhotoRef: PhotoRef? { selectedSource?.photo }
+  package func hasLoadedPhoto(_ reference: PhotoRef) -> Bool {
+    currentPhotoRef == reference && sourceData != nil
+  }
   package var drawingLibrary: DrawingLibrary? { library ?? store?.library }
   @discardableResult package func selectPhoto(_ reference: PhotoRef, preservingPreviousPhotoOnFailure: Bool = false, isStillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
-    guard let store, !closed, !closing, !needsRecovery else { return "Recover or reopen Studio before opening this photo." }
+    let stale = "The Photo selection changed before opening completed."
+    guard !Task.isCancelled, isStillCurrent() else { return stale }
+    if store == nil || openingPortfolio {
+      let opening = beginPhotoAcquisition(isStillCurrent: isStillCurrent)
+      await open(forFraming: true)
+      guard !Task.isCancelled, photoAcquisitionOwnsPresentation(opening) else { return stale }
+    }
+    guard let store, acceptsChanges, !needsRecovery else { return error ?? "Recover or reopen Studio before opening this photo." }
     invalidateGeneration()
     if !preservingPreviousPhotoOnFailure { regionPreviewPending = false; returnToEditing() }
     photoSelectionRevision &+= 1
     // Freeze after this action's own invalidation. The window's route binding
     // revokes this same token for tabs, retained drawings and leave-and-return.
-    let intent = beginPhotoAcquisition(isStillCurrent: isStillCurrent)
+    // perform serializes durable work in its own task. Revoke only the caller's
+    // presentation on cancellation so an admitted selection can be rolled back.
+    let cancelled = OSAllocatedUnfairLock(initialState: false)
+    let intent = beginPhotoAcquisition(isStillCurrent: { !cancelled.withLock { $0 } && isStillCurrent() })
     let adoption = PhotoAdoptionState()
     var adopted: PhotoRef?
-    await perform("Opening photo…", isStillCurrent: { self.photoAcquisitionOwnsPresentation(intent) }, reconcile: {
-      if let lease = adoption.lease {
-        _ = try await store.restoreSelectionIfUnchanged(lease)
+    await withTaskCancellationHandler {
+      await perform("Opening photo…", isStillCurrent: { self.photoAcquisitionOwnsPresentation(intent) }, reconcile: {
+        if let lease = adoption.lease {
+          _ = try await store.restoreSelectionIfUnchanged(lease)
+        }
+      }, clearsRegionOnRecovery: !preservingPreviousPhotoOnFailure) {
+        guard self.acquisitionIsCurrent(intent) else { return }
+        _ = try await store.adoptExistingPhoto(reference, selecting: false)
+        guard self.acquisitionIsCurrent(intent) else { return }
+        adopted = try await self.adoptAcquiredPhoto(reference, intent: intent, state: adoption, clearingFailedPhoto: !preservingPreviousPhotoOnFailure)
       }
-    }, clearsRegionOnRecovery: !preservingPreviousPhotoOnFailure) {
-      guard self.acquisitionIsCurrent(intent) else { return }
-      _ = try await store.adoptExistingPhoto(reference, selecting: false)
-      guard self.acquisitionIsCurrent(intent) else { return }
-      adopted = try await self.adoptAcquiredPhoto(reference, intent: intent, state: adoption, clearingFailedPhoto: !preservingPreviousPhotoOnFailure)
+    } onCancel: {
+      cancelled.withLock { $0 = true }
     }
     if preservingPreviousPhotoOnFailure, adopted == nil { adoption.presentationAllowed = false }
-    guard photoAcquisitionOwnsPresentation(intent) else { return "The Photo selection changed before opening completed." }
+    guard !Task.isCancelled, photoAcquisitionOwnsPresentation(intent) else { return stale }
     if let error { return error }
-    guard currentPhotoRef == reference, sourceData != nil else { return "The exact Photo could not be opened for authoring." }
+    guard adopted == reference, hasLoadedPhoto(reference) else { return "The exact Photo could not be opened for authoring." }
     return nil
   }
   package func selectSource(_ id: UUID) async {
     invalidateGeneration(); regionPreviewPending = false; returnToEditing()
     photoSelectionRevision &+= 1
     guard let store else { return }
-    await perform("Opening photo…", autosave: false) { try await store.selectSource(id); try await self.refresh(); self.population.setup(self.committedAnalysisOptions); self.stage = .explore }
+    await perform("Opening photo…", autosave: false) {
+      try await store.selectSource(id); try await self.refresh()
+      self.setupPhotoCrop(); self.stage = .explore
+    }
   }
   package func selectRound(_ id: UUID) async {
     invalidateGeneration(); regionPreviewPending = false; returnToEditing(); photoSelectionRevision &+= 1
@@ -815,7 +857,7 @@ package final class PortraitAuthoringModel {
     recoveryWork = nil
     if work == nil { isBusy = false }
   }
-  func refresh(photoRevision: UInt64? = nil, atomicPresentation: Bool = false, prunedCandidateID: UUID? = nil, isStillCurrent: @MainActor () -> Bool = { true }) async throws {
+  func refresh(photoRevision: UInt64? = nil, atomicPresentation: Bool = false, includeRoundPreviews: Bool = true, prunedCandidateID: UUID? = nil, isStillCurrent: @MainActor () -> Bool = { true }) async throws {
     guard let store else { return }
     func assertCurrent() throws {
       guard !closed, isStillCurrent() else { throw CancellationError() }
@@ -831,18 +873,6 @@ package final class PortraitAuthoringModel {
     await publicationBarrier?(.snapshotRead(snapshot.currentRoundID)); try assertCurrent()
     let source = snapshot.sources.first { $0.id == snapshot.selectedSourceID }
     let candidate = snapshot.candidates.first { $0.id == snapshot.currentCandidateID }
-    if source?.image.sha256 != loadedSourceHash {
-      // Preserve the DX10 failed-open contract: the admitted new identity may
-      // remain unavailable, but it must never keep the preceding Photo's pixels
-      // or program if its subsequent exact asset read fails.
-      if !atomicPresentation {
-        document = snapshot; sourceData = nil; loadedSourceHash = nil
-        program = nil; loadedProgramID = nil
-      }
-    }
-    if candidate?.id != loadedProgramID {
-      if !atomicPresentation { document = snapshot; program = nil; loadedProgramID = nil; candidateLoadError = nil }
-    }
     let lastFit = snapshot.fits.last(where: \.hasCheckpoint)
     let activeFit = snapshot.fits.first { $0.id == snapshot.activeFitID }
     let nextFittedSnapshot = snapshot.trainingSnapshots.first { $0.id == lastFit?.snapshotID }
@@ -880,7 +910,16 @@ package final class PortraitAuthoringModel {
     var pixels = sourceData, sourceHash = loadedSourceHash
     if let source {
       if sourceHash != source.image.sha256 {
-        pixels = try await store.sourceData(source.id); try assertCurrent(); sourceHash = source.image.sha256
+        // Never expose a new Photo reference before its bytes are available.
+        // A failed explicit open still owns its unavailable identity. Atomic
+        // sidebar/import adoptions handle rollback in adoptAcquiredPhoto.
+        do { pixels = try await store.sourceData(source.id) }
+        catch {
+          try assertCurrent()
+          if !atomicPresentation { publishUnavailablePhoto(snapshot) }
+          throw error
+        }
+        try assertCurrent(); sourceHash = source.image.sha256
       }
     } else { pixels = nil; sourceHash = nil }
     var selectedProgram = program, programID = loadedProgramID, selectedProgramError = candidateLoadError
@@ -913,7 +952,7 @@ package final class PortraitAuthoringModel {
     let round = snapshot.rounds.first { $0.id == snapshot.currentRoundID }
     // Opening a photo leads to framing. Defer reading sibling previews until
     // the user actually opens the historical set.
-    let ids = atomicPresentation ? [] : round.map { $0.displayedCandidateIDs.isEmpty ? $0.candidateIDs : $0.displayedCandidateIDs } ?? []
+    let ids = atomicPresentation || !includeRoundPreviews ? [] : round.map { $0.displayedCandidateIDs.isEmpty ? $0.candidateIDs : $0.displayedCandidateIDs } ?? []
     let visibleIDs = Set(ids)
     let availabilityIDs = visibleIDs.union(candidate.map { [$0.id] } ?? [])
     let existing = prunedCandidateID != nil ? Set(verifiedAvailabilityIDs.filter {

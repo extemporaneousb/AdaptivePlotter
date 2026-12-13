@@ -19,6 +19,8 @@ package struct PortraitPhotoAcquisitionResult: Sendable {
   package static func capture(model: PortraitAuthoringModel,
     isStillCurrent: @escaping @MainActor () -> Bool = { true },
     capture: @MainActor () async -> PortraitPhoto?) async -> PortraitPhotoAcquisitionResult {
+    await model.open(forFraming: true)
+    guard !Task.isCancelled, isStillCurrent(), model.acceptsChanges else { return .init() }
     let intent = model.beginPhotoAcquisition(isStillCurrent: isStillCurrent)
     guard let photo = await capture() else { return .init() }
     if Task.isCancelled, model.acquisitionIsCurrent(intent) { model.invalidatePhotoAcquisition() }
@@ -35,6 +37,8 @@ package struct PortraitPhotoAcquisitionResult: Sendable {
     },
     loadCollection: @escaping @Sendable (URL) async throws -> FlowPhotoCollection = { try await PortraitPhotoAcquisition.loadCollection($0) },
     isCollection: (URL) -> Bool = { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) async -> PortraitPhotoAcquisitionResult {
+    await model.open(forFraming: true)
+    guard !Task.isCancelled, isStillCurrent(), model.acceptsChanges else { return .init() }
     let intent = model.beginPhotoAcquisition(isStillCurrent: isStillCurrent)
     let urls = await pick(multiple)
     var result = PortraitPhotoAcquisitionResult(presentationIsCurrent: { model.photoAcquisitionOwnsPresentation(intent) })

@@ -137,7 +137,11 @@ process/log/XML/refusal artifacts and scope are in
 
 ## Build a portfolio
 
-1. Click a photo in **Drawing**. Choose **Face**, **Whole photo** or **Custom**.
+1. Click a photo in **Drawing**. You can open an original with zero drawings.
+   The image appears as soon as it decodes. Framing and generation become
+   available when analysis finishes. If the original is unavailable, use
+   **Retry photo** after restoring it, or choose another photo.
+   Choose **Face**, **Whole photo** or **Custom**.
    Drag a new rectangle, move it from inside or resize a corner. **Previous** shows
    thumbnails of that exact photo's earlier crops, including older Flow sessions,
    with their background setting. The draft stays local until generation. Without a
@@ -150,27 +154,24 @@ process/log/XML/refusal artifacts and scope are in
    unavailable, choose a native study. **Facial detail** and **Feature lines**
    need usable face regions. They start with matched pairs that change only
    strokes classified in one region. Whole strokes may cross its boundary.
-3. **Generate population** saves the exact crop and shared line bank. The visible
-   positions are a viewport into a growing population, not the whole mating pool.
-   Each card has **Kill**, or **Undo kill** while killed. No positive selection is
-   required to start. A displaced live drawing remains eligible for breeding;
-   **More drawings** opens these specimens for inspection, Kill, Undo kill and
-   Save. The expanded studies also retain additional native founders
-   there from the initial population. Killed specimens do not breed. Killing the
-   last survivor automatically
-   introduces one migrant from the same cached crop bank. It does not reanalyze
-   the photo or restart the whole visible panel.
-4. **Evolve** replaces exactly one position immediately, beginning with position 1.
-   Further ticks visit 2, 3 and so on, then wrap after the available positions.
-   The changed card is marked **Updated**; the status shows the next position and
-   survivor count. Other visible drawings retain their identities and geometry.
-   Two surviving individuals can mate; with one survivor, mutation operates on
-   that specimen. Sources are sampled from all survivors, including older displaced
-   individuals. **Pause** preserves progress. **Resume** continues at the next
-   position; **Step** makes one replacement and remains paused. Choose **Manual**
-   or an interval of 1, 3, 6 or 10 seconds. A run pauses at the displayed step limit.
-   **History** reopens earlier population states. For a review-only archive,
-   **Crop** starts a checked population from its frame.
+3. **Generate population** saves the exact crop and shared line bank. The gallery
+   shows up to six survivors. **Kill** removes a drawing from the gallery, future
+   comparisons and breeding. Another survivor takes its place if one is available.
+   Otherwise the gallery shrinks. **Removed** lists the rejected drawings.
+   **Undo kill** puts a drawing back in view and restores any earlier preference.
+   A saved copy in the Library survives a kill. Killing the last survivor requests
+   one new drawing from the same crop bank. If that fails, undo a kill or try **Step**.
+4. **More drawings** shows the other survivors. **Resample** rotates them into
+   the gallery without creating a generation or recording feedback. Both actions
+   pause playback. **Evolve** adds one drawing immediately and then one per tick.
+   The new drawing is marked **Updated**. Each birth fills a vacancy or rotates
+   one card out of view. All survivors remain eligible to mate, including those
+   outside the gallery. One survivor can mutate alone. **Pause** preserves progress.
+   **Resume** continues the run. **Step** adds one drawing and stays paused.
+   Choose **Manual** or an interval of 1, 3, 6 or 10 seconds. A run pauses at the
+   displayed step limit. **History** reopens a saved generation in its stored order
+   with rejected drawings filtered out. Resampling is local to the current view.
+   For a review-only archive, **Crop** starts a checked population from its frame.
 5. **Train A/B** asks which drawing you prefer. Choose a drawing or press **A**
    or **B**. Both stay eligible. **Skip** or Space retires the question without
    training. With no response, a new question appears after 10, 20 or 30 seconds.
@@ -179,8 +180,9 @@ process/log/XML/refusal artifacts and scope are in
    last question and holds it for inspection or correction. Answering restarts
    rotation. Skipping a recalled question leaves its earlier answer intact.
    **Evolve on timeout** also breeds one drawing per timeout up to the run limit.
-   Entering review during playback enables this option. When all distinct pairs
-   have been answered or skipped, review can request a birth to continue.
+   Entering review during playback enables this option. Answering or skipping
+   the last distinct pair can request a birth to continue. Reopening a fully
+   reviewed generation alone never triggers a birth.
    **Compare source** lets you judge a scored drawing against its fixed original.
 6. The training row shows eligible examples, informative comparisons, the
    smoothed preference for denser drawings when available, and the scoring policy
@@ -576,7 +578,9 @@ search with its ordered viewport, additional founders, fixed founder references,
 scores' component metrics, seed and actual contributing source IDs. Completed
 32-member reserve blocks are separate assets, while the search retains the tail.
 This avoids serializing the complete historical roster into every search asset.
-Kills and saved
+Rejected drawings keep their IDs and geometry in the stored roster after
+displacement or migration. This preserves Undo and lets the engine exclude their
+stroke sets from future births. Only live IDs enter the parent sampler. Saved
 Drawing links persist across births. Children reference the same pool. A branch
 records which review event IDs existed when it was created. Only the selected
 pool needs to be opened.
@@ -609,9 +613,13 @@ python3 Scripts/summarize_population_trace.py "$trial"/population-*.jsonl
 ```
 
 Each traced process writes a private JSON Lines file. Founders and births log
-round, previous round, root, seed, visible IDs, parents, family, ink, coverage,
-stroke counts, distinct visible stroke IDs, selected sources, scored rounds and
-available scores. Positions are zero-based. Questions log ordered IDs. Timeouts
+round, previous round, root, seed, stored slot IDs, parents, family, ink,
+coverage, stroke counts, distinct stroke IDs, selected sources, scored rounds
+and available scores. Positions are zero-based. The original generation metrics
+describe the frozen slots. Separate **panel** events give the ordered live IDs,
+distinct stroke count and whether the operator resampled. The summary records
+these under each round’s **panels** and counts resamples separately from births
+and judgments. Questions log ordered IDs. Timeouts
 are separate from decisions. Decisions include the resulting fit when available.
 An automated step cannot create a preference. The trace omits photo bytes, names
 and path coordinates. It still contains judgments, identifiers and model weights.

@@ -48,7 +48,7 @@ actor PopulationTrace {
     var previous, root: UUID?
     var study, seed, vote: String?
     var depth, position, rounds, eligible, distinctStrokes, observations, comparisons, recommendedRounds: Int?
-    var automatic, migrated, matched: Bool?
+    var automatic, migrated, matched, resampled: Bool?
     var targets: [UUID]?
     var drawings: [Specimen]?
     var weights: [String: Double]?
@@ -82,6 +82,15 @@ actor PopulationTrace {
     event.eligible = search.lineage?.eligibleIDs.count ?? search.population.count
     event.distinctStrokes = Set(search.members.flatMap(\.lines)).count
     event.drawings = search.members.map { Specimen($0, fit: fit) }
+    append(event)
+  }
+
+  func panel(_ members: [PopulationMember], round: UUID, resampled: Bool = false) {
+    guard url != nil, !failed else { return }
+    var event = Event("panel", round: round)
+    event.targets = members.map(\.id)
+    event.resampled = resampled
+    event.distinctStrokes = Set(members.flatMap(\.lines)).count
     append(event)
   }
 

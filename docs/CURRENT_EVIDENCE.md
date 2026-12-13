@@ -8,6 +8,57 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Portrait Studio gallery and photo opening, 2026-12-13
+
+The following regressions are separate from the artist and evolution work below.
+They use disposable libraries, generated images and synthetic populations. The
+native shell test starts from a bookmarked original with no drawings, checks
+that the crop canvas has pixels, then exercises Generate, A/B, Kill, Removed,
+Undo, playback and Save. The tests establish software behavior only.
+
+| # | Failure corrected | Regression case |
+| --- | --- | --- |
+| 1 | Kill left a rejected drawing in its visible slot. | S · productionShellControls |
+| 2 | The reserve included rejected cards and could leave a live replacement hidden. | G · backfill |
+| 3 | Displacing a killed drawing lost the member needed for Undo. | G · savedGallery |
+| 4 | Undo kill erased a preference recorded before the rejection. | G · undoAcrossRounds |
+| 5 | A stale comparison could train on a rejected drawing after Kill. | G · savedGallery |
+| 6 | A rejected drawing could still be saved as a new Library revision. | G · savedGallery |
+| 7 | Selecting an original before portfolio initialization completed could fail. | O · coldPhotoSelection |
+| 8 | A launch-time import could run before storage was ready. | O · coldImport |
+| 9 | Restoration could publish the photo identity ahead of the image bytes. | O · atomicInitialPresentation |
+| 10 | The sidebar could stay disabled after generation became cancellable. | O · navigationReactsWhenWorkBecomesCancellable |
+| 11 | An obsolete photo request could cancel the newer selection and drop a pending region. | O · supersededSelectionIsInert |
+| 12 | Cancelling a sidebar open after persistence could leave the selected source out of sync with the route. | O · cancelledSidebarOpenRestoresSelection |
+| 13 | A missing or mismatched bookmark could incorrectly require autosave recovery. | O · missingPhotoDoesNotBlockStudio |
+| 14 | Cold launch failed to restore the last population crop. | O · savedCropAndSingleSelection |
+| 15 | Opening another photo’s generation published the route twice. | O · savedCropAndSingleSelection |
+| 16 | Failure to read an adopted original left the previous population selected. | O · unavailablePhotoDropsPreviousPopulation |
+| 17 | A restored drawing bookmark could prevent Booth from loading its original. | O · destinationRouting |
+| 18 | Explicitly choosing the same original retained stale drawing and input filters. | O · destinationRouting |
+| 19 | A crop task that saw missing bytes never restarted when the same photo became available. | P · sourceArrival |
+| 20 | First display of the original waited for face and background analysis. | P · earlyPreview |
+| 21 | Generate could run before the selected photo’s frame was ready. | P · sourceArrival |
+| 22 | Choosing Custom on a full-frame face crop reverted to Whole photo. | P · wholeFaceToCustom |
+| 23 | Overlapping resize handles selected the first corner instead of the nearest one. | P · nearestCorner |
+| 24 | Resizing jumped to the pointer and moved the opposite corner at the size limit. | P · pinnedCorner |
+| 25 | A drag could continue across image replacement, read-only mode or a viewport resize. | P · interruptedGesture |
+| 26 | Entering a fully reviewed generation could silently breed a drawing. | A · exhaustedEntry |
+| 27 | A same-generation kill could leave a stale pair on screen or in Previous. | A · killedDuringReview |
+| 28 | A cancelled timeout could still launch a birth. | A · cancelledAdvance |
+| 29 | A queued choice could be recorded after the review closed. | A · cancelledAdvance |
+| 30 | The matched question cadence drifted as timed-out questions returned. | A · matchedCadence |
+| 31 | Controlled pairs could replay previously judged strokes under different IDs. | A · controlledAliases |
+
+Test sources are [S, native shell](../Tests/PortraitStudioTests/PortraitStudioShellTests.swift),
+[G, live gallery](../Tests/PortraitStudioTests/PopulationGalleryTests.swift),
+[O, photo selection](../Tests/PortraitStudioTests/PhotoOpeningRegressionTests.swift),
+[P, preview and crop](../Tests/PortraitStudioTests/PhotoPreviewRegressionTests.swift)
+and [A, pair review](../Tests/PortraitStudioTests/PairSessionRegressionTests.swift).
+The gallery rotation test also checks full coverage of a reserve that does
+not divide evenly into six-card pages. See [Portrait Studio](PORTRAIT_STUDIO.md)
+for resampling and trace semantics.
+
 ## Portrait Studio artist and evolution fixes, 2026-12-13
 
 These are software defects identified by code review and the corresponding

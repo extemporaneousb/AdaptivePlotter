@@ -360,7 +360,9 @@ extension PortraitPopulationTests {
     #expect(next.search.steps.allSatisfy { step in
       !step[1].parents.isEmpty && Set(step[1].parents).isSubset(of: nextLine)
     })
-    #expect(next.search.lineage?.reserve == [anchor])
+    #expect(next.search.lineage?.reserve == [anchor, initial.search.members[1]])
+    #expect(next.review.killed.contains(initial.search.members[1].id))
+    #expect(next.search.lineage?.eligibleIDs.contains(initial.search.members[1].id) == false)
     #expect(next.review.events.isEmpty)
     await model.judgePopulation(.preferFirst, targets: [anchor.id, next.search.members[1].id])
     #expect(model.population.review?.events.last?.targets == [anchor.id, next.search.members[1].id])

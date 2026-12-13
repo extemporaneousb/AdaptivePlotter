@@ -103,19 +103,23 @@ package struct PortraitAuthoringSidebar: View {
   }
 
   package func openPhoto(_ reference: PhotoRef) async {
-    if await model.selectPhoto(reference, preservingPreviousPhotoOnFailure: true) == nil, model.currentPhotoRef == reference { photoSelected(reference) }
+    guard await model.selectPhoto(reference, preservingPreviousPhotoOnFailure: true) == nil,
+      !Task.isCancelled, model.hasLoadedPhoto(reference) else { return }
+    photoSelected(reference)
   }
   package func openPopulation(_ generation: PopulationSummary) async {
     // Keep the route and the source in sync even if the saved pool fails
     // verification. The new photo remains usable for a fresh population.
-    if model.currentPhotoRef != generation.photo {
+    guard !Task.isCancelled else { return }
+    let switching = !model.hasLoadedPhoto(generation.photo)
+    if switching {
       guard await model.selectPhoto(generation.photo, preservingPreviousPhotoOnFailure: true) == nil,
-        !Task.isCancelled, model.currentPhotoRef == generation.photo else { return }
+        !Task.isCancelled, model.hasLoadedPhoto(generation.photo) else { return }
       photoSelected(generation.photo)
     }
     guard await model.openPopulation(generation.id, photo: generation.photo), !Task.isCancelled,
       model.currentPhotoRef == generation.photo, model.population.selectedID == generation.id else { return }
-    photoSelected(generation.photo)
+    if !switching { photoSelected(generation.photo) }
   }
   package func openRound(_ round: FlowPortfolioRound) async {
     let intent = model.generationIntentRevision &+ 1

@@ -5,7 +5,7 @@ import Observation
 import PortraitArtists
 import PortraitCore
 import PortraitLibrary
-import PortraitStudioUI
+@testable import PortraitStudioUI
 import PlotterRuntime
 import PlotterModel
 import PlotterTestSupport
@@ -133,8 +133,13 @@ struct PortraitStudioShellTests {
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
     let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
-    await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(29), title: "Photo 29")
-    let photo = try #require(model.currentPhotoRef)
+    // A cold window must load a library-only photo without pre-opening the model.
+    let bytes = FlowAuthoringFixture.image(29)
+    let imported = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(),
+      capturedAt: nil, importedAt: Date())
+    try await library.commitRecords([], closure: .init(photo: imported))
+    let photo = imported.reference
+    #expect(model.currentPhotoRef == nil && model.sourceData == nil)
     #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
     // Exercise the window's real AppStorage route. A closure-only Binding in
     // this host has no view owning its state, so it never invalidates the pane.
@@ -175,8 +180,10 @@ struct PortraitStudioShellTests {
     try press("portraitStudio.destination.drawing", in: window)
     try #require(await wait {
       self.button("population.generate", in: window)?.isAccessibilityEnabled() == true
-        && self.views(host.view).contains { $0 is PortraitPhotoRegionNSView }
-    })
+        && self.views(host.view).contains { ($0 as? PortraitPhotoRegionNSView)?.image != nil }
+    }, "The restored original must have pixels before Generate is available. \(diagnostic(window))")
+    #expect(model.sourceData == bytes && model.currentPhotoRef == photo)
+    #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
     #expect(!owner.cameraIsRunning && !owner.isCapturing && owner.selectedDeviceID == nil)
     #expect(model.population.rounds.isEmpty)
     try snapshot(host.view, name: "studio-production-crop.png")
@@ -215,7 +222,26 @@ struct PortraitStudioShellTests {
       !model.isBusy && model.population.review?.labels[members[2].id] == .reject
         && self.button("population.evolve", in: window)?.isAccessibilityEnabled() == true
     })
+    try #require(await wait {
+      self.button("population.reject.2", in: window) == nil &&
+        self.button("population.removed", in: window)?.isAccessibilityEnabled() == true
+    })
+    #expect(model.population.gallery.panel == members.filter { $0.id != members[2].id })
     try snapshot(host.view, name: "studio-production-judged.png")
+    try press("population.removed", in: window)
+    let undo = "population.undo." + members[2].id.uuidString
+    try #require(await wait { self.button(undo, in: window)?.isAccessibilityEnabled() == true })
+    try snapshot(host.view, name: "studio-production-removed.png")
+    try press(undo, in: window)
+    try #require(await wait {
+      !model.isBusy && self.button("population.reject.2", in: window)?.isAccessibilityEnabled() == true
+    })
+    #expect(model.population.gallery.panel == members && model.population.selectedID == first)
+    try press("population.reject.2", in: window)
+    try #require(await wait {
+      !model.isBusy && self.button("population.reject.2", in: window) == nil &&
+        self.button("population.evolve", in: window)?.isAccessibilityEnabled() == true
+    })
     try press("population.evolve", in: window)
     let didEvolve = await wait(timeout: .seconds(60)) {
       !model.isBusy && model.population.rounds.first?.previous == first
@@ -237,7 +263,25 @@ struct PortraitStudioShellTests {
     #expect(recorded == 0)
     let retained = try await library.drawings(in: .photo(photo)).entries.count
     #expect(retained == 0)
+    #expect(model.population.gallery.panel.count == 6)
+    #expect(model.population.gallery.removed == [members[2]])
+    #expect(button("population.reject.2", in: window) == nil)
     try snapshot(host.view, name: "studio-production-evolved.png")
+    try press("population.step", in: window)
+    try #require(await wait(timeout: .seconds(60)) {
+      !model.isBusy && self.button("population.resample", in: window)?.isAccessibilityEnabled() == true
+    }, "\(model.error ?? diagnostic(window))")
+    let beforeSample = model.population.gallery.panel
+    let generation = model.population.selectedID
+    try press("population.resample", in: window)
+    try #require(await wait {
+      model.population.gallery.panel != beforeSample &&
+        self.button("population.save.0", in: window)?.isAccessibilityEnabled() == true
+    })
+    #expect(model.population.selectedID == generation)
+    #expect(model.population.review?.events.isEmpty == true)
+    #expect(!model.population.gallery.panel.contains(members[2]))
+    try snapshot(host.view, name: "studio-production-resampled.png")
     try press("population.save.0", in: window)
     let savedReady = await wait(timeout: .seconds(20)) {
       selectedDrawing() != nil && owner.sketches.selected?.reference == selectedDrawing()

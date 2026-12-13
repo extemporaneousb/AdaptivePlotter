@@ -72,6 +72,7 @@ struct PortraitStudioAuthoringWindow: View {
   @State private var browserModel: DrawingLibraryBrowserModel
   @State private var browsedDrawing: DrawingLibraryEntry?
   @State private var routeEpoch: UInt64 = 0
+  @State private var sessionOpened = false
   @State private var sending = false
   @AppStorage("PortraitStudio.destination.v1") private var savedDestination = ""
   private var destination: PortraitStudioDestination {
@@ -79,21 +80,22 @@ struct PortraitStudioAuthoringWindow: View {
   }
   private var destinationBinding: Binding<PortraitStudioDestination> {
     Binding(get: { destination }, set: { next in
-      authoring.invalidatePhotoAcquisition(); routeEpoch &+= 1; savedDestination = next.rawValue
-      route.wrappedValue.workspace = next == .photos ? .library : .drawingStudio
-      if next != .photos, (next == .booth || route.wrappedValue.drawing == nil), let ref = route.wrappedValue.photo,
-        authoring.currentPhotoRef != ref {
-        let epoch = routeEpoch
-        Task {
-          _ = await authoring.selectPhoto(ref, isStillCurrent: { routeEpoch == epoch && route.wrappedValue.photo == ref })
-        }
+      if next == destination {
+        if !authoring.isBusy, let ref = route.wrappedValue.photoForAuthoring(in: next),
+          !authoring.hasLoadedPhoto(ref) { routeEpoch &+= 1 }
+        return
       }
+      savedDestination = next.rawValue
+      route.wrappedValue.workspace = next == .photos ? .library : .drawingStudio
     })
   }
   @AppStorage("PortraitStudio.libraryRoute.v1") private var savedRoute = Data()
   private let routeOverride: Binding<DrawingLibraryRoute>?
   private var route: Binding<DrawingLibraryRoute> {
     Binding(get: { routeOverride?.wrappedValue ?? .restored(savedRoute) }, set: { next in
+      // Saving the first photo creates a bookmark. Keep the active tab instead
+      // of reinterpreting its new bookmark as a legacy Photos destination.
+      if savedDestination.isEmpty { savedDestination = destination.rawValue }
       authoring.invalidatePhotoAcquisition(); routeEpoch &+= 1
       if let routeOverride { routeOverride.wrappedValue = next } else { savedRoute = next.encoded }
     })
@@ -137,15 +139,15 @@ struct PortraitStudioAuthoringWindow: View {
   }
   private func openPhoto(_ ref: PhotoRef) async -> String? {
     let openingWorkspace = route.wrappedValue.workspace, epoch = routeEpoch
-    await authoring.open()
+    await authoring.open(forFraming: true)
     guard routeEpoch == epoch, route.wrappedValue.photo == ref, route.wrappedValue.workspace == openingWorkspace else { return "The Library selection changed." }
     let failure = await authoring.selectPhoto(ref, isStillCurrent: {
       routeEpoch == epoch && route.wrappedValue.photo == ref && route.wrappedValue.workspace == openingWorkspace
     })
     guard routeEpoch == epoch, route.wrappedValue.photo == ref, route.wrappedValue.workspace == openingWorkspace else { return "The Library selection changed." }
     if let failure { return failure }
-    guard authoring.currentPhotoRef == ref, authoring.error == nil else { return authoring.error ?? "The exact Photo is unavailable for authoring." }
-    route.wrappedValue.drawing = nil
+    guard authoring.hasLoadedPhoto(ref), authoring.error == nil else { return authoring.error ?? "The exact Photo is unavailable for authoring." }
+    route.wrappedValue.focusPhoto(ref)
     destinationBinding.wrappedValue = .drawing
     return nil
   }
@@ -199,7 +201,7 @@ struct PortraitStudioAuthoringWindow: View {
     let result = await PortraitPhotoAcquisition.importPhotos(model: authoring, multiple: multiple, isStillCurrent: current)
     guard current(), result.presentationIsCurrent() else { return }
     if let reference = result.adopted {
-      route.wrappedValue.selectPhoto(reference)
+      route.wrappedValue.focusPhoto(reference)
       destinationBinding.wrappedValue = .drawing
     }
     libraryError = result.failures.isEmpty ? nil : result.failures.joined(separator: "\n")
@@ -223,10 +225,7 @@ struct PortraitStudioAuthoringWindow: View {
   private var drawingWorkspace: some View {
     HSplitView {
       PortraitAuthoringSidebar(model: authoring, photoSelected: { reference in
-        var selection = route.wrappedValue
-        selection.selectPhoto(reference)
-        selection.drawing = nil
-        route.wrappedValue = selection
+        route.wrappedValue.focusPhoto(reference)
       }, retainedDrawing: route.wrappedValue.drawing,
         retainedPhoto: route.wrappedValue.drawing == nil ? nil : route.wrappedValue.photo,
         retainedName: { browserModel.editedName(of: $0) },
@@ -238,9 +237,18 @@ struct PortraitStudioAuthoringWindow: View {
         .frame(minWidth: 280, idealWidth: 340, maxWidth: 440)
       if showsRetainedDrawing {
         drawingBrowser(detailOnly: true)
-      } else if route.wrappedValue.photo != nil && authoring.currentPhotoRef != route.wrappedValue.photo {
-        ContentUnavailableView("Opening the selected photo", systemImage: "photo", description: Text(authoring.error ?? "Loading the exact source before authoring."))
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if let ref = route.wrappedValue.photo, !authoring.hasLoadedPhoto(ref) {
+        ContentUnavailableView {
+          Label(authoring.error == nil ? "Opening the selected photo" : "Photo unavailable", systemImage: "photo")
+        } description: {
+          Text(authoring.error ?? "Loading the original photo.")
+        } actions: {
+          if authoring.needsRecovery {
+            Button("Recover autosave") { Task { await authoring.recoverAutosave() } }.disabled(authoring.isBusy)
+          } else if sessionOpened, !authoring.isBusy, authoring.error != nil {
+            Button("Retry photo") { routeEpoch &+= 1 }.accessibilityIdentifier("portraitStudio.retryPhoto")
+          }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if route.wrappedValue.photo == nil {
         ContentUnavailableView("Choose a photo", systemImage: "photo", description: authoring.error.map { Text($0) })
           .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -263,13 +271,14 @@ struct PortraitStudioAuthoringWindow: View {
       Divider()
       if destination == .booth {
         PortraitStudioBooth(model: authoring, camera: acquisition,
-          showsSource: route.wrappedValue.photo != nil && authoring.currentPhotoRef == route.wrappedValue.photo,
+          showsSource: route.wrappedValue.photo.map(authoring.hasLoadedPhoto) == true,
           showsCaptureLight: showsCaptureLight, presentationIsCurrent: {
             destination == .booth
           }, photoSelected: { ref in
           if destination == .booth { route.wrappedValue.selectPhoto(ref) }
         }) {
-          route.wrappedValue.drawing = nil; destinationBinding.wrappedValue = .drawing
+          route.wrappedValue.focusPhoto(authoring.currentPhotoRef)
+          destinationBinding.wrappedValue = .drawing
         }
       } else if destination == .photos { drawingBrowser }
       else { drawingWorkspace }
@@ -288,7 +297,18 @@ struct PortraitStudioAuthoringWindow: View {
       canImport: !authoring.isBusy && !authoring.needsRecovery, canExport: canSendToPlotter,
       importPhotos: { multiple in Task { await importPhotos(multiple: multiple) } }, export: { Task { await exportSelected() } }))
     .onChange(of: route.wrappedValue.photo) { _, _ in libraryError = nil }
+    // Restore only the current destination's original. A tab switch during
+    // initialization supersedes the launch bookmark, including a cleared photo.
+    .task(id: sessionOpened ? routeEpoch : nil) { [epoch = routeEpoch, ready = sessionOpened] in
+      guard ready, !Task.isCancelled, routeEpoch == epoch,
+        let ref = route.wrappedValue.photoForAuthoring(in: destination),
+        !authoring.hasLoadedPhoto(ref) else { return }
+      _ = await authoring.selectPhoto(ref, isStillCurrent: {
+        routeEpoch == epoch && route.wrappedValue.photoForAuthoring(in: destination) == ref
+      })
+    }
     .task {
+      let launchEpoch = routeEpoch
       delegate.authoring = authoring
       installDocumentHandling()
       delegate.restorePortfolioWindow = {
@@ -297,13 +317,13 @@ struct PortraitStudioAuthoringWindow: View {
       }
       do { try await library.open() }
       catch { libraryError = "Drawing Library unavailable: " + error.localizedDescription }
-      await authoring.open()
-      if route.wrappedValue.drawing == nil, let ref = route.wrappedValue.photo {
-        let epoch = routeEpoch
-        _ = await authoring.selectPhoto(ref, isStillCurrent: { routeEpoch == epoch && route.wrappedValue.photo == ref })
-      } else if route.wrappedValue.drawing == nil, let ref = authoring.currentPhotoRef {
+      await authoring.open(forFraming: true)
+      guard !Task.isCancelled else { return }
+      if launchEpoch == routeEpoch, route.wrappedValue.drawing == nil, route.wrappedValue.photo == nil,
+        let ref = authoring.currentPhotoRef {
         route.wrappedValue.selectPhoto(ref)
       }
+      sessionOpened = true
       while !Task.isCancelled {
         await delegate.recoverDestinationRequests()
         try? await Task.sleep(for: .seconds(1))

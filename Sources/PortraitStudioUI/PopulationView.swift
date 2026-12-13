@@ -10,8 +10,10 @@ struct PopulationView: View {
   @State private var detail: UUID?
   @State private var comparing: UUID?
   @State private var evolveDuringReview = false
-  @State private var parentComparison: Int?
-  @State private var showReserve = false
+  @State private var parentComparison: UUID?
+  @State private var cropPreview = PopulationCropPreview()
+  private enum Collection { case more, removed }
+  @State private var collection: Collection?
 
   private var history: [PopulationSummary] { workspace.rounds.filter { $0.photo == model.currentPhotoRef } }
   private var historicalSets: [FlowPortfolioRound] {
@@ -22,7 +24,7 @@ struct PopulationView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       HStack(spacing: 12) {
-        if let sheet = workspace.sheet {
+        if let sheet = workspace.sheet, sheet.record.summary.photo == model.currentPhotoRef {
           Button { model.newPopulation() } label: {
             Label("Crop", systemImage: "crop")
           }.disabled(model.isBusy).accessibilityIdentifier("population.crop")
@@ -85,13 +87,24 @@ struct PopulationView: View {
       if let store = model.store, model.currentPhotoRef != nil { await workspace.refreshTraining(from: store, photo: model.currentPhotoRef) }
     }
     .onDisappear { workspace.stopClock() }
-    .onChange(of: workspace.openRevision) { _, _ in comparing = nil }
-    .onChange(of: workspace.selectedID) { _, _ in detail = nil; parentComparison = nil; showReserve = false }
+    .onChange(of: workspace.openRevision) { _, _ in comparing = nil; resetInspection() }
+    .onChange(of: workspace.selectedID) { _, _ in resetInspection() }
+    .onChange(of: workspace.review?.killed) { _, killed in
+      if let detail, killed?.contains(detail) == true { self.detail = nil; parentComparison = nil }
+      if collection == .more && workspace.gallery.more.isEmpty { collection = nil }
+      if collection == .removed && workspace.gallery.removed.isEmpty { collection = nil }
+    }
     .overlay {
       if model.isBusy && workspace.working != nil && !workspace.playing {
         ProgressView(model.progress).padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
       }
     }
+  }
+
+  private func resetInspection() {
+    detail = nil
+    parentComparison = nil
+    collection = nil
   }
 
   private struct TrainingInput: Equatable {
@@ -107,8 +120,9 @@ struct PopulationView: View {
   }
 
   private var setup: some View {
-    HStack(alignment: .top, spacing: 20) {
-      PopulationCropView(model: model, options: $workspace.options, previous: history.map(\.options))
+    let photo = model.currentPhotoRef
+    return HStack(alignment: .top, spacing: 20) {
+      PopulationCropView(model: model, options: $workspace.options, previous: history.map(\.options), preview: cropPreview)
         .frame(minWidth: 352, maxWidth: .infinity, maxHeight: .infinity)
       Divider()
       VStack(alignment: .leading, spacing: 10) {
@@ -152,11 +166,15 @@ struct PopulationView: View {
         }
         Divider()
         Button {
-          Task { await model.generatePopulation() }
+          performIfCurrent(round: nil) {
+            guard photo == model.currentPhotoRef, cropPreview.isReady(for: model) else { return }
+            await model.generatePopulation()
+          }
         } label: {
           Label("Generate population", systemImage: "square.grid.3x2.fill")
             .frame(maxWidth: .infinity)
         }.buttonStyle(.borderedProminent).controlSize(.large)
+          .disabled(!cropPreview.isReady(for: model))
           .accessibilityIdentifier("population.generate")
         if let recent = history.first {
           Button("Resume last generation", systemImage: "arrow.counterclockwise") {
@@ -169,22 +187,25 @@ struct PopulationView: View {
 
   @ViewBuilder private func gallery(_ sheet: PopulationSheet) -> some View {
     let search = sheet.record.search
+    let cards = workspace.gallery.panel
+    let killed = workspace.review?.killed ?? []
     if comparing == sheet.record.summary.root {
       PopulationPairReview(model: model, sheet: sheet, evolving: evolveDuringReview, close: { comparing = nil }) {
         printView(sheet, member: $0)
       }.id(sheet.record.summary.root)
-    } else if let target = parentComparison, search.members.indices.contains(target),
-      let source = sheet.record.search.reference(for: search.members[target]), source.id != search.members[target].id {
-      comparison(sheet, index: target, against: source)
-    } else if let member = search.population.first(where: { $0.id == detail }) {
+    } else if let target = search.population.first(where: { $0.id == parentComparison }),
+      let source = search.reference(for: target), source.id != target.id,
+      !killed.contains(target.id), !killed.contains(source.id) {
+      comparison(sheet, target: target, against: source)
+    } else if let member = search.population.first(where: { $0.id == detail }), !killed.contains(member.id) {
       HStack {
-        Button(showReserve ? "More drawings" : "All drawings", systemImage: "chevron.left") { detail = nil }
+        Button(collection == .more ? "More drawings" : "All drawings", systemImage: "chevron.left") { detail = nil }
         Spacer()
         Text(member.name).font(.headline)
         if !sheet.record.pool.isHistorical, let source = sheet.record.search.reference(for: member), source.id != member.id,
-          let target = search.members.firstIndex(where: { $0.id == member.id }) {
+          !killed.contains(source.id) {
           Button("Compare source", systemImage: "rectangle.split.2x1") {
-            parentComparison = target
+            parentComparison = member.id
           }.disabled(model.isBusy).accessibilityIdentifier("population.compareParent")
         }
         Spacer()
@@ -201,14 +222,14 @@ struct PopulationView: View {
         }
       }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
       specimen(sheet, member: member, large: true)
-    } else if showReserve {
-      reserveGallery(sheet)
+    } else if let collection {
+      otherDrawings(sheet, removed: collection == .removed)
     } else {
       HStack {
         if sheet.record.pool.isHistorical {
           Text("Use Crop to start a new population with checked lines.").foregroundStyle(.secondary)
-        } else if let slot = search.lineage?.slot, search.members.indices.contains(slot),
-          let source = sheet.record.search.reference(for: search.members[slot]), source.id != search.members[slot].id {
+        } else if let slot = cards.firstIndex(where: { $0.id == workspace.gallery.updated }),
+          let source = search.reference(for: cards[slot]), source.id != cards[slot].id {
           Text("Position \(slot + 1) · strokes removed / added vs. \(source.name)")
             .font(.callout).foregroundStyle(.secondary).lineLimit(1)
         } else {
@@ -224,16 +245,21 @@ struct PopulationView: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       GeometryReader { geometry in
-        let paired = search.study.paired
+        let paired = search.study.paired && cards == search.members
         let columns = paired || geometry.size.width < 720 ? 2 : 3
-        let rows = (search.members.count + columns - 1) / columns
+        let rows = max(1, (cards.count + columns - 1) / columns)
         let height = max(205, floor((geometry.size.height - 14 * CGFloat(rows - 1)) / CGFloat(rows)))
         ScrollView {
           LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns), spacing: 14) {
-            ForEach(search.members.indices, id: \.self) { index in
-              specimen(sheet, member: search.members[index], large: false).frame(height: height)
+            ForEach(cards) { card in
+              specimen(sheet, member: card, large: false).frame(height: height)
             }
           }.padding(.horizontal, 2)
+        }.overlay {
+          if cards.isEmpty {
+            ContentUnavailableView("No survivors", systemImage: "square.stack",
+              description: Text(model.isBusy ? "Preparing a new drawing…" : "Undo a kill in Removed or use Step to bring in a new drawing."))
+          }
         }
       }
       if !sheet.record.pool.isHistorical {
@@ -241,28 +267,38 @@ struct PopulationView: View {
           evolveDuringReview = workspace.playing
           workspace.pause()
           comparing = sheet.record.summary.root
-        }, more: {
+        }, browse: { removed in
           workspace.pause()
-          showReserve = true
+          collection = removed ? .removed : .more
         })
       }
     }
   }
 
-  private func reserveGallery(_ sheet: PopulationSheet) -> some View {
-    let reserve = sheet.record.search.reserve
+  private func otherDrawings(_ sheet: PopulationSheet, removed: Bool) -> some View {
+    let reserve = removed ? workspace.gallery.removed : workspace.gallery.more
     return VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Button("Current positions", systemImage: "chevron.left") { showReserve = false }
-        Text("More drawings · \(reserve.count)").font(.headline)
+        Button("Back to gallery", systemImage: "chevron.left") { collection = nil }
+        Text((removed ? "Removed" : "More drawings") + " · \(reserve.count)").font(.headline)
         Spacer()
       }
-      Text("Other founders and earlier drawings can mate until killed.")
+      Text(removed ? "These drawings are excluded from breeding. Undo a kill to return a drawing to the gallery." : "These drawings are also eligible to breed.")
         .font(.callout).foregroundStyle(.secondary)
       ScrollView {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) {
           ForEach(reserve) { member in
-            specimen(sheet, member: member, large: false).frame(height: 260)
+            if removed {
+              VStack(alignment: .leading, spacing: 8) {
+                printView(sheet, member: member)
+                Text(member.name).font(.headline).lineLimit(1)
+                Button("Undo kill", systemImage: "arrow.uturn.backward") {
+                  judge(.clear, member.id, in: sheet.record.summary.id)
+                }.disabled(model.isBusy).accessibilityIdentifier("population.undo.\(member.id.uuidString)")
+              }.frame(height: 260)
+            } else {
+              specimen(sheet, member: member, large: false).frame(height: 260)
+            }
           }
         }.padding(.horizontal, 2)
       }
@@ -279,10 +315,10 @@ struct PopulationView: View {
   }
 
   private func specimen(_ sheet: PopulationSheet, member: PopulationMember, large: Bool) -> some View {
-    let slot = sheet.record.search.members.firstIndex(where: { $0.id == member.id })
-    let identifier = slot.map(String.init) ?? member.id.uuidString
-    let updated = slot != nil && sheet.record.search.lineage?.slot == slot
-    let label = workspace.review?.labels[member.id]
+    let slot = workspace.gallery.panel.firstIndex(where: { $0.id == member.id })
+    let original = sheet.record.search.members.firstIndex(where: { $0.id == member.id })
+    let identifier = original.map(String.init) ?? member.id.uuidString
+    let updated = slot != nil && workspace.gallery.updated == member.id
     let saved = workspace.review?.savedDrawing(for: member.id) != nil
     return VStack(alignment: .leading, spacing: 8) {
       Button { workspace.pause(); detail = large ? nil : member.id } label: {
@@ -295,8 +331,8 @@ struct PopulationView: View {
             }
           }
           .overlay {
-            RoundedRectangle(cornerRadius: 9).strokeBorder(label == .reject ? Color.orange : updated ? Color.accentColor : Color.secondary.opacity(0.24),
-              lineWidth: label == .reject || updated ? 2.5 : 1)
+            RoundedRectangle(cornerRadius: 9).strokeBorder(updated ? Color.accentColor : Color.secondary.opacity(0.24),
+              lineWidth: updated ? 2.5 : 1)
           }
       }.buttonStyle(.plain).disabled(model.isBusy).accessibilityLabel("Inspect " + member.name)
         .accessibilityIdentifier("population.inspect.\(identifier)")
@@ -313,15 +349,14 @@ struct PopulationView: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       HStack(spacing: 8) {
-        Button(label == .reject ? "Undo kill" : "Kill", systemImage: label == .reject ? "arrow.uturn.backward" : "xmark") {
-          judge(label == .reject ? .clear : .reject, [member.id])
-        }.tint(label == .reject ? .orange : nil)
-          .help(label == .reject ? "Return this drawing to the survivors" : "Exclude this drawing from breeding")
+        Button("Kill", systemImage: "xmark") {
+          judge(.reject, member.id, in: sheet.record.summary.id)
+        }.help("Remove this drawing from the gallery and breeding. Undo in Removed.")
           .disabled(model.isBusy || sheet.record.pool.isHistorical)
           .accessibilityIdentifier("population.reject.\(identifier)")
         Spacer()
         Button(saved ? "Open" : "Save", systemImage: saved ? "arrow.up.right" : "square.and.arrow.down") {
-          Task {
+          performIfCurrent(round: sheet.record.summary.id) {
             if let ref = await model.savePopulationMember(member.id) {
               showDrawing(sheet.record.summary.photo, ref)
             }
@@ -348,18 +383,29 @@ struct PopulationView: View {
     }.background(.white).clipShape(RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
   }
 
-  private func judge(_ vote: PopulationVote, _ ids: [UUID]) {
-    workspace.pause()
-    Task { await model.judgePopulation(vote, targets: ids) }
+  // Navigation can run between a button press and its MainActor task.
+  // A return to the same generation is a different presentation.
+  private func performIfCurrent(round: UUID?, _ operation: @escaping @MainActor () async -> Void) {
+    let opening = workspace.openRevision, intent = model.photoPresentationRevision
+    Task {
+      guard workspace.openRevision == opening, model.photoPresentationRevision == intent,
+        round == workspace.selectedID, model.stage == .explore else { return }
+      await operation()
+    }
   }
 
-  private func comparison(_ sheet: PopulationSheet, index: Int, against source: PopulationMember) -> some View {
-    let members = sheet.record.search.members
-    let shown = [source, members[index]]
+  private func judge(_ vote: PopulationVote, _ id: UUID, in round: UUID) {
+    performIfCurrent(round: round) {
+      guard (workspace.review?.killed.contains(id) == true) == (vote == .clear) else { return }
+      await model.judgePopulation(vote, targets: [id])
+    }
+  }
+
+  private func comparison(_ sheet: PopulationSheet, target: PopulationMember, against source: PopulationMember) -> some View {
+    let shown = [source, target]
     func answer(_ vote: PopulationVote) {
       let opening = sheet.record.summary.id
-      Task {
-        guard opening == workspace.selectedID else { return }
+      performIfCurrent(round: opening) {
         await model.judgePopulation(vote, targets: shown.map(\.id))
         guard opening == workspace.selectedID, model.error == nil else { return }
         parentComparison = nil; detail = nil
@@ -367,9 +413,11 @@ struct PopulationView: View {
     }
     return VStack(spacing: 14) {
       HStack {
-        Button("All drawings", systemImage: "chevron.left") { parentComparison = nil; detail = nil }
+        Button(collection == .more ? "More drawings" : "All drawings", systemImage: "chevron.left") {
+          parentComparison = nil; detail = nil
+        }
         Spacer()
-        Text("Source / " + change(sheet, member: members[index])).monospacedDigit()
+        Text("Source / " + change(sheet, member: target)).monospacedDigit()
       }
       Text(sheet.record.search.study.question).font(.headline)
       HStack(spacing: 14) {

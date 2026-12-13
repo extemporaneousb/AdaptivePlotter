@@ -177,7 +177,7 @@ struct PopulationFitnessRegressionTests {
     #expect(lineage.migrated)
     #expect(lineage.anchors.contains(a))
     #expect(lineage.eligibleIDs == [migrant.members[0].id])
-    let next = try engine.birth(after: migrant, killed: [migrant.members[0].id], rounds: 0, sparseChoices: 0)
+    let next = try engine.birth(after: migrant, killed: [migrant.members[0].id, a.id], rounds: 0, sparseChoices: 0)
     #expect(next.breeders == [b.id])
     #expect(next.search.members[1].anchorIDs == [a.id])
   }

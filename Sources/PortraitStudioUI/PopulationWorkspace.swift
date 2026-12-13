@@ -113,7 +113,20 @@ package final class PopulationWorkspace {
   var openRevision: UInt64 = 0
   package var retentionRevision: UInt64 = 0
   package var selectedID: UUID? { sheet?.record.summary.id }
-  package var review: PopulationReview?
+  var gallery = PopulationGallery()
+  package var review: PopulationReview? {
+    didSet {
+      guard let review, review.round == oldValue?.round, let record = sheet?.record,
+        !record.pool.isHistorical, review.killed != oldValue?.killed else { return }
+      if record.search.reserve.isEmpty {
+        // Undo restores the original side and position of a controlled pair.
+        gallery.display(record.search, killed: review.killed, continuing: false)
+      } else {
+        gallery.reconcile(killed: review.killed)
+      }
+    }
+  }
+  /// Stored positions remain stable for breeding, history and controlled pairs.
   package var members: [PopulationMember] { sheet?.record.search.members ?? [] }
   package let worker: PortraitAuthoringRenderer
   var sheet: PopulationSheet?
@@ -121,17 +134,29 @@ package final class PopulationWorkspace {
 
   init(worker: PortraitAuthoringRenderer) { self.worker = worker }
 
+  func resample() {
+    guard let round = selectedID, !gallery.more.isEmpty else { return }
+    pause()
+    gallery.resample()
+    let cards = gallery.panel
+    Task { await PopulationTrace.shared.panel(cards, round: round, resampled: true) }
+  }
+
   func setup(_ options: PortraitAnalysisOptions) {
     stopClock()
     openRevision &+= 1
     sheet = nil
     review = nil
+    gallery = PopulationGallery()
     self.options = options
   }
 
-  func display(_ next: PopulationSheet) {
+  func display(_ next: PopulationSheet, followingBirth: Bool = false) {
+    let continuing = followingBirth && selectedID != nil && next.record.summary.previous == selectedID
     sheet = next
     review = next.record.review
+    gallery.display(next.record.search, killed: next.record.pool.isHistorical ? [] : next.record.review.killed,
+      continuing: continuing)
     options = next.record.summary.options
     study = next.record.search.study
     remember(next.record.summary)
@@ -163,7 +188,7 @@ extension PortraitAuthoringModel {
     let width = strokeStyle.nominalLineWidth
     let options = population.options, study = population.study, rounds = population.requestedRounds
     let worker = population.worker, learn = population.adaptive || population.usePreference
-    await runPopulation(photo: photo, clockID: clockID, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
+    await runPopulation(photo: photo, clockID: clockID, followingBirth: evolving, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
       try await worker.population(photo: photo, data: data, options: options, study: study,
         rounds: rounds, learn: learn, parent: parent, store: store, seed: seed, width: width, automatic: automatic)
     }
@@ -185,7 +210,7 @@ extension PortraitAuthoringModel {
     return published && currentPhotoRef == photo && population.selectedID == id && error == nil && !Task.isCancelled
   }
 
-  @discardableResult private func runPopulation(photo: PhotoRef, clockID: UUID? = nil, status: String,
+  @discardableResult private func runPopulation(photo: PhotoRef, clockID: UUID? = nil, followingBirth: Bool = false, status: String,
     operation: @escaping @Sendable () async throws -> PopulationSheet) async -> Bool {
     var published = false
     invalidateGeneration(includingAcquisition: clockID == nil)
@@ -210,8 +235,9 @@ extension PortraitAuthoringModel {
         self.population.remember(output.record.summary)
         return
       }
-      self.population.display(output)
+      self.population.display(output, followingBirth: followingBirth)
       published = true
+      await PopulationTrace.shared.panel(self.population.gallery.panel, round: output.record.summary.id)
     }
     return published && current()
   }
@@ -223,12 +249,20 @@ extension PortraitAuthoringModel {
       Set(targets).count == targets.count,
       targets.allSatisfy({ id in record.search.reviewable.contains { $0.id == id } }) else { return }
     population.pause()
-    let event = PopulationDecision(vote, targets)
-    await perform("Saving your judgment…") {
+    let killed = record.review.killed
+    if vote == .reject || vote == .neither {
+      guard targets.allSatisfy({ id in record.search.population.contains { $0.id == id } }) else { return }
+    }
+    guard vote == .clear || Set(targets).isDisjoint(with: killed) else { return }
+    let event = PopulationDecision(vote, targets, undoKill: vote == .clear && killed.contains(targets[0]))
+    await perform("Saving your judgment…", replayAfterPartialCommit: true) {
       let next = try await store.recordDecision(event, in: record)
       if self.population.selectedID == next.round { self.population.review = next }
       await self.population.refreshTraining(from: store, photo: self.currentPhotoRef)
       await PopulationTrace.shared.vote(event, round: record.summary.id, fit: self.population.training)
+      if self.population.selectedID == next.round, killed != next.killed {
+        await PopulationTrace.shared.panel(self.population.gallery.panel, round: next.round)
+      }
     }
     if error == nil, population.selectedID == record.summary.id,
        vote == .reject || vote == .neither, let review = population.review,
@@ -243,6 +277,7 @@ extension PortraitAuthoringModel {
       let member = record.search.population.first(where: { $0.id == id }) else { return nil }
     population.stopClock()
     if let saved = record.review.savedDrawing(for: id) { return saved }
+    guard !record.review.killed.contains(id) else { return nil }
     guard !record.pool.isHistorical, record.pool.fieldWidth == strokeStyle.nominalLineWidth else {
       error = PopulationError.archived.localizedDescription
       return nil
@@ -267,7 +302,7 @@ extension PortraitAuthoringModel {
       if self.population.selectedID == next.round { self.population.review = next }
       saved = prepared.reference
     }
-    guard intent == photoPresentationRevision, population.selectedID == record.summary.id, acceptsChanges else { return nil }
+    guard intent == photoPresentationRevision, population.selectedID == record.summary.id, acceptsChanges, error == nil else { return nil }
     return saved
   }
 }

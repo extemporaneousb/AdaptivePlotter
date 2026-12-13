@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import PortraitArtists
 import PortraitCore
 import PortraitLibrary
@@ -34,6 +35,15 @@ package enum PopulationCrop: Hashable {
     }
   }
 
+  // A full-size manual region means Whole photo, including when a generous
+  // automatic face margin happened to cover every pixel.
+  static func customRegion(startingAt region: PortraitNormalizedRegion?) -> PortraitNormalizedRegion {
+    guard let region = region?.bounded, region.width < 1 || region.height < 1 else {
+      return .init(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+    }
+    return region
+  }
+
   /// Newest population choices first, then this photo's Flow history across
   /// authoring aliases. Repeated generations at identical framing share a row.
   package static func history(photo: PhotoRef, document: FlowPortfolioSnapshot?,
@@ -48,16 +58,119 @@ package enum PopulationCrop: Hashable {
   }
 }
 
+/// Decode and analysis share a single oriented image. A photo can be selected
+/// before its bytes arrive, so a photo reference alone is not a load identity.
+@MainActor @Observable
+final class PopulationCropPreview {
+  struct Request: Equatable {
+    let photo: PhotoRef?
+    let hasData: Bool
+
+    init(photo: PhotoRef?, data: Data?) {
+      self.photo = photo
+      hasData = data != nil
+    }
+
+    @MainActor init(_ model: PortraitAuthoringModel) {
+      self.init(photo: model.currentPhotoRef, data: model.sourceData)
+    }
+  }
+
+  struct CropFrame {
+    let photo: PhotoRef
+    let pixels: CGImage
+    let image: NSImage
+    let face: PortraitAnalysisCrop?
+    let hasMask: Bool
+    init(photo: PhotoRef, source: PortraitSourcePreparation) {
+      self.photo = photo
+      pixels = source.image
+      image = NSImage(cgImage: source.image, size: .zero)
+      face = source.faceAnalysis.boundingBox
+      hasMask = source.personMask.image != nil
+    }
+    func region(_ options: PortraitAnalysisOptions) -> PortraitNormalizedRegion? {
+      PopulationCrop(options).region(face: face, width: pixels.width, height: pixels.height)
+    }
+    func thumbnail(_ options: PortraitAnalysisOptions) -> NSImage {
+      guard let region = region(options) else { return image }
+      let rect = PortraitPhotoRegionGeometry.display(region, in: CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
+      guard let crop = pixels.cropping(to: rect.integral) else { return image }
+      return NSImage(cgImage: crop, size: .zero)
+    }
+  }
+
+  enum Phase {
+    case preparing, analyzing(NSImage), ready(CropFrame), failed(String)
+  }
+  private var request: Request?
+  private var phase = Phase.preparing
+  @ObservationIgnored private var active: UUID?
+
+  func phase(for requested: Request) -> Phase {
+    request == requested ? phase : .preparing
+  }
+
+  func isReady(for model: PortraitAuthoringModel) -> Bool {
+    if case .ready = phase(for: Request(model)) { return true }
+    return false
+  }
+
+  func load(photo: PhotoRef?, data: Data?, cache: PortraitFlowPreparationCache) async {
+    guard !Task.isCancelled else { return }
+    let requested = Request(photo: photo, data: data)
+    if case .ready = phase(for: requested) { return }
+    let ticket = UUID()
+    active = ticket
+    defer { if active == ticket { active = nil } }
+    request = requested
+    phase = .preparing
+    guard let photo, let data else {
+      phase = .failed("Open an available original to choose its crop.")
+      return
+    }
+    do {
+      let source = try await cache.preparedSource(data: data) { [weak self] image in
+        Task { @MainActor in
+          guard let self, self.active == ticket else { return }
+          self.phase = .analyzing(NSImage(cgImage: image, size: .zero))
+        }
+      }
+      guard !Task.isCancelled, active == ticket else { return }
+      phase = .ready(CropFrame(photo: photo, source: source))
+    } catch {
+      guard !Task.isCancelled, active == ticket else { return }
+      phase = .failed(error.localizedDescription)
+    }
+  }
+}
+
 /// The crop is a draft. No drawing or preference is written as the user drags.
 /// This view takes its image, detected bounds and mask from the same preparation
 /// used by the population worker, including the same EXIF orientation.
+@MainActor
 struct PopulationCropView: View {
   let model: PortraitAuthoringModel
   @Binding var options: PortraitAnalysisOptions
   let previous: [PortraitAnalysisOptions]
-  @State private var frame: CropFrame?
-  @State private var failure: String?
+  @State private var preview: PopulationCropPreview
   @State private var showingHistory = false
+  @State private var attempt = 0
+
+  init(model: PortraitAuthoringModel, options: Binding<PortraitAnalysisOptions>,
+    previous: [PortraitAnalysisOptions], preview: PopulationCropPreview? = nil) {
+    self.model = model
+    _options = options
+    self.previous = previous
+    _preview = State(initialValue: preview ?? PopulationCropPreview())
+  }
+
+  private typealias CropFrame = PopulationCropPreview.CropFrame
+  private var request: PopulationCropPreview.Request { .init(model) }
+  private var frame: CropFrame? {
+    if case .ready(let frame) = preview.phase(for: request) { return frame }
+    return nil
+  }
 
   private enum Mode { case face, whole, custom }
 
@@ -68,7 +181,7 @@ struct PopulationCropView: View {
           Text("Face").tag(Mode.face)
           Text("Whole photo").tag(Mode.whole)
           Text("Custom").tag(Mode.custom)
-        }.labelsHidden().pickerStyle(.segmented)
+        }.labelsHidden().pickerStyle(.segmented).disabled(frame == nil)
           .accessibilityIdentifier("population.crop.mode")
         Button("Previous", systemImage: "clock.arrow.circlepath") { showingHistory = true }
           .help("Choose a previous crop and background setting for this photo.")
@@ -79,12 +192,22 @@ struct PopulationCropView: View {
           }
       }
       Group {
-        if let frame, frame.photo == model.currentPhotoRef {
+        switch preview.phase(for: request) {
+        case .ready(let frame):
           PortraitPhotoRegionView(image: frame.image, region: region(in: frame), selectionOnly: false, changed: {})
             .id(frame.photo)
-        } else if let failure {
-          ContentUnavailableView("Photo unavailable", systemImage: "photo", description: Text(failure))
-        } else { ProgressView("Preparing photo…") }
+        case .analyzing(let image):
+          Image(nsImage: image).resizable().scaledToFit()
+        case .failed(let failure):
+          ContentUnavailableView {
+            Label("Photo unavailable", systemImage: "photo")
+          } description: {
+            Text(failure)
+          } actions: {
+            if request.hasData { Button("Retry") { attempt += 1 } }
+          }
+        case .preparing: ProgressView("Opening photo…")
+        }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 10))
       HStack(spacing: 8) {
@@ -94,10 +217,15 @@ struct PopulationCropView: View {
           } else {
             Text("Drag to frame or resize.").foregroundStyle(.secondary)
           }
+        } else if case .analyzing = preview.phase(for: request) {
+          Text("Finding face and background…").foregroundStyle(.secondary)
         }
         Spacer(minLength: 0)
-        Toggle("Draw background", isOn: Binding(get: { !options.removeBackground }, set: { options.removeBackground = !$0 }))
-          .toggleStyle(.switch).controlSize(.small)
+        Toggle("Draw background", isOn: Binding(get: { !options.removeBackground }, set: { [request] value in
+          guard request == self.request, frame != nil else { return }
+          options.removeBackground = !value
+        }))
+          .toggleStyle(.switch).controlSize(.small).disabled(frame == nil)
           .accessibilityIdentifier("population.crop.background")
       }.font(.callout)
       if options.removeBackground, frame?.hasMask == false {
@@ -105,21 +233,27 @@ struct PopulationCropView: View {
           .font(.caption).foregroundStyle(.secondary)
       }
     }
-    .task(id: model.currentPhotoRef) { await prepare() }
+    .task(id: request) {
+      showingHistory = false
+      await preview.load(photo: model.currentPhotoRef, data: model.sourceData, cache: model.population.worker.preparationCache)
+    }
+    .id(attempt)
   }
 
   private var mode: Binding<Mode> {
-    Binding(get: {
+    let current = request
+    return Binding(get: {
       switch PopulationCrop(options) {
       case .whole: .whole
       case .face: .face
       case .custom: .custom
       }
     }, set: { value in
+      guard current == request, frame != nil else { return }
       var next = options
       next.cropToFace = value == .face
       next.manualRegion = value == .custom
-        ? frame?.region(options) ?? .init(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        ? PopulationCrop.customRegion(startingAt: frame?.region(options))
         : nil
       options = next
     })
@@ -127,28 +261,12 @@ struct PopulationCropView: View {
 
   private func region(in frame: CropFrame) -> Binding<PortraitNormalizedRegion?> {
     Binding(get: { frame.region(options) }, set: { value in
-      guard model.currentPhotoRef == frame.photo else { return }
+      guard self.frame?.photo == frame.photo else { return }
       var next = options
       next.manualRegion = value?.bounded
       next.cropToFace = false
       options = next
     })
-  }
-
-  private func prepare() async {
-    frame = nil; failure = nil; showingHistory = false
-    guard let photo = model.currentPhotoRef, let data = model.sourceData else {
-      failure = "Open an available original to choose its crop."
-      return
-    }
-    do {
-      let source = try await model.population.worker.preparedSource(data: data)
-      guard !Task.isCancelled, photo == model.currentPhotoRef else { return }
-      frame = CropFrame(photo: photo, source: source)
-    } catch {
-      guard !Task.isCancelled, photo == model.currentPhotoRef else { return }
-      failure = error.localizedDescription
-    }
   }
 
   private func cropHistory(_ frame: CropFrame) -> some View {
@@ -162,7 +280,7 @@ struct PopulationCropView: View {
           LazyVStack(spacing: 4) {
             ForEach(history, id: \.self) { prior in
               Button {
-                guard frame.photo == model.currentPhotoRef else { return }
+                guard self.frame?.photo == frame.photo else { return }
                 options = prior
                 showingHistory = false
               } label: {
@@ -192,30 +310,6 @@ struct PopulationCropView: View {
     case .whole: "Whole photo"
     case .face(let margin): "Face · \(Int((margin * 100).rounded()))% margin"
     case .custom(let region): "Custom · \(Int((region.width * 100).rounded())) × \(Int((region.height * 100).rounded()))%"
-    }
-  }
-
-  private struct CropFrame {
-    let photo: PhotoRef
-    let pixels: CGImage
-    let image: NSImage
-    let face: PortraitAnalysisCrop?
-    let hasMask: Bool
-    init(photo: PhotoRef, source: PortraitSourcePreparation) {
-      self.photo = photo
-      pixels = source.image
-      image = NSImage(cgImage: source.image, size: .zero)
-      face = source.faceAnalysis.boundingBox
-      hasMask = source.personMask.image != nil
-    }
-    func region(_ options: PortraitAnalysisOptions) -> PortraitNormalizedRegion? {
-      PopulationCrop(options).region(face: face, width: pixels.width, height: pixels.height)
-    }
-    func thumbnail(_ options: PortraitAnalysisOptions) -> NSImage {
-      guard let region = region(options) else { return image }
-      let rect = PortraitPhotoRegionGeometry.display(region, in: CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
-      guard let crop = pixels.cropping(to: rect.integral) else { return image }
-      return NSImage(cgImage: crop, size: .zero)
     }
   }
 }

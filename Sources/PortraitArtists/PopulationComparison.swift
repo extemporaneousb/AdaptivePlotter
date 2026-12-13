@@ -8,6 +8,11 @@ package enum PopulationComparison {
     return a.metrics.family == b.metrics.family && upper * 10 <= lower * 11
   }
 
+  package struct Question: Sendable {
+    package let a, b: PopulationMember
+    package let controlled: Bool
+  }
+
   private struct Pair: Hashable {
     let a, b: Int
     init(_ x: Int, _ y: Int) { a = min(x, y); b = max(x, y) }
@@ -15,6 +20,13 @@ package enum PopulationComparison {
 
   package static func pair(from candidates: [PopulationMember], excluding seen: Set<Set<UUID>>,
     preference: PortraitPreference?, seed: UInt64, seekMatch: Bool = false) -> [PopulationMember] {
+    guard let result = question(from: candidates, controls: [], excluding: seen, preference: preference,
+      seed: seed, seekMatch: seekMatch) else { return [] }
+    return [result.a, result.b]
+  }
+
+  package static func question(from candidates: [PopulationMember], controls: [PopulationMember],
+    excluding seen: Set<Set<UUID>>, preference: PortraitPreference?, seed: UInt64, seekMatch: Bool) -> Question? {
     var members = [PopulationMember](), representative = [[Int]: Int](), occurrence = [UUID: Int]()
     for member in candidates where !member.lines.isEmpty && occurrence[member.id] == nil {
       if let existing = representative[member.lines] { occurrence[member.id] = existing }
@@ -25,7 +37,7 @@ package enum PopulationComparison {
       }
     }
     let n = members.count
-    guard n > 1 else { return [] }
+    guard n > 1 else { return nil }
     // Different occurrence IDs of identical ink must not recycle the same
     // comparison. Resolve all currently known aliases before counting usage.
     var used = Set<Pair>(), degree = [Int](repeating: 0, count: n)
@@ -36,8 +48,21 @@ package enum PopulationComparison {
         if used.insert(pair).inserted { degree[pair.a] += 1; degree[pair.b] += 1 }
       }
     }
-    guard degree.contains(where: { $0 < n - 1 }) else { return [] }
+    guard degree.contains(where: { $0 < n - 1 }) else { return nil }
     var random = PopulationRandom(state: seed)
+    // Group the original adjacent control slots before testing eligibility.
+    // Filtering them first would move an unrelated drawing into a killed slot.
+    // Use the same ink aliases as free questions to honor earlier comparisons.
+    if controls.count >= 2 {
+      var starts = Array(stride(from: 0, to: controls.count - 1, by: 2))
+      random.shuffle(&starts)
+      for i in starts {
+        let a = controls[i], b = controls[i + 1]
+        guard let first = occurrence[a.id], let second = occurrence[b.id], first != second,
+          !used.contains(Pair(first, second)) else { continue }
+        return random.pick(2) == 0 ? Question(a: a, b: b, controlled: true) : Question(a: b, b: a, controlled: true)
+      }
+    }
     let explore = random.pick(5) == 0
     let model = preference.flatMap { $0.isTrained ? $0 : nil }
     let features = members.map { $0.metrics.features }
@@ -128,13 +153,13 @@ package enum PopulationComparison {
       let information = explore ? contrast : uncertainty * (0.05 + contrast)
       return information / sqrt(1 + Double(degree[pair.a] + degree[pair.b]))
     }
-    guard var best = questions.first else { return [] }
+    guard var best = questions.first else { return nil }
     var bestValue = value(best)
     for question in questions.dropFirst() {
       let score = value(question)
       if score > bestValue { best = question; bestValue = score }
     }
-    let result = [members[best.a], members[best.b]]
-    return random.pick(2) == 0 ? result : Array(result.reversed())
+    let a = members[best.a], b = members[best.b]
+    return random.pick(2) == 0 ? Question(a: a, b: b, controlled: false) : Question(a: b, b: a, controlled: false)
   }
 }

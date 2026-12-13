@@ -24,17 +24,15 @@ extension PortraitEvolution {
     for member in live where member.anchorIDs == nil && known.insert(member.id).inserted {
       roots.append(member)
     }
+    // A rejection hides a specimen. Keep its identity and stroke set in
+    // history for undo and duplicate exclusion, even across migration.
+    reserve.append(panel[slot])
     var result: PopulationSearch
     var chosen = [PopulationMember]()
     if live.isEmpty {
       result = try migrate(incumbents: panel, slot: slot, rounds: rounds, reserve: reservedInk, study: study)
-      // A killed specimen can still be restored from a visible slot. Preserve
-      // its fixed references so Undo never strands an orphaned descendant.
-      let retainedIDs = Set(result.members.flatMap { $0.anchorIDs ?? [] })
-      roots = [result.steps[0][slot]] + roots.filter { retainedIDs.contains($0.id) }
-      reserve.removeAll()
+      roots.append(result.steps[0][slot])
     } else {
-      if !killed.contains(panel[slot].id) { reserve.append(panel[slot]) }
       // Draw without replacement. Prefer an unlike mark vocabulary for
       // the second source but do not make all same-style matings impossible.
       var found: PopulationSearch?

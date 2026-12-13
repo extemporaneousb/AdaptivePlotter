@@ -5,7 +5,7 @@ import PortraitArtists
 /// Oriented original coordinates, top-left origin. Letterboxing never enters the region.
 package enum PortraitPhotoRegionGeometry {
   package static func imageRect(image: CGSize, viewport: CGSize) -> CGRect {
-    guard image.width > 0, image.height > 0 else { return .zero }
+    guard image.width > 0, image.height > 0, viewport.width > 0, viewport.height > 0 else { return .zero }
     let scale = min(viewport.width / image.width, viewport.height / image.height)
     let size = CGSize(width: image.width * scale, height: image.height * scale)
     return CGRect(x: (viewport.width - size.width) / 2, y: (viewport.height - size.height) / 2, width: size.width, height: size.height)
@@ -29,16 +29,23 @@ package struct PortraitPhotoRegionView: NSViewRepresentable {
 }
 
 package final class PortraitPhotoRegionNSView: NSView {
-  package var image: NSImage?
+  package var image: NSImage? {
+    didSet { if image !== oldValue { drag = nil } }
+  }
   package var region: PortraitNormalizedRegion?
-  package var selectionOnly = false
+  package var selectionOnly = false {
+    didSet { if selectionOnly { drag = nil } }
+  }
   var canEdit = true {
-    didSet { if !canEdit { origin = nil; original = nil } }
+    didSet { if !canEdit { drag = nil } }
   }
   package var changed: ((PortraitNormalizedRegion) -> Void)?
-  private var origin: CGPoint?
-  private var original: PortraitNormalizedRegion?
-  private var handle = 0
+  private enum Action {
+    case create
+    case move(PortraitNormalizedRegion)
+    case resize(PortraitNormalizedRegion, left: Bool, top: Bool)
+  }
+  private var drag: (origin: CGPoint, fit: CGRect, action: Action)?
   override package var isFlipped: Bool { true }
   override package var acceptsFirstResponder: Bool { true }
   override package init(frame: NSRect) {
@@ -72,36 +79,62 @@ package final class PortraitPhotoRegionNSView: NSView {
     [.init(x: rect.minX, y: rect.minY), .init(x: rect.maxX, y: rect.minY), .init(x: rect.minX, y: rect.maxY), .init(x: rect.maxX, y: rect.maxY)]
   }
   override package func mouseDown(with event: NSEvent) {
+    drag = nil
     guard canEdit, !selectionOnly, let image else { return }
     let point = convert(event.locationInWindow, from: nil)
     let fit = PortraitPhotoRegionGeometry.imageRect(image: image.size, viewport: bounds.size)
-    let selection = region.map { PortraitPhotoRegionGeometry.display($0, in: fit) }
-    let corner = selection.flatMap { rect in corners(rect).firstIndex(where: { hypot($0.x-point.x, $0.y-point.y) < 14 }) }
-    guard fit.contains(point) || corner != nil else { return }
-    origin = point; original = region; handle = 0
-    if let corner { handle = corner + 2 }
-    else if let selection, selection.contains(point) { handle = 1 }
+    guard !fit.isEmpty else { return }
+    if let region {
+      let selection = PortraitPhotoRegionGeometry.display(region, in: fit)
+      // Small selections can have overlapping hit targets.
+      func distance(_ p: CGPoint) -> CGFloat { hypot(p.x - point.x, p.y - point.y) }
+      if let corner = corners(selection).min(by: { distance($0) < distance($1) }), distance(corner) < 14 {
+        drag = (point, fit, .resize(region, left: corner.x == selection.minX, top: corner.y == selection.minY))
+        return
+      }
+      if selection.contains(point) {
+        drag = (point, fit, .move(region))
+        return
+      }
+    }
+    if fit.contains(point) { drag = (point, fit, .create) }
   }
   override package func mouseDragged(with event: NSEvent) {
-    guard canEdit, !selectionOnly, let origin, let image else { return }
-    let fit = PortraitPhotoRegionGeometry.imageRect(image: image.size, viewport: bounds.size)
-    guard fit.width > 0, fit.height > 0 else { return }
+    guard let (origin, fit, action) = drag, let image else { return }
+    guard fit == PortraitPhotoRegionGeometry.imageRect(image: image.size, viewport: bounds.size) else {
+      drag = nil
+      return
+    }
     let point = convert(event.locationInWindow, from: nil)
-    let px = max(0, min(1, (point.x-fit.minX)/fit.width)), py = max(0, min(1, (point.y-fit.minY)/fit.height))
-    let ox = (origin.x-fit.minX)/fit.width, oy = (origin.y-fit.minY)/fit.height
+    let dx = (point.x - origin.x) / fit.width, dy = (point.y - origin.y) / fit.height
     let next: PortraitNormalizedRegion
-    if handle == 1, let r = original {
-      next = .init(x: max(0,min(1-r.width,r.x+px-ox)), y: max(0,min(1-r.height,r.y+py-oy)), width: r.width, height: r.height)
-    } else {
-      var ax = ox, ay = oy
-      if handle >= 2, let r = original {
-        ax = (handle == 2 || handle == 4) ? r.x+r.width : r.x
-        ay = (handle == 2 || handle == 3) ? r.y+r.height : r.y
+    switch action {
+    case .move(let r):
+      next = .init(x: max(0, min(1 - r.width, r.x + dx)), y: max(0, min(1 - r.height, r.y + dy)),
+        width: r.width, height: r.height)
+    case .resize(let r, let left, let top):
+      // Keep the opposite corner pinned, even at the minimum size. Use deltas
+      // from mouse-down so grabbing the edge of a handle never snaps to its center.
+      func resized(_ start: Double, _ length: Double, _ delta: Double, _ leading: Bool) -> (Double, Double) {
+        let minimum = min(0.02, length)
+        if leading {
+          let end = start + length
+          let first = max(0, min(end - minimum, start + delta))
+          return (first, end - first)
+        }
+        return (start, min(1 - start, max(minimum, length + delta)))
       }
-      let x = min(0.98, min(ax,px)), y = min(0.98, min(ay,py))
-      next = .init(x: x, y: y, width: min(1-x,max(0.02,abs(px-ax))), height: min(1-y,max(0.02,abs(py-ay))))
+      let (x, width) = resized(r.x, r.width, dx, left)
+      let (y, height) = resized(r.y, r.height, dy, top)
+      next = .init(x: x, y: y, width: width, height: height)
+    case .create:
+      let ox = (origin.x - fit.minX) / fit.width, oy = (origin.y - fit.minY) / fit.height
+      let px = max(0, min(1, ox + dx)), py = max(0, min(1, oy + dy))
+      let x = min(0.98, min(ox, px)), y = min(0.98, min(oy, py))
+      next = .init(x: x, y: y, width: min(1 - x, max(0.02, abs(px - ox))),
+        height: min(1 - y, max(0.02, abs(py - oy))))
     }
     region = next; changed?(next); needsDisplay = true
   }
-  override package func mouseUp(with event: NSEvent) { origin = nil; original = nil }
+  override package func mouseUp(with event: NSEvent) { drag = nil }
 }

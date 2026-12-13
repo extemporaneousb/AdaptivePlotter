@@ -60,6 +60,7 @@ def totals(counts):
     return {
         "questions": {"matched": counts["matched"], "other": counts["other"]},
         "timeouts": counts["timeout"],
+        "resamples": counts["resample"],
         "judgments": sum(counts[v] for v in (PAIR_VOTES | LABELS) - {"skip"}),
         "skips": counts["skip"],
         "decisionsByVote": {v: counts[v] for v in sorted(VOTES) if counts[v]},
@@ -69,6 +70,7 @@ def totals(counts):
 def summarize(paths):
     generations, roots = {}, {}
     activity = defaultdict(Counter)
+    panels = defaultdict(list)
     issues = []
 
     def record(event):
@@ -88,6 +90,16 @@ def summarize(paths):
             require(all(roots.get(link, root) == root for link in links))
             roots.update(dict.fromkeys(links, root))
             generations[current] = dict(round=current, previous=previous, **row)
+            return
+        if kind == "panel":
+            targets = event["targets"]
+            require(isinstance(targets, list) and len(targets) <= 6)
+            ids = [identifier(t) for t in targets]
+            require(len(set(ids)) == len(ids) and type(event["resampled"]) is bool)
+            strokes = event["distinctStrokes"]
+            require(type(strokes) is int and strokes >= 0)
+            panels[current].append(dict(drawingIDs=ids, distinctStrokes=strokes, resampled=event["resampled"]))
+            activity[current]["resample"] += int(event["resampled"])
             return
         if kind in ("question", "timeout"):
             require(type(event["matched"]) is bool)
@@ -122,6 +134,8 @@ def summarize(paths):
     trajectories, counts = defaultdict(list), defaultdict(Counter)
     for current, row in generations.items():
         root = roots[current]
+        if current in panels:
+            row["panels"] = panels[current]
         if current in activity:
             row["activity"] = totals(activity[current])
             counts[root].update(activity.pop(current))
@@ -132,7 +146,7 @@ def summarize(paths):
         if current in roots:
             counts[roots[current]].update(events)
         else:
-            unlinked.append(dict(round=current, **totals(events)))
+            unlinked.append(dict(round=current, panels=panels.get(current, []), **totals(events)))
     runs = []
     for root, rows in trajectories.items():
         rows.sort(key=lambda row: row["depth"])

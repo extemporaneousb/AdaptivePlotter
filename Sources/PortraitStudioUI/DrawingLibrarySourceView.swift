@@ -41,7 +41,8 @@ package struct DrawingLibrarySourceView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           if let ref = route.photo {
-            PortraitAuthoringImage(data: loadedPhoto == route.photo ? pixels : nil, identity: "library-photo:" + (route.photo?.digest.description ?? "none"), maximumDimension: 640).frame(height: 160)
+            PortraitAuthoringImage(data: loadedPhoto == ref ? pixels : nil,
+              identity: "library-photo:" + ref.digest.description, maximumDimension: 640).frame(height: 160)
             Button("Export Photo") { Task { await exportPhoto(ref) } }
               .help("Export the original verified Photo publication without changing its pixels or metadata.")
             if loadedPhoto == ref {
@@ -49,9 +50,11 @@ package struct DrawingLibrarySourceView: View {
               TextField("Subject identity (optional)", text: field(\.subjectID, ref: ref))
               TextField("Photo session (optional)", text: field(\.sessionID, ref: ref))
               Toggle("Exclude from training", isOn: Binding(get: { metadata.excluded }, set: { value in
+                guard isCurrent(ref) else { return }
                 metadata.excluded = value; save(ref, .init(excluded: value), field: "Training exclusion")
               }))
               Button("Crop & draw…") { Task {
+                guard isCurrent(ref), authoringUnavailable == nil else { return }
                 let message = await openStudio(ref)
                 if route.photo == ref { failure = message }
               } }
@@ -91,8 +94,12 @@ package struct DrawingLibrarySourceView: View {
     do { try await sketches.library.exportPhoto(ref, to: url) }
     catch { if route.photo == ref { failure = error.localizedDescription } }
   }
+  private func isCurrent(_ ref: PhotoRef) -> Bool { loadedPhoto == ref && route.photo == ref }
+
   private func field(_ key: WritableKeyPath<DrawingLibraryPhotoMetadata, String?>, ref: PhotoRef) -> Binding<String> {
     Binding(get: { metadata[keyPath: key] ?? "" }, set: { value in
+      // AppKit can commit a previous field after the selection has changed.
+      guard isCurrent(ref) else { return }
       metadata[keyPath: key] = value.isEmpty ? nil : value
       let change = DrawingLibraryPhotoTextChange.set(value.isEmpty ? nil : value)
       let patch: DrawingLibraryPhotoMetadataPatch
@@ -124,23 +131,25 @@ package struct DrawingLibrarySourceView: View {
       let fields = try await sketches.library.photoMetadata(ref)
       guard !Task.isCancelled, route.photo == ref else { return }
       metadata = fields; loadedPhoto = ref
-      await loadInputs(ref)
-      guard !Task.isCancelled, route.photo == ref else { return }
+      // Opening the original does not depend on enumerating drawing variants.
       do {
         let value = try await sketches.library.photo(ref)
         guard !Task.isCancelled, route.photo == ref else { return }
         pixels = value.assets.first(where: { $0.descriptor.asset == value.record.original && ["image/png", "image/jpeg"].contains($0.descriptor.asset.mediaType) })?.bytes
         authoringUnavailable = pixels == nil ? "Authoring unavailable for this original encoding. The retained source remains in the Library." : nil
       } catch {
-        if !Task.isCancelled, route.photo == ref { authoringUnavailable = "Authoring unavailable: " + error.localizedDescription }
+        guard !Task.isCancelled, isCurrent(ref) else { return }
+        authoringUnavailable = "Authoring unavailable: " + error.localizedDescription
       }
+      await loadInputs(ref)
     } catch { if !Task.isCancelled, route.photo == ref { failure = error.localizedDescription } }
   }
   private func loadInputs(_ ref: PhotoRef, more: Bool = false) async {
+    guard !Task.isCancelled, isCurrent(ref) else { return }
     do {
       let page = try await sketches.library.inputs(for: ref, after: more ? inputCursor : nil)
-      guard !Task.isCancelled, route.photo == ref else { return }
+      guard !Task.isCancelled, isCurrent(ref) else { return }
       inputs = more ? inputs + page.entries : page.entries; inputCursor = page.next
-    } catch { if route.photo == ref { failure = error.localizedDescription } }
+    } catch { if !Task.isCancelled, isCurrent(ref) { failure = error.localizedDescription } }
   }
 }

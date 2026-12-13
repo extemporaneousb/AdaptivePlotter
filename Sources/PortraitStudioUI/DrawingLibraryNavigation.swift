@@ -34,8 +34,19 @@ package struct DrawingLibraryRoute: Codable, Equatable, Sendable {
   }
   @discardableResult package mutating func selectPhoto(_ reference: PhotoRef?) -> Bool {
     guard photo != reference else { return false }
-    collection = .photos; photo = reference; input = nil; drawing = nil; branchParent = nil
+    focusPhoto(reference)
     return true
+  }
+  /// Explicitly return to the original, even from a variant of this same photo.
+  package mutating func focusPhoto(_ reference: PhotoRef?) {
+    collection = .photos; photo = reference; input = nil; drawing = nil; branchParent = nil
+  }
+  package func photoForAuthoring(in destination: PortraitStudioDestination) -> PhotoRef? {
+    switch destination {
+    case .booth: photo
+    case .drawing: drawing == nil ? photo : nil
+    case .photos: nil
+    }
   }
   package init() {}
   package static func restored(_ data: Data) -> Self { (try? JSONDecoder().decode(Self.self, from: data)) ?? .init() }

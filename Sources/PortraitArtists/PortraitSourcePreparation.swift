@@ -230,6 +230,7 @@ extension PortraitImageAnalyzer {
   /// Dependencies are injectable for deterministic reuse/cancellation tests;
   /// production uses one full-frame Vision request for each analysis kind.
   package static func prepareSource(data: Data, sourcePixelExtent: PortraitSourceCropExtent? = nil,
+    didDecode: (CGImage) -> Void = { _ in },
     faceAnalyzer: (CGImage) throws -> PortraitFaceAnalysis = PortraitFaceLandmarkAnalyzer.analyze,
     personMaskAnalyzer: (CGImage) throws -> PortraitSourcePreparation.PersonMask = preparePersonMask
   ) throws -> PortraitSourcePreparation {
@@ -242,6 +243,9 @@ extension PortraitImageAnalyzer {
     let decoded = try decodedImage(from: data)
     timings.decodeMS = ms(began.duration(to: clock.now))
     let image = decoded.image
+    // Publish the oriented original before the potentially slow Vision passes.
+    try Task.checkCancellation()
+    didDecode(image)
     began = clock.now
     let face = try faceAnalyzer(image)
     timings.faceVisionMS = ms(began.duration(to: clock.now))

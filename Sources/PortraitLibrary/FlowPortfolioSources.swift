@@ -42,7 +42,15 @@ extension FlowPortfolioStore {
       if selecting { try await selectSource(existing.id) }
       return existing
     }
-    let photo = try await storage.library.photo(reference)
+    // A stale bookmark is a failed read, before any source has been admitted.
+    // Only failures of the subsequent mutation can require autosave replay.
+    let photo: FrozenPhotoRecord
+    do { photo = try await storage.library.photo(reference) }
+    catch DrawingLibraryError.unavailable(let reason), DrawingLibraryError.unsupportedFeature(let reason) {
+      throw FlowPortfolioError.invalid("This photo cannot be opened. " + reason)
+    } catch DrawingExchangeError.digestMismatch {
+      throw FlowPortfolioError.invalid("This photo no longer matches the saved reference.")
+    }
     guard ["image/png", "image/jpeg"].contains(photo.record.original.mediaType),
       let original = photo.assets.first(where: { $0.descriptor.asset == photo.record.original }) else {
       throw FlowPortfolioError.invalid("This source can be inspected and exported, but authoring requires a supported PNG or JPEG photograph.")

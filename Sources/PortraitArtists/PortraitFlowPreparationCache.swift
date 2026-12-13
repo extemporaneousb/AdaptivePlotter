@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import PlotterModel
 import PortraitCore
@@ -50,11 +51,12 @@ package actor PortraitFlowPreparationCache {
 
   /// Crop preview uses the identical orientation, face evidence and person mask
   /// as generation. Do not precompute a raster during a crop gesture.
-  package func preparedSource(data: Data, extent: PortraitSourceCropExtent? = nil) throws -> PortraitSourcePreparation {
+  package func preparedSource(data: Data, extent: PortraitSourceCropExtent? = nil,
+    didDecode: @Sendable (CGImage) -> Void = { _ in }) throws -> PortraitSourcePreparation {
     try Task.checkCancellation()
     let key = PortraitSourcePreparation.Key(data: data, sourcePixelExtent: extent)
     if let source, source.key == key { return source }
-    let prepared = try PortraitImageAnalyzer.prepareSource(data: data, sourcePixelExtent: extent)
+    let prepared = try PortraitImageAnalyzer.prepareSource(data: data, sourcePixelExtent: extent, didDecode: didDecode)
     try Task.checkCancellation()
     source = prepared.retainedByteCount <= sourceByteLimit ? prepared : nil
     return prepared

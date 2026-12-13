@@ -61,7 +61,7 @@ package struct PortraitAuthoringView: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("flowAuthoring.workspace")
-    .task { await model.open() }
+    .task { await model.open(forFraming: true) }
     .onChange(of: presentationPolicy.modalUnavailableReason) { _, reason in
       if reason != nil { showingCamera = false; PortraitAuthoringFiles.cancelPanel() }
     }
@@ -105,7 +105,7 @@ package struct PortraitAuthoringView: View {
       } else {
         HStack {
           Button("Crop & draw", systemImage: "crop") {
-            model.population.setup(model.committedAnalysisOptions)
+            model.setupPhotoCrop()
             model.stage = .explore
           }
           Spacer()

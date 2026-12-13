@@ -20,20 +20,24 @@ package struct PopulationDecision: Codable, Equatable, Sendable {
   /// Single member for direct labels, ordered presentation for comparisons.
   package let targets: [UUID]
   package let drawing: DrawingRef?
+  // Undo kill cancels just the rejection. Older clear events still mean
+  // "clear feedback" and supersede every older opinion about the drawing.
+  private(set) var undoKill: Bool?
 
   package init(_ vote: PopulationVote, _ targets: [UUID], drawing: DrawingRef? = nil,
-    id: UUID = UUID(), date: Date = Date()) {
+    id: UUID = UUID(), date: Date = Date(), undoKill: Bool = false) {
     self.id = id
     self.date = date
     self.vote = vote
     self.targets = targets
     self.drawing = drawing
+    self.undoKill = undoKill ? true : nil
   }
 
   func validate(offered: Set<UUID>) throws {
     let expected = vote.targetCount
     guard targets.count == expected, Set(targets).count == expected, Set(targets).isSubset(of: offered),
-      (vote == .save) == (drawing != nil) else { throw PopulationError.invalidHistory }
+      undoKill != true || vote == .clear, (vote == .save) == (drawing != nil) else { throw PopulationError.invalidHistory }
   }
 }
 
@@ -163,12 +167,15 @@ package struct PopulationReview: Codable, Sendable {
     // comparison against a different opponent is additional evidence.
     var rows = [EffectiveVote]()
     var direct = [UUID: PopulationVote](), seen = Set<Set<UUID>>(), relabeled = Set<UUID>()
+    var undo = Set<UUID>()
     for event in events.reversed() {
       let ids = event.targets
       switch event.vote {
       case .skip, .save: continue
       case .parent, .reject, .clear:
         let id = ids[0]
+        if event.undoKill == true { undo.insert(id); continue }
+        if event.vote == .reject && undo.remove(id) != nil { continue }
         guard direct[id] == nil, !relabeled.contains(id) else { continue }
         direct[id] = event.vote
         if event.vote == .parent { rows.append(.positive(id)) }
@@ -177,6 +184,7 @@ package struct PopulationReview: Codable, Sendable {
         guard seen.insert(Set(ids)).inserted else { continue }
         if event.vote == .both || event.vote == .neither {
           for id in ids where direct[id] == nil && !relabeled.contains(id) {
+            if event.vote == .neither && undo.remove(id) != nil { continue }
             let positive = event.vote == .both
             direct[id] = positive ? .parent : .reject
             rows.append(positive ? .positive(id) : .negative(id))
