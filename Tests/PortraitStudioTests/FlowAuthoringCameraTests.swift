@@ -18,7 +18,7 @@ struct FlowAuthoringCameraTests {
     let driver = AuthoringCameraDriver()
     let capture = CameraCapture(driver: driver)
     let camera = PortraitStudioModel(camera: capture, library: DrawingLibrary(directoryURL: directory.appendingPathComponent("camera")), photoAcquirer: AuthoringPhotoAcquirer())
-    let authoring = FlowAuthoringModel(directory: directory.appendingPathComponent("portfolio"), purpose: .validationFixture)
+    let authoring = PortraitAuthoringModel(directory: directory.appendingPathComponent("portfolio"), purpose: .validationFixture)
     do {
       await camera.discover(excluding: nil)
       #expect(camera.selectedDeviceID == camera.devices.first?.id && !camera.cameraIsRunning)
@@ -93,7 +93,7 @@ struct FlowAuthoringCameraTests {
     defer { try? FileManager.default.removeItem(at: directory) }
     let clock = AuthoringAdvancingClock(), frames = AuthoringMetadataFrames(stalled: true)
     let camera = PortraitStudioModel(library: DrawingLibrary(directoryURL: directory), photoAcquirer: AuthoringPhotoAcquirer(), frameSource: frames, captureClock: clock)
-    let pen = FlowAuthoringModel(directory: directory.appendingPathComponent("unused")).strokeStyle
+    let pen = PortraitAuthoringModel(directory: directory.appendingPathComponent("unused")).strokeStyle
     #expect(await camera.captureForPortfolio(strokeStyle: pen) == nil)
     #expect(camera.cameraStatus?.contains("fresh video") == true)
     #expect(!camera.screenIlluminationActive && !camera.isCapturing)
@@ -126,7 +126,7 @@ struct FlowAuthoringCameraTests {
     defer { try? FileManager.default.removeItem(at: directory) }
     let frames = AuthoringMetadataFrames(stalled: false), acquirer = AuthoringHeldAcquirer()
     let camera = PortraitStudioModel(library: DrawingLibrary(directoryURL: directory), photoAcquirer: acquirer, frameSource: frames)
-    let pen = FlowAuthoringModel(directory: directory.appendingPathComponent("unused")).strokeStyle
+    let pen = PortraitAuthoringModel(directory: directory.appendingPathComponent("unused")).strokeStyle
     let task = Task { await camera.captureForPortfolio(strokeStyle: pen) }
     for _ in 0..<100 {
       if await acquirer.entered { break }

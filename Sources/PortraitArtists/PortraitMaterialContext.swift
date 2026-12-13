@@ -1,5 +1,6 @@
 import Foundation
 import PlotterModel
+import PortraitCore
 
 /// Immutable adaptation at an explicitly selected drawing height. The profile
 /// value survives library changes; placement changes require a new adaptation.
@@ -50,5 +51,15 @@ package struct PortraitMaterialContext: Codable, Hashable, Sendable {
   package func matches(drawingHeightMM: Double, profileKey: String?) -> Bool {
     profile.key == profileKey && drawingHeightMM.isFinite
       && abs(self.drawingHeightMM-drawingHeightMM) <= max(1e-9, abs(drawingHeightMM)*1e-9)
+  }
+}
+
+extension PortraitMaterialContext {
+  /// Only a matching, versioned producer receipt can claim a material profile.
+  package static func recorded(in drawing: Drawing) -> Self? {
+    let receipt = drawing.producer
+    guard receipt.id == PortraitFlowProducerClaim.producerID, receipt.version == PortraitFlowProducerClaim.version,
+      let claim = try? JSONDecoder().decode(PortraitFlowProducerClaim.self, from: receipt.originalJSON) else { return nil }
+    return claim.settings.materialContext
   }
 }

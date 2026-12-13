@@ -1,0 +1,218 @@
+import Foundation
+import Observation
+import PortraitArtists
+import PortraitLibrary
+
+/// One question has a presentation identity in addition to its two drawing
+/// IDs. A click or timer from a retired presentation cannot answer the next.
+@MainActor @Observable
+final class PopulationPairSession {
+  struct Question: Identifiable {
+    let id = UUID()
+    let round: UUID
+    let a, b: PopulationMember
+    let controlled: Bool
+    var choice: PopulationVote? = nil
+    var targets: [UUID] { [a.id, b.id] }
+  }
+
+  private(set) var shown: Question?
+  private(set) var previous: Question?
+  private(set) var pending = true
+  private(set) var revision = 0
+  private(set) var remaining = 0
+  private(set) var failure: String?
+  var held = false
+  var seconds = 10
+  var evolve = false
+  private var deferred = Set<Set<UUID>>()
+  private var request: UUID?
+  private var breedOnAdvance = false
+  private var justBred = false
+
+  func retry() {
+    pending = true
+    revision += 1
+  }
+
+  func sample(_ model: PortraitAuthoringModel, round: UUID) async {
+    let state = model.population
+    guard let store = model.store, let current = state.current, current.summary.id == round else { return }
+    if state.guidePresented || (!pending && shown?.round == round) { return }
+    let token = UUID()
+    request = token
+    pending = true
+    failure = nil
+    defer { if request == token { pending = false } }
+    func valid() -> Bool {
+      !Task.isCancelled && request == token && model.acceptsChanges && model.stage == .explore
+        && state.selectedID == round
+    }
+
+    let timedOut = previous?.id == shown?.id && shown != nil
+    if breedOnAdvance {
+      breedOnAdvance = false
+      if !held && evolve && !model.isBusy && state.runStep < state.runLimit {
+        await breed(model)
+        guard valid() else { return }
+      }
+    }
+    if state.runStep >= state.runLimit { evolve = false }
+    if state.training == nil || state.trainingPhoto != current.summary.photo {
+      await state.refreshTraining(from: store, photo: current.summary.photo)
+    }
+    guard valid() else { return }
+    if let issue = state.trainingIssue { failure = issue; return }
+    let fit = state.training
+    let killed = current.review.killed
+    let survivors = current.search.population.filter { !killed.contains($0.id) }
+    let history = state.reviewedPairs
+    let controls = current.search.study.paired ? current.search.members : []
+    let skipped = deferred
+    let last = previous.map { Set($0.targets) }
+    let sample = await Task.detached(priority: .userInitiated) {
+      let live = Set(survivors.map(\.id))
+      let committed = history.filter { $0.isSubset(of: live) }
+      let choices = PopulationPairSampler(survivors: survivors, controls: controls, preference: fit)
+      if let next = choices.next(excluding: committed.union(skipped)) { return Selection.fresh(next) }
+      if !skipped.isEmpty {
+        // Timeout is not Skip. Revisit unanswered questions only after all
+        // others have been shown, without immediately repeating a pair.
+        if let other = choices.next(excluding: last.map { committed.union([$0]) } ?? committed) {
+          return Selection.recycled(other)
+        }
+        if let last, last.isSubset(of: live), !committed.contains(last) { return Selection.hold }
+      }
+      return Selection.exhausted(reviewed: !committed.isEmpty)
+    }.value
+    guard valid() else { return }
+    switch sample {
+    case .fresh(let next), .recycled(let next):
+      if case .recycled = sample { deferred = last.map { [$0] } ?? [] }
+      remaining = seconds
+      shown = Question(round: round, a: next.a, b: next.b, controlled: next.controlled)
+    case .hold:
+      restorePrevious(model)
+      return
+    case .exhausted(let reviewed):
+      shown = nil
+      // Only a fully judged roster can request a birth by itself. A failed
+      // birth, a time limit or an explicit Hold always takes precedence.
+      if !timedOut, !justBred, !held, !state.guidePresented, state.runStep < state.runLimit,
+        survivors.count >= 2, reviewed, !model.isBusy {
+        await breed(model)
+      }
+      return
+    }
+    justBred = false
+    if let shown {
+      Task { await PopulationTrace.shared.question([shown.a, shown.b], round: round, timedOut: false) }
+    }
+  }
+
+  private enum Selection: Sendable {
+    case fresh(PopulationPairSampler.Pair), recycled(PopulationPairSampler.Pair)
+    case hold, exhausted(reviewed: Bool)
+  }
+
+  private func breed(_ model: PortraitAuthoringModel) async {
+    justBred = true
+    model.startEvolution(singleStep: true, scheduled: true)
+    await model.population.clock?.value
+    if model.error != nil { evolve = false }
+  }
+
+  func countdown(_ model: PortraitAuthoringModel, ticket: UUID,
+    wait: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }) async {
+    let duration = seconds
+    guard duration > 0 else { return }
+    for value in (1...duration).reversed() {
+      guard !Task.isCancelled, shown?.id == ticket, !held, !pending else { return }
+      remaining = value
+      do { try await wait() } catch { return }
+    }
+    guard !Task.isCancelled, let pair = shown, pair.id == ticket, pair.round == model.population.selectedID,
+      !held, !pending, !model.isBusy, !model.needsRecovery, model.acceptsChanges,
+      model.stage == .explore, !model.population.guidePresented, seconds == duration else { return }
+    Task { await PopulationTrace.shared.question([pair.a, pair.b], round: pair.round, timedOut: true) }
+    previous = pair
+    deferred.insert(Set(pair.targets))
+    breedOnAdvance = evolve
+    retry()
+  }
+
+  func hold(_ model: PortraitAuthoringModel) {
+    held = true
+    breedOnAdvance = false
+    model.population.pause()
+    if pending, let pair = shown, pair.round == model.population.selectedID, previous?.id == pair.id {
+      request = nil
+      deferred.remove(Set(pair.targets))
+      previous = nil
+      pending = false
+    }
+  }
+
+  func restorePrevious(_ model: PortraitAuthoringModel) {
+    guard let previous, let current = model.population.current,
+      Set(previous.targets).isSubset(of: Set(current.search.population.map(\.id)).subtracting(current.review.killed))
+    else { return }
+    hold(model)
+    request = nil
+    deferred.remove(Set(previous.targets))
+    shown = Question(round: current.summary.id, a: previous.a, b: previous.b, controlled: previous.controlled,
+      choice: previous.choice)
+    Task { await PopulationTrace.shared.question([previous.a, previous.b], round: current.summary.id, timedOut: false) }
+    self.previous = nil
+    pending = false
+    failure = nil
+  }
+
+  func answer(_ vote: PopulationVote, ticket: UUID, model: PortraitAuthoringModel) async {
+    guard !pending, !model.isBusy, let pair = shown, pair.id == ticket,
+      pair.round == model.population.selectedID else { return }
+    let before = model.population.review?.events.last?.id
+    pending = true
+    await model.judgePopulation(vote, targets: pair.targets)
+    guard model.population.selectedID == pair.round, let last = model.population.review?.events.last,
+      last.id != before, last.targets == pair.targets, last.vote == vote else {
+      pending = false
+      return
+    }
+    var answered = pair
+    // Skipping a recalled question leaves its earlier preference intact.
+    if vote != .skip || answered.choice == nil { answered.choice = vote }
+    previous = answered
+    shown = nil
+    held = false
+    retry()
+  }
+}
+
+/// Matched panels encode each experiment in two adjacent slots. Never filter
+/// that array before grouping: a single killed side would shift every pair.
+struct PopulationPairSampler: Sendable {
+  struct Pair: Sendable {
+    let a, b: PopulationMember
+    let controlled: Bool
+  }
+  let survivors: [PopulationMember]
+  let controls: [PopulationMember]
+  let preference: PortraitPreference?
+
+  func next(excluding seen: Set<Set<UUID>>) -> Pair? {
+    if !controls.isEmpty {
+      let live = Set(survivors.map(\.id))
+      for i in stride(from: 0, to: controls.count - 1, by: 2).shuffled() {
+        let a = controls[i], b = controls[i + 1]
+        guard live.contains(a.id), live.contains(b.id), a.lines != b.lines,
+          !seen.contains([a.id, b.id]) else { continue }
+        return Bool.random() ? Pair(a: a, b: b, controlled: true) : Pair(a: b, b: a, controlled: true)
+      }
+    }
+    let pair = PopulationComparison.pair(from: survivors, excluding: seen, preference: preference,
+      seed: .random(in: 1...UInt64.max), seekMatch: seen.count % 3 == 2)
+    guard pair.count == 2 else { return nil }
+    return Pair(a: pair[0], b: pair[1], controlled: false)
+  }
+}

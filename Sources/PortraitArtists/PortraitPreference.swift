@@ -15,6 +15,21 @@ package struct PortraitPreference: Codable, Sendable {
 
   package let weights: [String: Double]
   package let count: Int
+  // Searches saved before adaptive scoring only recorded the total, which
+  // also includes direct labels. Never infer a pair count from that total.
+  private let informativePairs: Int?
+  package var comparisonCount: Int { informativePairs ?? 0 }
+
+  /// Compute budget, not a confidence or accuracy estimate. A direct label can
+  /// turn on ranking, but only contrasts the model can see raise the budget.
+  private static let roundThresholds = [4, 12, 24, 48]
+  package var nextRoundThreshold: Int? {
+    Self.roundThresholds.first { comparisonCount < $0 }
+  }
+  package var recommendedRounds: Int {
+    guard isTrained else { return 0 }
+    return 1 + Self.roundThresholds.prefix { comparisonCount >= $0 }.count
+  }
   /// Marginal pair-choice counts. The Beta(2,2) prior shrinks early results
   /// toward a fair draw. This is a proposal bias, never a causal estimate.
   package struct Direction: Codable, Sendable {
@@ -26,8 +41,21 @@ package struct PortraitPreference: Codable, Sendable {
 
   package init(_ observations: [Observation]) throws {
     count = observations.count
+    var pairs = 0
+    var rows = [[(String, Double)]]()
     var trends = [String: Direction]()
-    for row in observations where !row.positive.isEmpty && !row.negative.isEmpty {
+    for row in observations {
+      try Task.checkCancellation()
+      let difference = Set(row.positive.keys).union(row.negative.keys).sorted().compactMap { key -> (String, Double)? in
+        let value = row.positive[key, default: 0] - row.negative[key, default: 0]
+        return value == 0 ? nil : (key, value)
+      }
+      // Zero-contrast rows have zero gradient. Including them only in the
+      // denominator would dilute every earlier vote and amplify weight decay.
+      guard !difference.isEmpty else { continue }
+      rows.append(difference)
+      guard !row.positive.isEmpty, !row.negative.isEmpty else { continue }
+      pairs += 1
       for key in ["lifts", "coverage", "features", "face", "continuity"] {
         guard let a = row.positive[key], let b = row.negative[key],
           abs(a - b) > max(a, b) * 0.05 else { continue }
@@ -35,14 +63,10 @@ package struct PortraitPreference: Codable, Sendable {
         else { trends[key, default: .init()].less += 1 }
       }
     }
+    informativePairs = pairs
     directions = trends
-    let rows = observations.map { sample -> [(String, Double)] in
-      Set(sample.positive.keys).union(sample.negative.keys).sorted().map {
-        ($0, sample.positive[$0, default: 0] - sample.negative[$0, default: 0])
-      }
-    }
     var w = [String: Double]()
-    for _ in 0..<24 where count > 0 {
+    for _ in 0..<24 where !rows.isEmpty {
       try Task.checkCancellation()
       var gradient = [String: Double]()
       for row in rows {
@@ -51,7 +75,7 @@ package struct PortraitPreference: Codable, Sendable {
         for (key, value) in row { gradient[key, default: 0] += residual * value }
       }
       for (key, delta) in gradient {
-        w[key] = 0.94 * w[key, default: 0] + 0.42 * delta / Double(count)
+        w[key] = 0.94 * w[key, default: 0] + 0.42 * delta / Double(rows.count)
       }
     }
     weights = w
@@ -61,7 +85,10 @@ package struct PortraitPreference: Codable, Sendable {
 
   /// Bradley–Terry utility. Its difference is the pairwise preference logit.
   package func utility(_ metric: PopulationMetrics) -> Double {
-    let f = metric.features
+    utility(features: metric.features)
+  }
+
+  func utility(features f: [String: Double]) -> Double {
     return f.keys.sorted().reduce(0.0) { $0 + weights[$1, default: 0] * f[$1, default: 0] }
   }
 
@@ -85,9 +112,4 @@ package struct PortraitPreference: Codable, Sendable {
     return n == 0 ? 0.5 : support / Double(n)
   }
 
-  /// Retained for interpreting older searches; new selection uses utility as
-  /// its primary objective rather than adding a capped correction to a proxy.
-  package func adjustment(_ metric: PopulationMetrics) -> Double {
-    0.20 * tanh(utility(metric)) * min(1, Double(count) / 8)
-  }
 }

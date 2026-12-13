@@ -13,7 +13,7 @@ struct FlowAuthoringNavigationTests {
     defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let kind = "adaptiveplotter.flow-session/2"
-    let populated = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    let populated = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
     await populated.open()
     await populated.addPhoto(data: FlowAuthoringFixture.image(3), title: "Existing photo")
     let original = try #require(try await library.records(kind: kind).first)
@@ -24,7 +24,7 @@ struct FlowAuthoringNavigationTests {
     entity["value"] = session
     entity["ordinal"] = 1
     try await library.commitRecords([.init(kind: kind, id: otherID, payload: JSONSerialization.data(withJSONObject: entity))])
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
     await model.open()
     #expect(model.store == nil && model.error?.contains("Multiple Flow sessions") == true)
     let result = await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "New photo", intent: model.beginPhotoAcquisition())
@@ -40,7 +40,7 @@ struct FlowAuthoringNavigationTests {
   func browsingAndRepresentative() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     do {
       await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Frame 0.8s")
       model.count = 3; await model.generate(refining: false)
@@ -74,7 +74,7 @@ struct FlowAuthoringNavigationTests {
   func semanticRefreshCache() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Before")
     model.count = 3; await model.generate(refining: false)
     let candidate = try #require(model.roundCandidates.first), source = try #require(model.selectedSource)
@@ -108,7 +108,7 @@ struct FlowAuthoringNavigationTests {
   func explicitComparisons() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     do {
       await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(2), title: "Pair fixture")
       model.count = 3; await model.generate(refining: false)
@@ -142,7 +142,7 @@ struct FlowAuthoringNavigationTests {
   func localAndPortfolioFeedback() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     do {
       await model.open(); model.count = 3
       var partialSourceID: UUID?
@@ -166,7 +166,7 @@ struct FlowAuthoringNavigationTests {
       #expect(progress.photo(sourceID).partialCorrectionCount == 1)
       #expect(progress.photo(sourceID).choiceCount == 0 && progress.photo(sourceID).rankingCount == 0)
       #expect(progress.photo(sourceID).completedTargetCount == 0)
-      for stage in [FlowAuthoringModel.Stage.explore, .prune, .rank] {
+      for stage in [PortraitAuthoringModel.Stage.explore, .prune, .rank] {
         let local = FlowAuthoringFeedbackText.coverage(progress, stage: stage, selectedSourceID: sourceID)
         #expect(local.hasPrefix("This photo:") && local.contains("1 remove / 0 keep labels"))
         #expect(local.contains("0 directions") && local.contains("0 comparisons") && local.contains("0 targets"))
@@ -183,7 +183,7 @@ struct FlowAuthoringNavigationTests {
   func nameDraftShutdown() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Before")
     model.count = 3; await model.generate(refining: false)
     let id = try #require(model.roundCandidates.first?.id)
@@ -200,7 +200,7 @@ struct FlowAuthoringNavigationTests {
     #expect(await model.shutdown())
     #expect(model.pendingMetadataCount == 0)
     #expect(model.autosaveStatus.hasPrefix("All changes saved"))
-    let reopened = FlowAuthoringModel(directory: directory)
+    let reopened = PortraitAuthoringModel(directory: directory)
     await reopened.open()
     #expect(reopened.candidate?.title == "Angular face")
     #expect(reopened.document?.revision == baseline + 1)
@@ -214,7 +214,7 @@ struct FlowAuthoringNavigationTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let gate = MetadataJoinGate()
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render,
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render,
       metadataJoinHook: { await gate.pause() })
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(5), title: "Before")
     model.count = 3; await model.generate(refining: false)
@@ -232,7 +232,7 @@ struct FlowAuthoringNavigationTests {
     #expect(await model.shutdown())
     #expect(model.pendingMetadataCount == 0)
     await gate.release(); await firstJoin.value
-    let reopened = FlowAuthoringModel(directory: directory)
+    let reopened = PortraitAuthoringModel(directory: directory)
     await reopened.open()
     #expect(reopened.candidate?.title == "Newest admitted draft")
     #expect(reopened.error == nil)
@@ -243,7 +243,7 @@ struct FlowAuthoringNavigationTests {
   func branchOrder() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     do {
       await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Branch fixture")
       let source = try #require(model.selectedSource)

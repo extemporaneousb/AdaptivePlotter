@@ -166,15 +166,20 @@ Neither adapter interprets unknown annotations as physical evidence or grants
 retry/activation authority. The removed portrait archive/history/ordinal DTOs had
 no live caller; active Flow feature feedback and checkpoint ownership are retained.
 
-`PortraitStudioUI` owns `FlowAuthoringModel`, the shared Explore/Prune/Rank/Fit & deploy
-views, the serial `FlowAuthoringRenderer` actor, preview generation and
-`FlowAuthoringTraining`'s frozen-snapshot-to-model-data adapter. The renderer retains
-source preparation across round candidates and performs native Flow Edge work
-outside the main actor. The main-actor model owns a joined work queue, generation
-and fitting tasks, cancellation and durable-operation presentation. Candidate metadata is
-published after its domain record commits; unselected geometry and previews remain
-temporary until retention or Rank capture. Source changes, cancellation and
-shutdown cannot publish stale work into a different selection.
+The [Portrait Studio workflow](PORTRAIT_STUDIO.md#build-a-portfolio) uses
+`PortraitAuthoringModel` for selection and durable operation presentation.
+`PopulationWorkspace` owns the current cohort, training summary and playback
+token. `PopulationPairSession` owns a single timed comparison, including
+its question identity and correction history. Neither a clock tick nor a
+question shown without judgment writes a training example.
+
+`PortraitAuthoringRenderer` caches a single analyzed crop and indexes keyed
+by registered source sets. `PortraitArtists` owns artist definitions, founder
+recipes, geometry, mutation and scoring. `PortraitLibrary` persists the
+ordered bank, roster and decisions and projects eligible observations into
+a cached fit. The generated artist guide and study choices share the same
+registry. See [artist registration](PORTRAIT_STUDIO.md#author-an-artist).
+The older Flow review and fitting loop remains available for historical sets.
 
 `FlowAuthoringTraining` connects exact source and declared subject/session groups before
 fitting. It gives the model explicit ranking tiers, weaker refinement choices,
@@ -2608,13 +2613,10 @@ and comparison results. These values have no model-application, controller,
 readiness, or new persistence authority. Automatic batch execution and corrected
 physical holdout evaluation remain unfinished product work.
 
-`FlowAuthoringModel` owns photo and drawing selection in the authoring library,
-broad/local rounds, immutable candidate selection, whole-line editing,
-randomized ranking and local fitting/activation. `FlowAuthoringView` presents those four
-stages, including comparison panels and an exact-line pruning canvas. The old
-one-canvas Previous/Next, saved-style and separate experimental review surfaces are
-not composed by current authoring. `PortraitStudioModel` provides acquisition and immutable Drawing selection behind
-the composition.
+The active Studio stages are photo selection, framing, population generation,
+comparison and retention. `PortraitStudioModel` provides acquisition and immutable
+Drawing selection. Earlier Flow rounds retain their pruning canvas, stored
+comparisons and separate model checkpoints for review.
 
 `FlowArtistRecipe` preserves twelve bounded legacy coordinates and adds optional
 wave/polygon/loop/scale marks. `FlowArtistProposals` supplies named geometry families,

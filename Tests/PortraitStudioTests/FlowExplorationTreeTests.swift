@@ -15,7 +15,7 @@ struct FlowExplorationTreeTests {
   @Test("Photos root all aliases and exact refinement ancestry; collapse and grouping do not mutate the portfolio")
   func hierarchyAndCollapse() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); model.count = 3
     await model.addPhoto(data: FlowAuthoringFixture.image(2), title: "First photo")
     let source = try #require(model.selectedSource), photo = try #require(model.currentPhotoRef)
@@ -79,7 +79,7 @@ struct FlowExplorationTreeTests {
   @Test("Cross-photo set and drawing navigation publish the exact Photo without voting or rendering")
   func crossPhotoNavigation() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); model.count = 3
     await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Photo A"); await model.generate(refining: false)
     let a = try #require(model.currentPhotoRef), roundA = try #require(model.round), drawingA = try #require(model.roundCandidates.last)
@@ -87,7 +87,7 @@ struct FlowExplorationTreeTests {
     let b = try #require(model.currentPhotoRef), roundB = try #require(model.round)
     let before = try #require(model.document)
     var callbacks: [PhotoRef] = []
-    let sidebar = FlowAuthoringSidebar(model: model, photoSelected: { callbacks.append($0) })
+    let sidebar = PortraitAuthoringSidebar(model: model, photoSelected: { callbacks.append($0) })
     await sidebar.openDrawing(drawingA)
     #expect(callbacks == [a] && model.currentPhotoRef == a && model.candidate?.id == drawingA.id && model.canEdit)
     await sidebar.openRound(roundB)
@@ -121,7 +121,7 @@ struct FlowExplorationTreeTests {
   @Test("Fresh catalog photo names and explicit clears override stale source titles")
   func catalogPhotoNames() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(7), title: "Previous photo title")
     let reference = try #require(model.currentPhotoRef), library = try #require(model.drawingLibrary)
     let snapshot = try #require(model.document)
@@ -139,7 +139,7 @@ struct FlowExplorationTreeTests {
   func renderedTree(_ width: CGFloat) async throws {
     _ = NSApplication.shared
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); model.count = 3
     await model.addPhoto(data: FlowAuthoringFixture.image(8), title: "Tree photo")
     await model.generate(refining: false)
@@ -148,7 +148,7 @@ struct FlowExplorationTreeTests {
     let before = try #require(model.document)
     let reference = try #require(model.currentPhotoRef), library = try #require(model.drawingLibrary)
     let date = try #require(try await library.photoEntries([reference]).first?.sortDate)
-    let host = NSHostingController(rootView: FlowAuthoringSidebar(model: model)
+    let host = NSHostingController(rootView: PortraitAuthoringSidebar(model: model)
       .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
     host.sizingOptions = []
     let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: width, height: 720), styleMask: [.titled], backing: .buffered, defer: false)

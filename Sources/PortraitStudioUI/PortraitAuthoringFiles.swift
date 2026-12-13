@@ -4,7 +4,7 @@ import PortraitCore
 import UniformTypeIdentifiers
 
 @MainActor
-package enum FlowAuthoringFiles {
+package enum PortraitAuthoringFiles {
   private static var activePanel: NSSavePanel?
   package static func cancelPanel() { activePanel?.cancel(nil) }
   package static func openPhotos(multiple: Bool) async -> [URL] {

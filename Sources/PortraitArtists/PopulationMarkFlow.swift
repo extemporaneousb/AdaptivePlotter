@@ -4,7 +4,7 @@ extension PopulationMarkField {
   /// Keep native observed ridges from the shared structural/tonal preparation.
   /// Score along the actual curve so a long rim can survive with a quiet cheek
   /// beside it. Neither a template nor the feature map creates any geometry.
-  func selectiveFlow() throws -> [PopulationMark] {
+  func selectiveFlow(limit: Int) throws -> [PopulationMark] {
     guard min(width, height) >= 3 else { return [] }
     let curves = flowLayers.structure
     var drafts: [PopulationMarkDraft] = []
@@ -56,6 +56,6 @@ extension PopulationMarkField {
       drafts.append(.init(path: compact, region: region, salience: salience,
         priority: salience * (region == .features ? 1.7 : 1)))
     }
-    return try finish(drafts, limit: PopulationArtist.flow.limit)
+    return try finish(drafts, limit: limit)
   }
 }

@@ -18,7 +18,14 @@ public enum ExchangeJSON {
   private struct Scanner {
     let bytes: [UInt8]
     var index = 0
-    mutating func space() { while index < bytes.count && [9, 10, 13, 32].contains(bytes[index]) { index += 1 } }
+    // Studio preparation receipts can include hundreds of thousands of
+    // luminance samples. Avoid allocating an array for every inspected byte.
+    private func whitespace(_ byte: UInt8) -> Bool {
+      byte == 32 || byte == 9 || byte == 10 || byte == 13
+    }
+    mutating func space() {
+      while index < bytes.count && whitespace(bytes[index]) { index += 1 }
+    }
     mutating func take(_ byte: UInt8) -> Bool { space(); if index < bytes.count && bytes[index] == byte { index += 1; return true }; return false }
     mutating func string() throws -> String {
       space(); let start = index
@@ -64,9 +71,13 @@ public enum ExchangeJSON {
       case 34: _ = try string()
       default:
         let start = index
-        while index < bytes.count && ![9, 10, 13, 32, 44, 93, 125].contains(bytes[index]) { index += 1 }
+        while index < bytes.count {
+          let byte = bytes[index]
+          if byte == 44 || byte == 93 || byte == 125 || whitespace(byte) { break }
+          index += 1
+        }
         let token = String(decoding: bytes[start..<index], as: UTF8.self)
-        if ["true", "false", "null"].contains(token) { return }
+        if token == "true" || token == "false" || token == "null" { return }
         guard !token.isEmpty, let number = Double(token), number.isFinite else {
           throw DrawingExchangeError.malformed("Invalid or nonfinite JSON number")
         }

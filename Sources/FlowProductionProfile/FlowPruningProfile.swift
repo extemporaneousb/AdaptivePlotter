@@ -9,7 +9,7 @@ import DrawingLibrary
 enum FlowPruningProfile {
   @MainActor static func run(store: FlowPortfolioStore, initial: FlowPortfolioSnapshot, directory: URL,
     output: URL, openMS: Double, fullDecoder: Bool, roundTrip: Bool,
-    model: FlowAuthoringModel? = nil) async throws {
+    model: PortraitAuthoringModel? = nil) async throws {
     guard let candidateID = initial.currentCandidateID,
       let candidate = initial.candidates.first(where: { $0.id == candidateID }) else {
       throw FlowProductionProfile.ProfileError.missingConfiguration
@@ -99,7 +99,7 @@ enum FlowPruningProfile {
   }
 
   @MainActor static func runModel(directory: URL, output: URL, fullDecoder: Bool, roundTrip: Bool) async throws {
-    let began = Date(), model = FlowAuthoringModel(directory: directory)
+    let began = Date(), model = PortraitAuthoringModel(directory: directory)
     await model.open()
     guard model.error == nil, let store = model.store, let initial = model.document else {
       throw FlowProductionProfile.ProfileError.reopenMismatch

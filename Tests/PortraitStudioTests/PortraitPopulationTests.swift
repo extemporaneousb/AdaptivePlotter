@@ -92,7 +92,7 @@ struct PortraitPopulationTests {
     #expect(review.labels == [pair[0]: .parent])
     let preference = try PortraitPreference(review.observations())
     #expect(preference.count == 1)
-    #expect(preference.adjustment(members[0].metrics) > preference.adjustment(members[1].metrics))
+    #expect(preference.selectionScore(members[0].metrics) > preference.selectionScore(members[1].metrics))
     try review.apply(.init(.reject, [pair[1]]))
     #expect(try review.observations().count == 2)
     try review.apply(.init(.clear, [pair[0]]))
@@ -115,7 +115,7 @@ struct PortraitPopulationTests {
   @MainActor func crossSession() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Seed photo")
     let photo = try #require(model.currentPhotoRef)
@@ -150,7 +150,7 @@ struct PortraitPopulationTests {
     #expect(try await store.library.drawing(ref).program.strokes.count == child.search.members[1].lines.count)
     #expect(await model.savePopulationMember(id) == ref)
     #expect(await model.shutdown())
-    let reopened = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let reopened = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await reopened.open()
     #expect(reopened.population.rounds.count == 2)
     try #require(await reopened.openPopulation(child.summary.id, photo: photo), "Restore failed \(reopened.error ?? "")")
@@ -158,7 +158,8 @@ struct PortraitPopulationTests {
     #expect(reopened.population.review?.events.last?.drawing == ref)
     #expect(reopened.population.options == options)
     #expect(await reopened.openPopulation(initial.summary.id, photo: photo))
-    #expect(reopened.population.parentIDs == Set(offered.prefix(2)))
+    let restored = try #require(reopened.population.review)
+    #expect(Set(restored.labels.compactMap { $0.value == .parent ? $0.key : nil }) == Set(offered.prefix(2)))
     await reopened.generatePopulation(evolving: true, seed: 991)
     #expect(reopened.population.rounds.filter { $0.previous == initial.summary.id }.count == 2)
     await reopened.addPhoto(data: FlowAuthoringFixture.image(6), title: "Other")
@@ -175,7 +176,7 @@ extension PortraitPopulationTests {
   @MainActor func playback() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Playback")
     let state = model.population
@@ -253,7 +254,7 @@ extension PortraitPopulationTests {
   @MainActor func restoredPlayback() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Three slots")
     model.population.options = .init(cropToFace: false, removeBackground: false)
@@ -275,7 +276,7 @@ extension PortraitPopulationTests {
     #expect(try await store.populationPreference().count == 0)
     #expect(await model.shutdown())
 
-    let reopened = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let reopened = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await reopened.open()
     try #require(await reopened.openPopulation(first.summary.id, photo: first.summary.photo))
     #expect(reopened.population.members == first.search.members)
@@ -313,7 +314,7 @@ extension PortraitPopulationTests {
   @MainActor func loneSurvivorComparison() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    var model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    var model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Survivor")
     model.population.options = .init(cropToFace: false, removeBackground: false)
@@ -331,14 +332,19 @@ extension PortraitPopulationTests {
     #expect(child.summary.breeders == [anchor.id])
     #expect(child.search.lineage?.anchors.first == anchor)
     #expect(!child.search.members.contains { $0.id == anchor.id })
-    #expect(child.search.members[0].parents == [anchor.id])
+    #expect(child.search.steps[0][0].parents == [anchor.id])
+    #expect(child.search.members[0].anchorIDs == [anchor.id])
+    let childLine = Set([anchor.id] + child.search.steps.map { $0[0].id })
+    #expect(child.search.steps.allSatisfy { step in
+      !step[0].parents.isEmpty && Set(step[0].parents).isSubset(of: childLine)
+    })
     #expect(child.search.members[0].lines.count > 1)
     #expect(child.review.events.isEmpty)
     #expect(child.search.lineage?.reserve == [anchor])
     await model.judgePopulation(.reject, targets: [child.search.members[0].id])
     #expect(model.population.selectedID == child.summary.id)
     #expect(await model.shutdown())
-    model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await model.open()
     try #require(await model.openPopulation(child.summary.id, photo: child.summary.photo))
     model.population.seconds = 0
@@ -348,7 +354,12 @@ extension PortraitPopulationTests {
     #expect(next.search.lineage?.slot == 1)
     #expect(next.summary.selectionModel == "Single survivor")
     #expect(next.summary.breeders == [anchor.id])
-    #expect(next.search.members[1].parents == [anchor.id])
+    #expect(next.search.steps[0][1].parents == [anchor.id])
+    #expect(next.search.members[1].anchorIDs == [anchor.id])
+    let nextLine = Set([anchor.id] + next.search.steps.map { $0[1].id })
+    #expect(next.search.steps.allSatisfy { step in
+      !step[1].parents.isEmpty && Set(step[1].parents).isSubset(of: nextLine)
+    })
     #expect(next.search.lineage?.reserve == [anchor])
     #expect(next.review.events.isEmpty)
     await model.judgePopulation(.preferFirst, targets: [anchor.id, next.search.members[1].id])
@@ -363,7 +374,7 @@ extension PortraitPopulationTests {
   @MainActor func migration() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Migration")
     model.population.options = .init(cropToFace: false, removeBackground: false)
@@ -381,7 +392,10 @@ extension PortraitPopulationTests {
     #expect(first.search.lineage?.slot == 0)
     #expect(first.search.lineage?.migrated == true)
     #expect(first.summary.selectionModel == "Migration")
-    #expect(first.search.members[0].parents.isEmpty)
+    let arrival = first.search.steps[0][0]
+    #expect(arrival.parents.isEmpty)
+    #expect(first.search.members[0].anchorIDs == [arrival.id])
+    #expect(first.search.lineage?.anchors.first == arrival)
     #expect(first.search.members[0].lines.count > 1)
     #expect(Array(first.search.members.dropFirst()) == Array(fixture.search.members.dropFirst()))
     #expect(first.search.lineage?.eligibleIDs == [first.search.members[0].id])
@@ -415,7 +429,7 @@ extension PortraitPopulationTests {
   @MainActor func sharedReserveHistory() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Shared roster")
     model.population.options = .init(cropToFace: false, removeBackground: false)
@@ -494,7 +508,7 @@ extension PortraitPopulationTests {
     await #expect(throws: PopulationError.self) { try await store.population(invalid.summary) }
     #expect(await model.shutdown())
 
-    let reopened = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let reopened = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await reopened.open()
     try #require(await reopened.openPopulation(second.summary.id, photo: second.summary.photo))
     #expect(reopened.population.current?.search.lineage?.reserve == reserve)

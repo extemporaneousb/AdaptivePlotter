@@ -65,6 +65,9 @@ trap 'rm -rf "$staging_root"' EXIT HUP INT TERM
 mkdir -p "$staging_bundle/Contents/MacOS" "$staging_bundle/Contents/Resources"
 install -m 644 "$project_root/Resources/$product.icns" "$staging_bundle/Contents/Resources/$product.icns"
 install -m 755 "$binary" "$staging_bundle/Contents/MacOS/${product}"
+if [ "$product" = PortraitStudio ]; then
+    "$binary" --artist-guide > "$staging_bundle/Contents/Resources/Artists.md"
+fi
 install -m 644 "$template" "$staging_bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :${product}BuildConfiguration string $configuration" \
     "$staging_bundle/Contents/Info.plist"

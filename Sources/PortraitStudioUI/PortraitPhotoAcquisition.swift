@@ -3,7 +3,7 @@ import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 
-package struct FlowPhotoAcquisitionResult: Sendable {
+package struct PortraitPhotoAcquisitionResult: Sendable {
   package var photos: [PhotoRef] = []
   package var failures: [String] = []
   package var adopted: PhotoRef?
@@ -15,10 +15,10 @@ package struct FlowPhotoAcquisitionResult: Sendable {
 
 /// Shared production orchestration. Closures expose acquisition boundaries to
 /// offscreen tests without opening a picker or camera.
-@MainActor package enum FlowPhotoAcquisition {
-  package static func capture(model: FlowAuthoringModel,
+@MainActor package enum PortraitPhotoAcquisition {
+  package static func capture(model: PortraitAuthoringModel,
     isStillCurrent: @escaping @MainActor () -> Bool = { true },
-    capture: @MainActor () async -> PortraitPhoto?) async -> FlowPhotoAcquisitionResult {
+    capture: @MainActor () async -> PortraitPhoto?) async -> PortraitPhotoAcquisitionResult {
     let intent = model.beginPhotoAcquisition(isStillCurrent: isStillCurrent)
     guard let photo = await capture() else { return .init() }
     if Task.isCancelled, model.acquisitionIsCurrent(intent) { model.invalidatePhotoAcquisition() }
@@ -27,19 +27,19 @@ package struct FlowPhotoAcquisitionResult: Sendable {
     return await model.addCapturedPhoto(photo, title: model.nextPhotoTitle(capturedAt: photo.capturedAt), intent: intent)
   }
 
-  package static func importPhotos(model: FlowAuthoringModel, multiple: Bool,
+  package static func importPhotos(model: PortraitAuthoringModel, multiple: Bool,
     isStillCurrent: @escaping @MainActor () -> Bool = { true },
-    pick: @MainActor (Bool) async -> [URL] = FlowAuthoringFiles.openPhotos,
+    pick: @MainActor (Bool) async -> [URL] = PortraitAuthoringFiles.openPhotos,
     read: @escaping @Sendable (URL) async throws -> Data = { url in
-      try await Task.detached { try FlowAuthoringFiles.readImage(url) }.value
+      try await Task.detached { try PortraitAuthoringFiles.readImage(url) }.value
     },
-    loadCollection: @escaping @Sendable (URL) async throws -> FlowPhotoCollection = { try await FlowPhotoAcquisition.loadCollection($0) },
-    isCollection: (URL) -> Bool = { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) async -> FlowPhotoAcquisitionResult {
+    loadCollection: @escaping @Sendable (URL) async throws -> FlowPhotoCollection = { try await PortraitPhotoAcquisition.loadCollection($0) },
+    isCollection: (URL) -> Bool = { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) async -> PortraitPhotoAcquisitionResult {
     let intent = model.beginPhotoAcquisition(isStillCurrent: isStillCurrent)
     let urls = await pick(multiple)
-    var result = FlowPhotoAcquisitionResult(presentationIsCurrent: { model.photoAcquisitionOwnsPresentation(intent) })
+    var result = PortraitPhotoAcquisitionResult(presentationIsCurrent: { model.photoAcquisitionOwnsPresentation(intent) })
     for url in urls {
-      let imported: FlowPhotoAcquisitionResult
+      let imported: PortraitPhotoAcquisitionResult
       if isCollection(url) {
         imported = await model.importPhotoCollection(url, intent: intent, adopting: false, load: loadCollection)
       } else {

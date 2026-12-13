@@ -37,19 +37,21 @@ package enum PopulationComparison {
       }
     }
     guard degree.contains(where: { $0 < n - 1 }) else { return [] }
-    var random = Random(state: seed)
+    var random = PopulationRandom(state: seed)
     let explore = random.pick(5) == 0
-    let trained = preference?.isTrained == true
-    let scores = members.map { member -> Double in
-      let score = trained ? preference!.utility(member.metrics) : member.metrics.score
+    let model = preference.flatMap { $0.isTrained ? $0 : nil }
+    let features = members.map { $0.metrics.features }
+    let scores = features.map { vector -> Double in
+      let score = model?.utility(features: vector) ?? 0
       return score.isFinite ? score : 0
     }
-    let features = members.map { $0.metrics.features }
-    let ordered = members.indices.sorted { scores[$0] == scores[$1] ? $0 < $1 : scores[$0] < scores[$1] }
+    let ordered = model == nil || explore ? [] : members.indices.sorted {
+      scores[$0] == scores[$1] ? $0 < $1 : scores[$0] < scores[$1]
+    }
     var questions = [Pair](), sampled = Set<Pair>()
     for attempt in 0..<192 {
       let a: Int, b: Int
-      if trained, !explore, attempt % 3 == 0 {
+      if !ordered.isEmpty, attempt % 3 == 0 {
         let position = random.pick(n)
         a = ordered[position]
         let distance = 1 + random.pick(min(16, n - 1))
@@ -79,10 +81,17 @@ package enum PopulationComparison {
         let start = random.pick(n)
         for offset in 0..<n where similar.count < 48 {
           let position = (start + offset) % n
-          for candidate in (position + 1)..<min(n, position + 9) {
+          // Skip *all* already answered neighbors. A fixed-width window
+          // misses the last unseen contrast in a heavily reviewed family.
+          // Each scan spends at most one miss, previously seen pairs and
+          // the remaining sample budget, so this is O(n + seen.count).
+          for candidate in (position + 1)..<n {
             let pair = Pair(ordered[position], ordered[candidate])
             guard matched(members[pair.a], members[pair.b]) else { break }
-            if !used.contains(pair) { similar.append(pair) }
+            if !used.contains(pair) {
+              similar.append(pair)
+              if similar.count == 48 { break }
+            }
           }
         }
       }
@@ -115,7 +124,7 @@ package enum PopulationComparison {
       // For Bradley–Terry, p(1-p) is largest when learned utilities are close.
       let gap = min(40, abs(scores[pair.a] - scores[pair.b]))
       let p = 1 / (1 + exp(-gap))
-      let uncertainty = trained ? 4 * p * (1 - p) : 1
+      let uncertainty = model != nil ? 4 * p * (1 - p) : 1
       let information = explore ? contrast : uncertainty * (0.05 + contrast)
       return information / sqrt(1 + Double(degree[pair.a] + degree[pair.b]))
     }
@@ -127,17 +136,5 @@ package enum PopulationComparison {
     }
     let result = [members[best.a], members[best.b]]
     return random.pick(2) == 0 ? result : Array(result.reversed())
-  }
-
-  private struct Random {
-    var state: UInt64
-    mutating func pick(_ count: Int) -> Int {
-      state &+= 0x9e3779b97f4a7c15
-      var value = state
-      value = (value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
-      value = (value ^ (value >> 27)) &* 0x94d049bb133111eb
-      value ^= value >> 31
-      return Int(value % UInt64(count))
-    }
   }
 }

@@ -14,7 +14,7 @@ struct FlowAuthoringHistoryNavigationTests {
   func fourLevelBranches() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, nominalPenWidthMM: 0.3,
+    let model = PortraitAuthoringModel(directory: root, nominalPenWidthMM: 0.3,
       purpose: .validationFixture, render: HistoryNavigationFixture.render)
     model.count = 3
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "History source")
@@ -89,7 +89,7 @@ struct FlowAuthoringHistoryNavigationTests {
     #expect(await model.shutdown())
     // Reopening restores child closures whose parent is a retained exact Drawing.
     // Reading only their program/raster would miss a lost parent or input record.
-    let cold = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: HistoryNavigationFixture.render)
+    let cold = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: HistoryNavigationFixture.render)
     await cold.open()
     for panel in [b, c, d, otherBranch, editedBranch, a] {
       await cold.selectRound(panel.round.id)
@@ -112,7 +112,7 @@ struct FlowAuthoringHistoryNavigationTests {
       await renders.record()
       return try await HistoryNavigationFixture.render(data, recipe, style)
     }
-    var model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: render)
+    var model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(5), title: "Sustainable history")
     try await configureSource(model)
     let photo = try #require(model.currentPhotoRef)
@@ -139,7 +139,7 @@ struct FlowAuthoringHistoryNavigationTests {
       #expect(try await library.inputs(for: photo).entries.isEmpty)
       #expect(await renders.calls == (cycle + 1) * 6)
       #expect(await model.shutdown())
-      model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: render)
+      model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: render)
       await model.open()
       try await assertExact(original, model: model)
       #expect(await renders.calls == (cycle + 1) * 6)
@@ -159,7 +159,7 @@ struct FlowAuthoringHistoryNavigationTests {
   func candidateStorageFailureRecovery(boundary: LibraryExchangeCatalogBoundary) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: HistoryNavigationFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: HistoryNavigationFixture.render)
     model.count = 3
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(6), title: "Recoverable history")
     try await configureSource(model)
@@ -205,14 +205,14 @@ struct FlowAuthoringHistoryNavigationTests {
     #expect(try await library.drawings().entries.isEmpty)
     #expect(try await library.inputs(for: photo).entries.isEmpty)
     #expect(await model.shutdown())
-    let cold = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: HistoryNavigationFixture.render)
+    let cold = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: HistoryNavigationFixture.render)
     await cold.open(); await cold.selectRound(original.round.id); await cold.browseCandidate(selected.candidate.id, prune: true)
     try await assertExact(selected, model: cold)
     #expect(cold.document?.candidates.count == 4 && !cold.needsRecovery && cold.error == nil)
     #expect(await cold.shutdown())
   }
 
-  private func configureSource(_ model: FlowAuthoringModel) async throws {
+  private func configureSource(_ model: PortraitAuthoringModel) async throws {
     let source = try #require(model.selectedSource), store = try #require(model.store)
     try await store.setAuthoringOptions(sourceID: source.id, options: HistoryNavigationFixture.options)
     await model.retryCandidateLoad()
@@ -226,7 +226,7 @@ struct FlowAuthoringHistoryNavigationTests {
     let raster: PortraitRaster
     let preview: Data
   }
-  private func freezePanel(_ model: FlowAuthoringModel) async throws -> Panel {
+  private func freezePanel(_ model: PortraitAuthoringModel) async throws -> Panel {
     #expect(model.error == nil && !model.needsRecovery && model.round?.status == .completed)
     let store = try #require(model.store), round = try #require(model.round)
     var candidates: [Material] = []
@@ -241,7 +241,7 @@ struct FlowAuthoringHistoryNavigationTests {
     #expect(candidates.count == 3)
     return .init(round: round, candidates: candidates)
   }
-  private func assertExact(_ original: Material, model: FlowAuthoringModel) async throws {
+  private func assertExact(_ original: Material, model: PortraitAuthoringModel) async throws {
     let store = try #require(model.store)
     #expect(model.candidate?.id == original.candidate.id && model.program == original.drawing.program)
     #expect(model.candidateUnavailableReason(original.candidate) == nil)
@@ -271,7 +271,7 @@ struct FlowAuthoringHistoryNavigationTests {
     }
     return values
   }
-  private func judgmentIdentity(_ model: FlowAuthoringModel) -> [UUID] {
+  private func judgmentIdentity(_ model: PortraitAuthoringModel) -> [UUID] {
     (model.document?.choices.map(\.id) ?? []) + (model.document?.pruneRevisions.map(\.id) ?? [])
       + (model.document?.rankings.map(\.id) ?? [])
   }

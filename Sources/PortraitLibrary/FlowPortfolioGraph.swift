@@ -334,6 +334,17 @@ package struct FlowMaterialSource: Sendable {
   package let recipe: FlowArtistRecipe
   package let analysisOptions: PortraitAnalysisOptions
   package let photo: FrozenPhotoRecord
+
+  package func adapt(parent: Drawing, context: PortraitMaterialContext, pen: StrokeStyle) async throws
+    -> DrawingProduction<PortraitRenderResult> {
+    guard let reference = parent.reference else { throw DrawingExchangeError.mismatchedParent }
+    let settings = PortraitFlowDrawingProducer.Settings(recipe: recipe, analysisOptions: analysisOptions,
+      strokeStyle: pen, nominalPenWidthMM: context.profile.nominalWidthMM, materialContext: context)
+    let input = PortraitFlowDrawingProducer.Input(data: data, input: parent.input, parent: .present(reference), photo: photo)
+    let result = try await PortraitImageAnalyzer().render(.init(data: data, pose: .front, style: .flowEdges,
+      options: analysisOptions, cachedRaster: raster, strokeStyle: pen, vectorOptions: settings.vectorOptions))
+    return try PortraitFlowDrawingProducer.admit(result: result, input: input, settings: settings, origin: .providedArtifacts)
+  }
 }
 extension FlowPortfolioStore {
   package func materialSource(for reference: DrawingRef) async throws -> FlowMaterialSource {

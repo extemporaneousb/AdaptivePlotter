@@ -8,6 +8,7 @@ import PortraitLibrary
 import PortraitStudioUI
 import PlotterRuntime
 import PlotterModel
+import PlotterTestSupport
 import SwiftUI
 import Testing
 @testable import PortraitStudio
@@ -66,7 +67,7 @@ struct PortraitStudioShellTests {
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Photo A")
     await model.generate(refining: false)
     let candidateA = try #require(model.roundCandidates.first?.id)
@@ -90,7 +91,7 @@ struct PortraitStudioShellTests {
   @Test("Same-photo history ABA cannot revive an asynchronous generated handoff")
   func generatedHandoffRejectsHistoryABA() async throws {
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(9), title: "Handoff lifetime fixture")
     model.count = 3; await model.generate(refining: false)
     let a = try #require(model.roundCandidates.first?.id)
@@ -127,11 +128,11 @@ struct PortraitStudioShellTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func productionShellControls() async throws {
     _ = NSApplication.shared
-    enableAccessibility()
+    HostedAccessibility.enable()
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(29), title: "Photo 29")
     let photo = try #require(model.currentPhotoRef)
     #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
@@ -155,7 +156,10 @@ struct PortraitStudioShellTests {
     delegate.openDestination = { deliveries.append($0) }
     let shell = PortraitStudioAuthoringWindow(authoring: model, acquisition: owner, library: library,
       delegate: delegate)
-    let host = NSHostingController(rootView: shell.frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
+    // Exercise the production countdown in an offscreen, active SwiftUI scene.
+    let host = NSHostingController(rootView: shell.frame(width: 1280, height: 850)
+      .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light)
+      .environment(\.scenePhase, .active))
     host.sizingOptions = []
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850),
       styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -163,7 +167,7 @@ struct PortraitStudioShellTests {
     window.contentViewController = host; window.setContentSize(NSSize(width: 1280, height: 850)); window.orderFront(nil)
     defer { window.orderOut(nil); window.contentViewController = nil; window.close() }
     try #require(await wait { self.button("portraitStudio.destination.photos", in: window) != nil }, "\(diagnostic(window))")
-    let actions = tree(window).filter { $0.accessibilityRole() == .button }
+    let actions = HostedAccessibility.tree(window).filter { $0.accessibilityRole() == .button }
     #expect(actions.filter { $0.accessibilityIdentifier() == "portraitStudio.send" }.count == 1)
     for id in ["booth", "photos", "drawing"] { #expect(button("portraitStudio.destination." + id, in: window) != nil) }
     let send = try #require(button("portraitStudio.send", in: window))
@@ -189,6 +193,18 @@ struct PortraitStudioShellTests {
     try snapshot(host.view, name: "studio-production-shell.png")
     try press("population.compare", in: window)
     try #require(await wait { self.button("population.preferA", in: window)?.isAccessibilityEnabled() == true })
+    try snapshot(host.view, name: "studio-production-pair.png")
+    #expect(button("population.previousPair", in: window)?.isAccessibilityEnabled() == false)
+    try #require(await wait(timeout: .seconds(25)) {
+      self.button("population.previousPair", in: window)?.isAccessibilityEnabled() == true
+        && self.button("population.preferA", in: window)?.isAccessibilityEnabled() == true
+    })
+    #expect(model.population.review?.events.isEmpty == true && model.population.selectedID == first)
+    try press("population.previousPair", in: window)
+    try #require(await wait {
+      self.button("population.previousPair", in: window)?.isAccessibilityEnabled() == false
+        && self.button("population.preferA", in: window)?.isAccessibilityEnabled() == true
+    })
     try press("population.preferA", in: window)
     try #require(await wait { !model.isBusy && model.population.review?.events.last?.vote == .preferFirst })
     #expect(model.population.review?.killed.isEmpty == true)
@@ -255,11 +271,11 @@ struct PortraitStudioShellTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func latestBoothCropTransfersToPopulation() async throws {
     _ = NSApplication.shared
-    enableAccessibility()
+    HostedAccessibility.enable()
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Region fixture")
     let photo = try #require(model.currentPhotoRef)
     let original = try #require(model.document)
@@ -299,11 +315,11 @@ struct PortraitStudioShellTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func nativeCameraLifecycle() async throws {
     _ = NSApplication.shared
-    enableAccessibility()
+    HostedAccessibility.enable()
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory), driver = StudioShellCameraDriver()
     let owner = PortraitStudioModel(camera: CameraCapture(driver: driver), library: library, photoAcquirer: StudioShellPhotoAcquirer())
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open()
     var navigation = DrawingLibraryRoute()
     let delegate = PortraitStudioApplicationDelegate(); delegate.destinationRoot = directory.appendingPathComponent("fake-destination")
@@ -340,11 +356,11 @@ struct PortraitStudioShellTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func generationDisclosureAndRestoration() async throws {
     _ = NSApplication.shared
-    enableAccessibility()
+    HostedAccessibility.enable()
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(7), title: "Generation tree")
     await model.generatePopulation(seed: 7)
     let parent = try #require(model.population.selectedID)
@@ -354,7 +370,7 @@ struct PortraitStudioShellTests {
     let child = try #require(model.population.selectedID)
     try #require(child != parent)
     let rounds = model.population.rounds
-    let host = NSHostingController(rootView: FlowAuthoringView(model: model, camera: owner, embedded: true)
+    let host = NSHostingController(rootView: PortraitAuthoringView(model: model, camera: owner, embedded: true)
       .frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850),
       styleMask: [.titled], backing: .buffered, defer: false)
@@ -400,12 +416,12 @@ struct PortraitStudioShellTests {
     _ = NSApplication.shared
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory), owner = PortraitStudioModel(library: DrawingLibrary(directoryURL: directory.appendingPathComponent("camera")))
-    let model = FlowAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(8), title: "Native Flow pruning fixture")
     model.count = 3; await model.generate(refining: false)
     await model.browseCandidate(try #require(model.roundCandidates.first?.id), prune: true)
     let original = try #require(model.program)
-    let host = NSHostingController(rootView: FlowAuthoringView(model: model, camera: owner, embedded: true).frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
+    let host = NSHostingController(rootView: PortraitAuthoringView(model: model, camera: owner, embedded: true).frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua); window.contentViewController = host; window.orderFront(nil)
     defer { window.orderOut(nil); window.contentViewController = nil; window.close() }
@@ -516,55 +532,14 @@ struct PortraitStudioShellTests {
     view.mouseDragged(with: try event(.leftMouseDragged, end))
     view.mouseUp(with: try event(.leftMouseUp, end))
   }
-  // SwiftUI virtual nodes implement the public AX selectors without
-  // necessarily declaring conformance to NSAccessibilityProtocol.
-  @MainActor private struct Control {
-    let object: AnyObject
-    func accessibilityIdentifier() -> String? { object.accessibilityIdentifier?() }
-    func accessibilityRole() -> NSAccessibility.Role? { object.accessibilityRole?() }
-    func isAccessibilityEnabled() -> Bool { object.isAccessibilityEnabled?() == true }
-    func accessibilityPerformPress() -> Bool { object.accessibilityPerformPress?() == true }
-    func children() -> [Any] { object.accessibilityChildren?() ?? [] }
-  }
-
-  private static let initializeHost: Void = {
-    if !NSApp.isRunning {
-      NSApp.setActivationPolicy(.prohibited)
-      NSApp.finishLaunching()
-    }
-  }()
-
-  private func enableAccessibility() {
-    // Prime AX for the test process only. A command-line SwiftPM host has
-    // no application run loop to request the SwiftUI accessibility tree.
-    _ = Self.initializeHost
-    let process = AXUIElementCreateApplication(getpid())
-    var role: CFTypeRef?
-    let status = AXUIElementCopyAttributeValue(process, kAXRoleAttribute as CFString, &role)
-    if status != .success { print("Local AX role unavailable", status.rawValue) }
-  }
-
-  private func tree(_ window: NSWindow) -> [Control] {
-    guard let content = window.contentView else { return [] }
-    content.layoutSubtreeIfNeeded()
-    window.displayIfNeeded()
-    var pending = [Control(object: content)], result = [Control]()
-    var seen = Set<ObjectIdentifier>()
-    while let node = pending.popLast(), result.count < 4096 {
-      guard seen.insert(ObjectIdentifier(node.object)).inserted else { continue }
-      result.append(node)
-      pending += node.children().map { Control(object: $0 as AnyObject) }
-    }
-    return result
-  }
   private func diagnostic(_ window: NSWindow) -> String {
-    let children = tree(window).prefix(40).map { item in
+    let children = HostedAccessibility.tree(window).prefix(40).map { item in
       "\(type(of: item.object)) \(item.accessibilityRole()?.rawValue ?? "-") \(item.accessibilityIdentifier() ?? "-")"
     }
     return children.joined(separator: ", ")
   }
-  private func button(_ id: String, in window: NSWindow) -> Control? {
-    tree(window).first { $0.accessibilityRole() == .button && $0.accessibilityIdentifier() == id }
+  private func button(_ id: String, in window: NSWindow) -> HostedAccessibility? {
+    HostedAccessibility.tree(window).first { $0.accessibilityRole() == .button && $0.accessibilityIdentifier() == id }
   }
   private func press(_ id: String, in window: NSWindow) throws {
     let match = button(id, in: window)

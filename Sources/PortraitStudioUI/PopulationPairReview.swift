@@ -2,127 +2,171 @@ import SwiftUI
 import PortraitArtists
 import PortraitLibrary
 
-/// Sampling and labeling are independent of breeding. The two presented
-/// identities remain fixed until the event has been committed successfully.
-struct PopulationPairReview: View {
-  let model: FlowAuthoringModel
+struct PopulationPairReview<Preview: View>: View {
+  @Environment(\.scenePhase) private var phase
+  let model: PortraitAuthoringModel
   let sheet: PopulationSheet
   let close: () -> Void
-  let preview: (PopulationMember) -> AnyView
+  let preview: (PopulationMember) -> Preview
+  @State private var session: PopulationPairSession
 
-  @State private var shown: [PopulationMember] = []
-  @State private var seen = Set<Set<UUID>>()
-  @State private var count = 0
-  @State private var density: PortraitPreference.Direction?
-  @State private var failure: String?
-  @State private var pending = true
-  @State private var query = 0
-
-  var body: some View {
-    VStack(spacing: 12) {
-      HStack {
-        Button("All drawings", systemImage: "chevron.left", action: close)
-          .accessibilityIdentifier("population.allDrawings")
-        Spacer()
-        if let density {
-          Text("More strokes \(density.mean.formatted(.percent.precision(.fractionLength(0))))")
-            .help("Estimated chance the denser drawing wins, from \(density.observations) comparisons with different stroke counts. Other differences can affect the choice.")
-        }
-        Text(count == 1 ? "1 observation" : "\(count) observations").monospacedDigit().foregroundStyle(.secondary)
-          .help("Eligible explicit comparisons and labels across the library. Excluded photos never train the model.")
-      }
-      Text("Which drawing better captures this person?").font(.title2)
-      if shown.count == 2, PopulationComparison.matched(shown[0], shown[1]) {
-        Text("Same dominant style · \(shown[0].lines.count) and \(shown[1].lines.count) strokes")
-          .font(.callout).foregroundStyle(.secondary)
-      }
-      if let failure {
-        ContentUnavailableView("Comparison unavailable", systemImage: "exclamationmark.triangle",
-          description: Text(failure))
-      } else if shown.count == 2 {
-        HStack(spacing: 14) {
-          ForEach(0..<2, id: \.self) { side in
-            Button { answer(side == 0 ? .preferFirst : .preferSecond) } label: {
-              VStack(spacing: 8) {
-                preview(shown[side])
-                Text(side == 0 ? "A" : "B").font(.title3.weight(.medium))
-              }
-            }.buttonStyle(.plain)
-              .keyboardShortcut(side == 0 ? "a" : "b", modifiers: [])
-              .accessibilityIdentifier(side == 0 ? "population.preferA" : "population.preferB")
-              .accessibilityLabel(side == 0 ? "Prefer A" : "Prefer B")
-          }
-        }.disabled(pending || model.isBusy)
-        HStack {
-          Text("A or B records a preference. Both stay in the population.").foregroundStyle(.secondary)
-          Spacer()
-          Button("Skip") { answer(.skip) }.disabled(pending || model.isBusy)
-            .keyboardShortcut(.space, modifiers: []).accessibilityIdentifier("population.skip")
-        }
-      } else if pending {
-        Spacer()
-        ProgressView("Choosing a pair…")
-        Spacer()
-      } else {
-        Spacer()
-        Text("All distinct pairs reviewed.").foregroundStyle(.secondary)
-        Button("Breed another drawing", systemImage: "plus") {
-          Task { await model.generatePopulation(evolving: true) }
-        }.disabled(model.isBusy)
-        Spacer()
-      }
-    }
-    .task(id: Query(round: sheet.record.summary.id, revision: query)) { await sample() }
+  init(model: PortraitAuthoringModel, sheet: PopulationSheet, evolving: Bool, close: @escaping () -> Void,
+    preview: @escaping (PopulationMember) -> Preview) {
+    self.model = model
+    self.sheet = sheet
+    self.close = close
+    self.preview = preview
+    let session = PopulationPairSession()
+    session.evolve = evolving
+    _session = State(initialValue: session)
   }
 
   private struct Query: Equatable {
     let round: UUID
     let revision: Int
+    let guide: Bool
   }
 
-  private func sample() async {
-    guard let store = model.store, let current = model.population.current else { return }
-    pending = true
-    defer { pending = false }
-    do {
-      let fit = try await store.populationPreference()
-      try Task.checkCancellation()
-      let killed = current.review.killed
-      let survivors = current.search.population.filter { !killed.contains($0.id) }
-      let prior = current.review.events.filter { $0.targets.count == 2 }.map { Set($0.targets) }
-      let history = seen.union(prior)
-      let next = await Task.detached(priority: .userInitiated) {
-        PopulationComparison.pair(from: survivors, excluding: history,
-          preference: fit, seed: .random(in: 1...UInt64.max), seekMatch: history.count % 3 == 2)
-      }.value
-      guard !Task.isCancelled, current.summary.id == model.population.selectedID else { return }
-      count = fit.count
-      density = fit.directions?["lifts"]
-      seen = history
-      shown = next
-      // Exhaustion adds one new individual. Earlier judgments stay attached
-      // to their original occurrences and the previous pair is never replayed.
-      if next.isEmpty, survivors.count >= 2, !history.isEmpty, !model.isBusy {
-        await model.generatePopulation(evolving: true)
-      }
-    } catch is CancellationError { return }
-    catch { failure = error.localizedDescription }
+  private struct Clock: Equatable {
+    let ticket: UUID
+    let seconds: Int
   }
 
-  private func answer(_ vote: PopulationVote) {
-    guard !pending, !model.isBusy, shown.count == 2 else { return }
-    let ids = shown.map(\.id), round = sheet.record.summary.id
-    pending = true
-    let before = model.population.review?.events.count ?? 0
-    Task { @MainActor in
-      await model.judgePopulation(vote, targets: ids)
-      guard model.population.selectedID == round, let review = model.population.review,
-        review.events.count > before, review.events.last?.targets == ids else {
-        pending = false
-        return
+  private var countdown: Clock? {
+    guard let pair = session.shown, pair.round == sheet.record.summary.id, !session.pending,
+      !session.held, !model.isBusy, !model.needsRecovery, !model.population.guidePresented, phase == .active else { return nil }
+    return Clock(ticket: pair.id, seconds: session.seconds)
+  }
+
+  var body: some View {
+    let round = sheet.record.summary.id
+    let timer = countdown
+    return VStack(spacing: 12) {
+      HStack {
+        Button("All drawings", systemImage: "chevron.left") {
+          model.population.pause()
+          close()
+        }.accessibilityIdentifier("population.allDrawings")
+        Spacer()
+        Text("Which drawing do you prefer?").font(.headline)
+        Spacer()
+        Button("Previous", systemImage: "arrow.uturn.backward") { session.restorePrevious(model) }
+          .disabled(session.previous == nil || (model.isBusy && !model.population.playing))
+          .accessibilityIdentifier("population.previousPair")
+          .help("Recall the last question and hold it. A or B replaces an earlier preference.")
       }
-      seen.insert(Set(ids))
-      query += 1
+
+      if let failure = session.failure {
+        ContentUnavailableView {
+          Label("Comparison unavailable", systemImage: "exclamationmark.triangle")
+        } description: {
+          Text(failure)
+        } actions: {
+          Button("Retry") { session.retry() }
+        }
+      } else if let pair = session.shown, pair.round == round {
+        HStack(spacing: 14) {
+          choice(pair.a, side: "A", ticket: pair.id, vote: .preferFirst)
+          choice(pair.b, side: "B", ticket: pair.id, vote: .preferSecond)
+        }.id(pair.id).disabled(session.pending || model.isBusy)
+        HStack {
+          Text(questionHelp(pair))
+            .font(.callout).foregroundStyle(.secondary)
+          Spacer()
+          Button("Skip") { answer(.skip, ticket: pair.id) }
+            .disabled(session.pending || model.isBusy)
+            .keyboardShortcut(.space, modifiers: []).accessibilityIdentifier("population.skip")
+            .help("Move on without a preference. Skip keeps an earlier answer unchanged.")
+        }
+      } else if session.pending || model.isBusy {
+        Spacer()
+        ProgressView("Choosing a pair…")
+        Spacer()
+      } else {
+        ContentUnavailableView {
+          Label("No new pair available", systemImage: "rectangle.split.2x1")
+        } description: {
+          Text("Generate a new drawing to include another survivor.")
+        } actions: {
+          Button("Breed another drawing", systemImage: "plus") { model.startEvolution(singleStep: true) }
+        }
+      }
+      controls
     }
+    .task(id: Query(round: round, revision: session.revision, guide: model.population.guidePresented)) { await session.sample(model, round: round) }
+    .task(id: timer) {
+      guard let timer else { return }
+      await session.countdown(model, ticket: timer.ticket)
+    }
+    .onDisappear { model.population.pause() }
+  }
+
+  private func questionHelp(_ pair: PopulationPairSession.Question) -> String {
+    if let choice = pair.choice {
+      if choice == .skip { return "Previously skipped · Choose A or B to add a preference" }
+      let side = choice == .preferFirst ? "A" : "B"
+      return "You chose \(side) · A or B replaces your choice, Skip keeps it"
+    }
+    let kind: String
+    if pair.controlled { kind = "Controlled pair" }
+    else if sheet.record.search.study.paired { kind = "Free comparison" }
+    else if PopulationComparison.matched(pair.a, pair.b) { kind = "Similar style and stroke count" }
+    else { kind = "Free comparison" }
+    return kind + (model.population.trainingExcluded
+      ? " · Saved choices are excluded from training" : " · A / B to choose, Space to skip, H to hold")
+  }
+
+  private var controls: some View {
+    @Bindable var session = session
+    return HStack(spacing: 12) {
+      Button {
+        if session.held { session.held = false } else { session.hold(model) }
+      } label: {
+        Label(session.held ? "Resume" : "Hold", systemImage: session.held ? "play.fill" : "pause.fill")
+          .frame(minWidth: 66)
+      }.keyboardShortcut("h", modifiers: []).accessibilityIdentifier("population.holdPair")
+        .help("Freeze this question until you answer or resume (H).")
+      Picker("Time per pair", selection: $session.seconds) {
+        ForEach([10, 20, 30], id: \.self) { seconds in Text("\(seconds)s").tag(seconds) }
+      }.pickerStyle(.segmented).labelsHidden().fixedSize()
+      Text(session.held ? "Held" : model.population.playing ? "Breeding…" : countdown == nil ? "Paused" : "Next in \(session.remaining)s")
+        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+      Spacer(minLength: 0)
+      let state = model.population
+      Text(state.runStep >= state.runLimit ? "Limit reached" : "Births \(state.runStep) / \(state.runLimit)")
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        .help("Births in this run. At the limit, questions continue without automatic births.")
+      Toggle("Evolve on timeout", isOn: $session.evolve)
+        .accessibilityIdentifier("population.evolveOnTimeout")
+        .help("Breed one drawing on each timeout for up to \(model.population.runLimit) steps. Silence never counts as a vote.")
+        .onChange(of: state.runStep) { _, step in
+          if step >= state.runLimit { session.evolve = false }
+        }
+        .onChange(of: session.evolve) { _, active in
+          if !active { model.population.pause() }
+          else if model.population.runStep >= model.population.runLimit { model.population.runStep = 0 }
+        }
+    }
+  }
+
+  private func choice(_ member: PopulationMember, side: String, ticket: UUID, vote: PopulationVote) -> some View {
+    Button { answer(vote, ticket: ticket) } label: {
+      VStack(spacing: 8) {
+        preview(member)
+          .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.secondary.opacity(0.25)) }
+        HStack {
+          Text(side).font(.title3.weight(.semibold))
+          Text("\(member.lines.count) strokes").monospacedDigit().foregroundStyle(.secondary)
+        }
+      }
+    }.buttonStyle(.plain)
+      .keyboardShortcut(vote == .preferFirst ? "a" : "b", modifiers: [])
+      .accessibilityIdentifier("population.prefer" + side)
+      .accessibilityLabel("Prefer " + side)
+      .accessibilityValue("\(member.lines.count) strokes")
+  }
+
+  private func answer(_ vote: PopulationVote, ticket: UUID) {
+    Task { await session.answer(vote, ticket: ticket, model: model) }
   }
 }

@@ -378,7 +378,7 @@ import Testing
     let targetRoot = fixture.root.appendingPathComponent("standalone")
     let library = DrawingLibrary(directoryURL: targetRoot)
     let acquisition = PortraitStudioModel(library: library)
-    let authoring = FlowAuthoringModel(directory: targetRoot, library: library)
+    let authoring = PortraitAuthoringModel(directory: targetRoot, library: library)
     let delegate = PortraitStudioApplicationDelegate()
     var route = DrawingLibraryRoute()
     route.workspace = .drawingStudio; route.collection = .children
@@ -501,7 +501,7 @@ import Testing
   @Test("A quit canceled by an admitted autosave failure restores standalone Drawing handoff admission")
   func canceledQuitRestoresDrawingAdmission() async throws {
     let fixture = try await DestinationFixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
-    let authoring = FlowAuthoringModel(library: fixture.library, purpose: .validationFixture)
+    let authoring = PortraitAuthoringModel(library: fixture.library, purpose: .validationFixture)
     await authoring.open()
     let gate = StudioDocumentCommitGate()
     try await fixture.library.holdStudioPublication(gate, failAfterRelease: true)

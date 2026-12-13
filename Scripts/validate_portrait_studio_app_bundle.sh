@@ -34,6 +34,11 @@ if [ ! -s "$icon" ] || [ "$(/usr/bin/head -c 4 "$icon")" != icns ]; then
     echo "missing or invalid PortraitStudio icon resource" >&2
     exit 1
 fi
+guide="$bundle/Contents/Resources/Artists.md"
+if [ ! -s "$guide" ] || ! grep -Fxq '# Portrait Studio artist guide' "$guide"; then
+    echo "missing or invalid PortraitStudio artist guide" >&2
+    exit 1
+fi
 expect_plist_value CFBundleExecutable PortraitStudio
 expect_plist_value CFBundleIdentifier com.bullard.PortraitStudio
 expect_plist_value CFBundlePackageType APPL

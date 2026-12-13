@@ -1,92 +1,5 @@
 import Foundation
 
-/// Stable identities for the genes. Each artist shares the same crop, coordinate
-/// system, feature labels and tone field. No per-candidate image analysis.
-package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
-  // Original identifiers and declaration order remain part of archive coding.
-  case flow, stipple, hatch, ribbon, facets
-  case tone, contour, sketch
-  case fineFlow, broadFlow, swiftSketch, continuation
-
-  package static let active: [Self] = [.flow, .tone, .contour, .sketch]
-
-  package static func sources(for study: PopulationStudy) -> [Self] {
-    switch study {
-    case .flowVariants: active + [.fineFlow, .broadFlow]
-    case .models: active + [.fineFlow, .broadFlow, .swiftSketch]
-    default: active
-    }
-  }
-
-  package var title: String {
-    switch self {
-    case .flow: "Flow structure"
-    case .tone: "Flow tone"
-    case .contour: "Contour"
-    case .sketch: "Sketch"
-    case .fineFlow: "Fine Flow"
-    case .broadFlow: "Broad Flow"
-    case .swiftSketch: "SwiftSketch"
-    case .continuation: "Flow extension"
-    case .stipple: "Stipple"
-    case .hatch: "Engraving"
-    case .ribbon: "Wave print"
-    case .facets: "Facets"
-    }
-  }
-
-  var limit: Int {
-    switch self {
-    case .flow, .fineFlow, .broadFlow, .swiftSketch: 900
-    case .continuation: 32
-    case .tone: 900
-    case .contour: 1_200
-    case .sketch: 1_200
-    case .stipple: 5_100
-    case .hatch: 1_150
-    case .ribbon: 760
-    case .facets: 430
-    }
-  }
-
-  package func fraction(in region: PopulationRegion) -> Double {
-    let fractions: (features: Double, face: Double, surround: Double)
-    switch self {
-    case .flow: fractions = (0.97, 0.31, 0.42)
-    case .fineFlow: fractions = (1, 0.18, 0.35)
-    case .broadFlow: fractions = (0.87, 0.45, 0.70)
-    case .swiftSketch: fractions = (1, 1, 1)
-    case .continuation: fractions = (0, 0, 0)
-    case .tone: fractions = (0.80, 0.50, 0.65)
-    case .contour: fractions = (0.94, 0.58, 0.65)
-    case .sketch: fractions = (0.98, 0.55, 0.68)
-    case .stipple: fractions = (1, 0.97, 0.92)
-    case .hatch: fractions = (0.97, 0.85, 0.76)
-    case .ribbon: fractions = (1, 0.96, 0.90)
-    case .facets: fractions = (0.95, 0.67, 0.63)
-    }
-    switch region {
-    case .features: return fractions.features
-    case .face: return fractions.face
-    case .surround: return fractions.surround
-    }
-  }
-
-  fileprivate func render(_ field: PopulationMarkField, model: [[CGPoint]]?) throws -> [PopulationMark] {
-    switch self {
-    case .flow: try field.selectiveFlow()
-    case .tone: try field.flowTone()
-    case .contour: try field.portraitPaths(style: .contours, artist: self)
-    case .sketch: try field.portraitPaths(style: .sketch, artist: self)
-    case .fineFlow: try field.alternateFlow(fine: true)
-    case .broadFlow: try field.alternateFlow(fine: false)
-    case .swiftSketch: try field.resolved(model ?? [], artist: self)
-    case .continuation: []
-    case .stipple, .hatch, .ribbon, .facets: []
-    }
-  }
-}
-
 package enum PopulationRegion: String, Codable, CaseIterable, Sendable {
   case features, face, surround
 }
@@ -116,22 +29,44 @@ package struct PopulationMarkBank: Codable, Sendable {
   package let layers: [PopulationArtist: [PopulationMark]]
 
   package init(raster: PortraitRaster, width: Double = 0.4, study: PopulationStudy = .styles,
-    extending existing: PopulationMarkBank? = nil, model: [[CGPoint]]? = nil,
+    extending existing: PortraitLinePool? = nil, inferred: [PopulationArtist: [[CGPoint]]] = [:],
     includeContinuations: Bool = false) throws {
     try Task.checkCancellation()
     try raster.validateAnalysisEvidence()
+    guard width.isFinite, width > 0, raster.luminance.allSatisfy({ (0...1).contains($0) }),
+      existing.map({ $0.raster == raster && $0.fieldWidth == width }) ?? true
+    else { throw PopulationError.invalidHistory }
+
     let sources = PopulationArtist.sources(for: study)
-    var result = existing?.layers ?? [:]
+    let requested = Set(sources + (includeContinuations ? [.continuation] : []))
+    var result = existing?.bank.layers.filter { requested.contains($0.key) } ?? [:]
     let needed = sources.filter { result[$0] == nil }
-    if needed.isEmpty { layers = result; return }
-    let field = try PopulationMarkField(raster, traceFlow: needed.contains(.flow) || needed.contains(.tone))
+    if needed.isEmpty && (!includeContinuations || result[.continuation] != nil) {
+      layers = result
+      return
+    }
+    let field = try PopulationMarkField(raster, preparing: needed)
     let aspect = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
     for artist in needed {
       try Task.checkCancellation()
-      let marks = try artist.render(field, model: model)
-      let paths = try PopulationGeometry.resolve(marks.map(\.points), aspect: aspect, width: width)
-      result[artist] = try field.resolved(paths, artist: artist)
-      if artist == .swiftSketch && result[artist]?.isEmpty != false { throw PopulationError.noLines }
+      guard artist.input != .face || raster.faceBounds != nil else { throw PopulationError.noFace }
+      let raw: [[CGPoint]]
+      switch artist.renderer {
+      case .native(_, let kernel):
+        raw = try kernel(field, artist).map(\.points)
+      case .prediction:
+        guard let curves = inferred[artist] else { throw PopulationError.noLines }
+        raw = curves
+      case .derived(let source, let transform):
+        guard let basis = result[source] else { throw PopulationError.invalidHistory }
+        raw = try transform(field, basis, aspect, width)
+      case .alternative, .archived:
+        throw PopulationError.invalidHistory
+      }
+      let paths = try PopulationGeometry.resolve(raw, aspect: aspect, width: width)
+      let marks = try field.resolved(paths, artist: artist)
+      if case .prediction = artist.renderer, marks.isEmpty { throw PopulationError.noLines }
+      result[artist] = marks
     }
     if includeContinuations, result[.continuation] == nil, let base = result[.flow] {
       let variants = try field.continuations(of: base, aspect: aspect, width: width)
@@ -167,7 +102,8 @@ package struct PopulationMarkBank: Codable, Sendable {
         throw PortraitDrawingError.unreadableImage
       }
       for mark in layer.marks {
-        guard mark.points.count >= 2, (0...1).contains(mark.salience), (0..<1).contains(mark.rank),
+        guard artist == .continuation || mark.continuationOf == nil,
+          mark.points.count >= 2, (0...1).contains(mark.salience), (0..<1).contains(mark.rank),
           mark.length.isFinite, mark.length > 0,
           mark.points.allSatisfy({ (0...1).contains($0.x) && (0...1).contains($0.y) }),
           abs(PopulationMark.arcLength(mark.points) - mark.length) <= mark.length * 1e-10
@@ -176,8 +112,10 @@ package struct PopulationMarkBank: Codable, Sendable {
       decoded[artist] = layer.marks
     }
     guard !decoded.isEmpty else { throw PortraitDrawingError.unreadableImage }
+    var seen = Set<Int>()
     for mark in decoded[.continuation] ?? [] {
       guard let source = mark.continuationOf, let base = decoded[.flow], base.indices.contains(source),
+        seen.insert(source).inserted, mark.points.count > base[source].points.count,
         mark.points.starts(with: base[source].points) || mark.points.suffix(base[source].points.count).elementsEqual(base[source].points)
       else { throw PortraitDrawingError.unreadableImage }
     }
@@ -200,11 +138,11 @@ struct PopulationMarkField {
   let height: Int
   let scale: Double
   let flowLayers: PortraitFlowRenderer.Layers
-  let preparedPortrait: PortraitRaster
+  let preparedPortrait: PortraitRaster?
   let portraitOptions: PortraitVectorOptions
   private let regions: [PopulationRegion]
 
-  init(_ raster: PortraitRaster, traceFlow: Bool = true) throws {
+  init(_ raster: PortraitRaster, preparing artists: [PopulationArtist] = []) throws {
     self.raster = raster
     let w = raster.width, h = raster.height
     width = w
@@ -215,13 +153,14 @@ struct PopulationMarkField {
     portraitOptions = PortraitVectorOptions(contourLevels: 6,
       minimumContourLength: max(2.2, 3.2 * resolution), simplificationTolerance: 0.25,
       tonalStrength: 1, smoothing: 0.7 * resolution, sketchThreshold: 0.009)
-    preparedPortrait = try PortraitVectorizer.preparedRaster(raster, options: portraitOptions)
+    preparedPortrait = artists.contains { $0.preparation == .portrait }
+      ? try PortraitVectorizer.preparedRaster(raster, options: portraitOptions) : nil
     let labels = Self.regionMap(raster)
     regions = labels
 
     // Both contributions are traced together from one source and orientation
     // field. Tone never changes the image used by structural tracing.
-    if traceFlow, min(w, h) >= 3 {
+    if artists.contains(where: { $0.preparation == .flow }), min(w, h) >= 3 {
       flowLayers = try PortraitFlowRenderer.layers(from: raster,
         options: PortraitVectorOptions(minimumContourLength: max(2.2, 3.2 * scale),
           simplificationTolerance: 0.25, hatchSpacing: max(3, Int((6 * scale).rounded())),

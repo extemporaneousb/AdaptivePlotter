@@ -43,7 +43,7 @@ struct DrawingBrowserTests {
   func exactPhotoDetailRoute() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let authoring = FlowAuthoringModel(directory: root, library: library, purpose: .validationFixture)
+    let authoring = PortraitAuthoringModel(directory: root, library: library, purpose: .validationFixture)
     await authoring.open()
     let bytes = FlowAuthoringFixture.image(4)
     await authoring.addPhoto(data: bytes, title: "Photo A")
@@ -54,12 +54,12 @@ struct DrawingBrowserTests {
     let options = PortraitAnalysisOptions(cropToFace: true, removeBackground: false,
       manualRegion: .init(x: 0.125, y: 0.125, width: 0.75, height: 0.75))
     let round = try await store.beginRound(sourceID: source.id, recipes: [.standard], analysisOptions: options)
-    let production = try await FlowAuthoringRenderer().produce(data: bytes, recipe: .standard, strokeStyle: authoring.strokeStyle,
+    let production = try await PortraitAuthoringRenderer().produce(data: bytes, recipe: .standard, strokeStyle: authoring.strokeStyle,
       nominalPenWidthMM: nil, photo: frozenPhoto, analysisOptions: options)
     try #require(production.artifacts.drawingInput?.photo.reference == photo)
     try #require(production.drawing.program.strokes.count > 1)
     let candidate = try await store.completeCandidate(roundID: round.id, slot: 0, production: production,
-      previewPNG: FlowAuthoringRenderer.preview(production.drawing.program))
+      previewPNG: PortraitAuthoringRenderer.preview(production.drawing.program))
     try await store.finishRound(round.id)
     await authoring.browseCandidate(candidate.id, prune: true)
     let original = try #require(try await authoring.retainedDrawing().reference)
@@ -295,7 +295,7 @@ struct DrawingBrowserTests {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
     let acquisition = PortraitStudioModel(library: library)
-    let authoring = FlowAuthoringModel(directory: root, library: library)
+    let authoring = PortraitAuthoringModel(directory: root, library: library)
     let delegate = PortraitStudioApplicationDelegate()
     let base = try await acquisition.sketches.retain(DrawingEditFixture.value(), reason: "save")
     let baseRef = try #require(base.reference)
@@ -374,7 +374,7 @@ struct DrawingBrowserTests {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
     let acquisition = PortraitStudioModel(library: library)
-    let authoring = FlowAuthoringModel(directory: root, library: library)
+    let authoring = PortraitAuthoringModel(directory: root, library: library)
     let base = try await acquisition.sketches.retain(DrawingEditFixture.value(), reason: "save")
     let baseRef = try #require(base.reference)
     var navigation = DrawingLibraryRoute()

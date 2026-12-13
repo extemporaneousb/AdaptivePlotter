@@ -14,7 +14,7 @@ struct PortraitMaterialIntegrationTests {
   func immutableAdaptation() async throws {
     let library = DrawingFirstTestStorage.library()
     let model = PortraitStudioModel(library: library)
-    let authoring = FlowAuthoringModel(library: library, strokeStyle: try portraitTestStyle())
+    let authoring = PortraitAuthoringModel(library: library, strokeStyle: try portraitTestStyle())
     await authoring.open()
     await authoring.addPhoto(data: try portraitTestImage(), title: "Synthetic material source")
     authoring.count = 3

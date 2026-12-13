@@ -1,5 +1,5 @@
 import Foundation
-import PortraitArtists
+@testable import PortraitArtists
 import Testing
 
 @Suite("Population artist layers")
@@ -84,5 +84,71 @@ struct PopulationMarkTests {
     #expect(throws: PortraitDrawingError.self) {
       try JSONDecoder().decode(PopulationMarkBank.self, from: repeated)
     }
+  }
+
+  @Test("Every shipped registration appears in the linked guide and preserves its stable wire key")
+  func catalog() throws {
+    let guide = try PopulationArtist.guide()
+    #expect(guide.components(separatedBy: "\n## ").count == PopulationArtist.catalog.count + 1)
+    for artist in PopulationArtist.allCases {
+      let key = try JSONEncoder().encode(artist)
+      #expect(try JSONDecoder().decode(String.self, from: key) == artist.rawValue)
+      #expect(try JSONDecoder().decode(PopulationArtist.self, from: key) == artist)
+      #expect(guide.contains("## \(artist.title)\n") == PopulationArtist.catalog.contains(artist))
+    }
+    #expect(throws: DecodingError.self) {
+      try JSONDecoder().decode(PopulationArtist.self, from: Data(#""unknown-artist""#.utf8))
+    }
+  }
+
+  @Test("Narrowing a cached study restores the exact original vocabulary and geometry")
+  func studyIsolation() async throws {
+    let raster = fixture
+    let base = try PortraitLinePool(raster: raster)
+    let expanded = try await PortraitLinePool.prepare(raster: raster, width: 0.4, study: .flowVariants, extending: base)
+    #expect(expanded.order.contains(.fineFlow))
+    for (key, layer) in base.bank.layers { #expect(expanded.bank.layers[key] == layer) }
+    let narrowed = try await PortraitLinePool.prepare(raster: raster, width: 0.4, study: .restraint, extending: expanded)
+    #expect(narrowed.order == base.order)
+    #expect(narrowed.bank.layers == base.bank.layers)
+    #expect(throws: PopulationError.self) { try PortraitLinePool(raster: raster, width: 0.8, extending: base) }
+    let other = sample { _, _ in 1 }
+    let blank = try await PortraitLinePool.prepare(raster: other, width: 0.4, study: .styles, extending: expanded)
+    #expect(blank.bank.layers.values.allSatisfy { $0.isEmpty })
+  }
+
+  @Test("Complete older banks still receive missing alternatives without re-tracing the base")
+  func addAlternatives() throws {
+    let full = try PortraitLinePool(raster: fixture)
+    let bytes = try JSONEncoder().encode(full)
+    var json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+    let layers = try #require(json["bank"] as? [[String: Any]])
+    json["bank"] = layers.filter { ($0["artist"] as? String) != "continuation" }
+    json["order"] = PopulationArtist.active.map(\.id)
+    let old = try JSONDecoder().decode(PortraitLinePool.self, from: JSONSerialization.data(withJSONObject: json))
+    let extended = try PortraitLinePool(raster: old.raster, extending: old)
+    #expect(extended.order.contains(.continuation))
+    #expect(extended.bank.layers[.continuation] == full.bank.layers[.continuation])
+    #expect(extended.bank.layers[.flow] == old.bank.layers[.flow])
+  }
+
+  @Test("New curves are opt-in and travel through the same validation, save and breeding contract")
+  func linework() async throws {
+    let base = try PortraitLinePool(raster: fixture)
+    let expanded = try await PortraitLinePool.prepare(raster: base.raster, width: 0.4, study: .linework, extending: base)
+    #expect(expanded.bank.layers[.flow] == base.bank.layers[.flow])
+    #expect(base.bank.layers[.smooth] == nil)
+    let index = try expanded.indexed()
+    var engine = PortraitEvolution(index: index, seed: 17)
+    let start = try engine.initialPopulation(study: .linework, rounds: 1)
+    #expect(start.members.count >= 2)
+    #expect(start.members.contains { member in member.lines.contains { index.lines[$0].artist.studies == [.linework] } })
+    let next = try engine.birth(after: start, killed: [], rounds: 1, sparseChoices: 0).search
+    #expect(next.study == .linework)
+    for member in next.population {
+      try PopulationGeometry.validate(index.checkedPaths(for: member), aspect: index.aspect, width: index.penWidth)
+    }
+    let restored = try JSONDecoder().decode(PortraitLinePool.self, from: JSONEncoder().encode(expanded))
+    #expect(restored.bank.layers == expanded.bank.layers)
   }
 }

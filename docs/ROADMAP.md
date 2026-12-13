@@ -131,11 +131,11 @@ physical gates remain unfinished; historical schemas/files/layout continuity sta
 of this release.
 
 **DX-11 — Interactive performance and cache discipline.** Allowed:
-DX-08/10 UI/model files, `Sources/PortraitStudioUI/{FlowAuthoringRenderer,FlowPresentationImageCache,FlowAuthoringPresentation,FramePresentationImageCache,PortraitPlanePreview}.swift`,
+DX-08/10 UI/model files, `Sources/PortraitStudioUI/{PortraitAuthoringRenderer,FlowPresentationImageCache,FlowAuthoringPresentation,FramePresentationImageCache,PortraitPlanePreview}.swift`,
 `Sources/PortraitLibrary/` query/cache implementations and targeted performance tests.
 Remove decode/allocation from SwiftUI body (including `NSImage(data:)` in
-`FlowAuthoringView`), avoid checkpoint revalidation/training-summary rebuild on every
-`FlowAuthoringModel.refresh`, bound preview cache and key by exact revision/input/render
+`PortraitAuthoringView`), avoid checkpoint revalidation/training-summary rebuild on every
+`PortraitAuthoringModel.refresh`, bound preview cache and key by exact revision/input/render
 context. Add cancellation and generation guards against stale async selection.
 Gate: budgets below, unchanged geometry/feedback hashes, decode/query instrumentation,
 rapid navigation and close/reopen tests. Recovery: invalidate derived caches only;

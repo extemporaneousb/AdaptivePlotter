@@ -4,11 +4,12 @@ import PortraitCore
 import PortraitLibrary
 
 struct PopulationView: View {
-  let model: FlowAuthoringModel
+  let model: PortraitAuthoringModel
   @Bindable var workspace: PopulationWorkspace
   let showDrawing: (PhotoRef, DrawingRef) -> Void
   @State private var detail: UUID?
   @State private var comparing: UUID?
+  @State private var evolveDuringReview = false
   @State private var parentComparison: Int?
   @State private var showReserve = false
 
@@ -25,16 +26,15 @@ struct PopulationView: View {
           Button { model.newPopulation() } label: {
             Label("Crop", systemImage: "crop")
           }.disabled(model.isBusy).accessibilityIdentifier("population.crop")
-          Text("Population").font(.title2.bold())
+          Text(sheet.record.summary.title).font(.title2.bold()).lineLimit(1)
           if sheet.record.pool.isHistorical {
             Text("Archive · view only").foregroundStyle(.secondary)
-          } else if let n = sheet.record.summary.breeders?.count, n > 0 {
-            Text("\(n) \(n == 1 ? "source" : "sources") · random survivors")
-              .font(.callout).foregroundStyle(.secondary)
-          }
-          if sheet.record.search.steps.count > 1 {
-            Text("\(sheet.record.search.steps.count - 1) scored rounds per replacement")
-              .font(.callout).foregroundStyle(.secondary)
+          } else {
+            if let selection = sheet.record.summary.selectionModel {
+              Text(selection).font(.callout).foregroundStyle(.secondary)
+                .help("This birth used \(sheet.record.search.steps.count - 1) scored rounds.")
+            }
+            artistGuide(sheet.record.search.study)
           }
         } else {
           Text(model.selectedSource.map(model.photoName) ?? "Choose a photo").font(.title2.bold()).lineLimit(1)
@@ -58,11 +58,14 @@ struct PopulationView: View {
             }
             if !(model.document?.rounds.isEmpty ?? true) {
               Divider()
-              Button("Review earlier Flow feedback") { model.stage = .fit }
+              Button("Review earlier feedback") { model.stage = .fit }
             }
           } label: { Label("History", systemImage: "clock.arrow.circlepath") }.fixedSize()
           .disabled(model.isBusy).accessibilityIdentifier("population.history")
         }
+      }
+      if model.currentPhotoRef != nil, workspace.sheet?.record.pool.isHistorical != true {
+        PopulationTrainingView(workspace: workspace, excluded: workspace.trainingPhoto == model.currentPhotoRef && workspace.trainingExcluded)
       }
       if let issue = workspace.historyIssue {
         Label(issue, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
@@ -77,7 +80,12 @@ struct PopulationView: View {
       }
     }
     .disabled(model.needsRecovery)
+    .task(id: TrainingInput(photo: model.currentPhotoRef,
+      excluded: model.document?.sources.filter(\.excluded).map(\.id) ?? [])) {
+      if let store = model.store, model.currentPhotoRef != nil { await workspace.refreshTraining(from: store, photo: model.currentPhotoRef) }
+    }
     .onDisappear { workspace.stopClock() }
+    .onChange(of: workspace.openRevision) { _, _ in comparing = nil }
     .onChange(of: workspace.selectedID) { _, _ in detail = nil; parentComparison = nil; showReserve = false }
     .overlay {
       if model.isBusy && workspace.working != nil && !workspace.playing {
@@ -86,81 +94,94 @@ struct PopulationView: View {
     }
   }
 
+  private struct TrainingInput: Equatable {
+    let photo: PhotoRef?
+    let excluded: [UUID]
+  }
+
+  private func artistGuide(_ study: PopulationStudy) -> some View {
+    PopulationArtistGuideButton(study: study) { presented in
+      workspace.pause()
+      workspace.guidePresented = presented
+    }
+  }
+
   private var setup: some View {
     HStack(alignment: .top, spacing: 20) {
       PopulationCropView(model: model, options: $workspace.options, previous: history.map(\.options))
         .frame(minWidth: 352, maxWidth: .infinity, maxHeight: .infinity)
       Divider()
-      ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          Text("Start a population").font(.title3.weight(.semibold))
-          ForEach(PopulationStudy.allCases, id: \.self) { study in
-            Button {
-              workspace.study = study
-            } label: {
-              HStack(alignment: .top, spacing: 10) {
-                Image(systemName: workspace.study == study ? "largecircle.fill.circle" : "circle")
-                  .foregroundStyle(workspace.study == study ? Color.accentColor : .secondary)
-                VStack(alignment: .leading, spacing: 5) {
-                  Text(study.title).font(.headline)
-                  Text(study == .styles ? "Flow structure, Flow with tone, Contour, Sketch and two studies of line coverage." : study.question)
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-              }.padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                .background(workspace.study == study ? Color.accentColor.opacity(0.09) : .clear,
-                  in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityAddTraits(workspace.study == study ? .isSelected : [])
-          }
-          Divider()
-          if !workspace.study.paired {
-            scoring
-            Toggle("Learn from past votes", isOn: $workspace.usePreference)
-              .disabled(workspace.fixedRounds == 0)
-              .help("Rank by local preferences when enough votes exist. Excluded photos are skipped.")
-            Text("Fixed scoring favors coverage and penalizes crowding. Learned scoring uses your judgments when available.")
-              .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          } else {
-            Label("Matched pairs keep the other strokes fixed. Automatic selection is off.", systemImage: "rectangle.split.2x1")
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Text("Start a population").font(.headline)
+          Spacer()
+          artistGuide(workspace.study)
+        }
+        ScrollView {
+          VStack(alignment: .leading, spacing: 4) {
+            ForEach(PopulationStudy.allCases, id: \.self) { study in
+              let selected = workspace.study == study
+              Button { workspace.study = study } label: {
+                HStack(spacing: 8) {
+                  Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                  Text(study.title).fontWeight(selected ? .semibold : .regular)
+                  Spacer(minLength: 4)
+                  if study.paired {
+                    Text("Face required").font(.caption).foregroundStyle(.secondary)
+                  }
+                }.padding(9).frame(maxWidth: .infinity, alignment: .leading)
+                  .background(selected ? Color.accentColor.opacity(0.09) : .clear,
+                    in: RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
+              }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                .help(study.setupDescription)
+            }
+            Divider().padding(.vertical, 8)
+            Text(workspace.study.title).font(.headline)
+            Text(workspace.study.setupDescription)
               .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-          }
-          Button {
-            Task { await model.generatePopulation() }
-          } label: {
-            Label("Generate population", systemImage: "square.grid.3x2.fill")
-              .frame(maxWidth: .infinity)
-          }.buttonStyle(.borderedProminent).controlSize(.large)
-            .accessibilityIdentifier("population.generate")
-          if let recent = history.first {
-            Button("Resume last generation", systemImage: "arrow.counterclockwise") {
-              Task { await model.openPopulation(recent.id, photo: recent.photo) }
-            }.buttonStyle(.link)
-          }
-        }.padding(2)
+          }.padding(2)
+        }
+        if workspace.study.paired {
+          Label("Matched pairs keep the other strokes fixed. Automatic selection is off.", systemImage: "rectangle.split.2x1")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else {
+          PopulationScoring(workspace: workspace)
+          Text("Adaptive increases scoring rounds as you judge pairs. Turn it off to set rounds manually.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Divider()
+        Button {
+          Task { await model.generatePopulation() }
+        } label: {
+          Label("Generate population", systemImage: "square.grid.3x2.fill")
+            .frame(maxWidth: .infinity)
+        }.buttonStyle(.borderedProminent).controlSize(.large)
+          .accessibilityIdentifier("population.generate")
+        if let recent = history.first {
+          Button("Resume last generation", systemImage: "arrow.counterclockwise") {
+            Task { await model.openPopulation(recent.id, photo: recent.photo) }
+          }.buttonStyle(.link)
+        }
       }.frame(minWidth: 218, idealWidth: 260, maxWidth: 286)
     }
-  }
-
-  private var scoring: some View {
-    Stepper(value: $workspace.fixedRounds, in: 0...5) {
-      Text("Auto rounds  \(workspace.fixedRounds)").monospacedDigit()
-    }.fixedSize().disabled(model.isBusy)
-      .help("Run 0–5 scored rounds while generating a replacement. These scores do not choose which survivor breeds.")
   }
 
   @ViewBuilder private func gallery(_ sheet: PopulationSheet) -> some View {
     let search = sheet.record.search
     if comparing == sheet.record.summary.root {
-      PopulationPairReview(model: model, sheet: sheet, close: { comparing = nil },
-        preview: { member in AnyView(printView(sheet, member: member)) })
+      PopulationPairReview(model: model, sheet: sheet, evolving: evolveDuringReview, close: { comparing = nil }) {
+        printView(sheet, member: $0)
+      }.id(sheet.record.summary.root)
     } else if let target = parentComparison, search.members.indices.contains(target),
-      let source = reference(sheet, for: search.members[target]), source.id != search.members[target].id {
+      let source = sheet.record.search.reference(for: search.members[target]), source.id != search.members[target].id {
       comparison(sheet, index: target, against: source)
     } else if let member = search.population.first(where: { $0.id == detail }) {
       HStack {
-        Button("All drawings", systemImage: "chevron.left") { detail = nil }
+        Button(showReserve ? "More drawings" : "All drawings", systemImage: "chevron.left") { detail = nil }
         Spacer()
         Text(member.name).font(.headline)
-        if let source = reference(sheet, for: member), source.id != member.id,
+        if !sheet.record.pool.isHistorical, let source = sheet.record.search.reference(for: member), source.id != member.id,
           let target = search.members.firstIndex(where: { $0.id == member.id }) {
           Button("Compare source", systemImage: "rectangle.split.2x1") {
             parentComparison = target
@@ -187,19 +208,15 @@ struct PopulationView: View {
         if sheet.record.pool.isHistorical {
           Text("Use Crop to start a new population with checked lines.").foregroundStyle(.secondary)
         } else if let slot = search.lineage?.slot, search.members.indices.contains(slot),
-          let source = reference(sheet, for: search.members[slot]), source.id != search.members[slot].id {
+          let source = sheet.record.search.reference(for: search.members[slot]), source.id != search.members[slot].id {
           Text("Position \(slot + 1) · strokes removed / added vs. \(source.name)")
             .font(.callout).foregroundStyle(.secondary).lineLimit(1)
         } else {
           Text(search.study.question).font(.callout).foregroundStyle(.secondary)
         }
         Spacer()
-        if workspace.playing || workspace.canContinue {
-          Text("Step \(workspace.runStep) / \(PopulationWorkspace.runLimit)").font(.callout.monospacedDigit())
-        }
-        if let prior = search.preference ?? search.breederPreference {
-          Text(prior.count == 1 ? "1 training example" : "\(prior.count) training examples")
-            .font(.caption).foregroundStyle(.secondary)
+        if !sheet.record.pool.isHistorical && (workspace.playing || workspace.canContinue) {
+          Text("Step \(workspace.runStep) / \(workspace.runLimit)").font(.callout.monospacedDigit())
         }
       }
       if sheet.record.summary.options.removeBackground, sheet.record.pool.raster.personMask?.status != .applied {
@@ -219,7 +236,16 @@ struct PopulationView: View {
           }.padding(.horizontal, 2)
         }
       }
-      if !sheet.record.pool.isHistorical { controls }
+      if !sheet.record.pool.isHistorical {
+        PopulationPlaybackControls(model: model, workspace: workspace, train: {
+          evolveDuringReview = workspace.playing
+          workspace.pause()
+          comparing = sheet.record.summary.root
+        }, more: {
+          workspace.pause()
+          showReserve = true
+        })
+      }
     }
   }
 
@@ -243,84 +269,8 @@ struct PopulationView: View {
     }
   }
 
-  private var controls: some View {
-    let reserve = workspace.sheet?.record.search.reserve ?? []
-    let killed = workspace.review?.killed ?? []
-    let survivors = (workspace.members + reserve).filter { !killed.contains($0.id) }.count
-    return VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 10) {
-        if survivors == 0 {
-          Label(model.isBusy ? "All killed · migrating" : "All killed · migration due", systemImage: "arrow.triangle.branch")
-        } else if workspace.sheet?.record.search.lineage?.migrated == true {
-          Text("Migrated · \(survivors) survivors")
-        } else {
-          Text("\(survivors) \(survivors == 1 ? "survivor" : "survivors") · growing mating pool")
-        }
-        Spacer()
-        if model.isBusy && workspace.playing {
-          ProgressView().controlSize(.small)
-          Text("Replacing one drawing…")
-        } else if let lineage = workspace.sheet?.record.search.lineage, !workspace.members.isEmpty {
-          Text("Updated \(lineage.slot + 1) · next \((lineage.slot + 1) % workspace.members.count + 1)")
-        } else {
-          Text("Next: position 1")
-        }
-      }.font(.caption).foregroundStyle(.secondary)
-      HStack(spacing: 10) {
-        Button("Train A/B", systemImage: "rectangle.split.2x1") {
-          workspace.pause()
-          comparing = workspace.sheet?.record.summary.root
-        }.disabled(model.isBusy || survivors < 2).accessibilityIdentifier("population.compare")
-        Button("More drawings (\(reserve.count))", systemImage: "square.stack") {
-          workspace.pause()
-          showReserve = true
-        }.disabled(model.isBusy || reserve.isEmpty).accessibilityIdentifier("population.reserve")
-        Spacer(minLength: 0)
-        scoring
-        Toggle("Learn", isOn: $workspace.usePreference)
-          .disabled(model.isBusy)
-          .help("Use past votes within scored rounds. Source selection remains random among survivors.")
-      }
-      HStack(spacing: 10) {
-        Text("One new drawing per step").font(.caption).foregroundStyle(.secondary)
-        Spacer(minLength: 0)
-        Picker("Interval", selection: $workspace.seconds) {
-          Text("Manual").tag(0)
-          ForEach([1, 3, 6, 10], id: \.self) { seconds in
-            Text("Every \(seconds)s").tag(seconds)
-          }
-        }.labelsHidden().fixedSize().accessibilityIdentifier("population.interval")
-          .help("Replace one position at a time, in order, then wrap. Pause after 12 replacements.")
-          .onChange(of: workspace.seconds) { _, delay in
-            if delay == 0 { workspace.pause() }
-          }
-        Button("Step", systemImage: "forward.frame.fill") { model.startEvolution(singleStep: true) }
-          .disabled(model.isBusy || workspace.playing).accessibilityIdentifier("population.step")
-          .help("Replace exactly one drawing and remain paused.")
-        Button {
-          if workspace.playing { workspace.pause() }
-          else { model.startEvolution() }
-        } label: {
-          Label(workspace.playing ? "Pause" : workspace.canContinue ? "Resume" : "Evolve",
-            systemImage: workspace.playing ? "pause.fill" : "play.fill").frame(width: 88)
-        }.buttonStyle(.borderedProminent).controlSize(.large)
-          .disabled(!workspace.playing && model.isBusy)
-          .accessibilityIdentifier(workspace.playing ? "population.pause" : "population.evolve")
-          .help("Replace one drawing per tick using random survivors. Killing every drawing triggers migration.")
-      }
-    }
-  }
-
-  private func reference(_ sheet: PopulationSheet, for member: PopulationMember) -> PopulationMember? {
-    let search = sheet.record.search
-    if let anchor = member.anchorIDs?.first {
-      return search.lineage?.anchors.first { $0.id == anchor }
-    }
-    return search.members.first { $0.isReference == true }
-  }
-
   private func change(_ sheet: PopulationSheet, member: PopulationMember) -> String {
-    guard let first = reference(sheet, for: member), first.id != member.id
+    guard let first = sheet.record.search.reference(for: member), first.id != member.id
     else { return "\(member.lines.count) strokes" }
     let original = Set(first.lines), now = Set(member.lines)
     let added = now.subtracting(original).count, removed = original.subtracting(now).count
@@ -384,7 +334,8 @@ struct PopulationView: View {
   }
 
   private func printView(_ sheet: PopulationSheet, member: PopulationMember) -> some View {
-    let ratio = sheet.record.pool.raster.sourceCropExtent?.aspectRatio ?? 1
+    let raster = sheet.record.pool.raster
+    let ratio = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
     let width = (sheet.record.pool.fieldWidth ?? model.strokeStyle.nominalLineWidth) / 100
     return Canvas { context, size in
       guard let geometry = sheet.path(for: member) else { return }
@@ -406,8 +357,9 @@ struct PopulationView: View {
     let members = sheet.record.search.members
     let shown = [source, members[index]]
     func answer(_ vote: PopulationVote) {
+      let opening = sheet.record.summary.id
       Task {
-        let opening = workspace.selectedID
+        guard opening == workspace.selectedID else { return }
         await model.judgePopulation(vote, targets: shown.map(\.id))
         guard opening == workspace.selectedID, model.error == nil else { return }
         parentComparison = nil; detail = nil
@@ -427,7 +379,7 @@ struct PopulationView: View {
           }.buttonStyle(.plain).accessibilityLabel("Prefer drawing \(member.id == shown.first?.id ? 1 : 2)")
         }
       }
-      Text("Choose the drawing you prefer. A comparison leaves both drawings eligible unless you use Kill.")
+      Text("Choose the drawing you prefer. Only Kill removes a drawing from breeding.")
         .font(.callout).foregroundStyle(.secondary)
       HStack {
         Button("Both") { answer(.both) }

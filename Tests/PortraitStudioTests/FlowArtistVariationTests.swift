@@ -21,7 +21,7 @@ struct FlowArtistVariationTests {
     let region = PortraitNormalizedRegion(x: 0.125, y: 0.125, width: 0.75, height: 0.75)
     let options = PortraitAnalysisOptions(cropToFace: true, removeBackground: false, manualRegion: region)
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
-    let renderer = FlowAuthoringRenderer()
+    let renderer = PortraitAuthoringRenderer()
     let round = try await store.beginRound(sourceID: source.id, recipes: [.standard, .standard], analysisOptions: options)
     var candidates: [UUID] = [], inputs: [ImageInputRef] = []
     var expectedInput: FrozenImageInputRecord?
@@ -157,7 +157,7 @@ struct FlowArtistVariationTests {
     await #expect(throws: CancellationError.self) { try await cancelled.value }
     let cancelledStats = await cancelledCache.statistics()
     #expect(cancelledStats.sourceBytes == 0 && cancelledStats.rasterPixelBytes == 0)
-    let renderer = FlowAuthoringRenderer()
+    let renderer = PortraitAuthoringRenderer()
     let photo = try PortraitDrawingImages.photo(data: data, issuer: UUID(), captureID: UUID(),
       capturedAt: nil, importedAt: Date())
     for _ in 0..<2 {
@@ -203,7 +203,7 @@ struct FlowArtistVariationTests {
 
   @Test("The cached live producer admits one program and retains preparation after admission failure")
   func liveProducerCache() async throws {
-    let data = FlowAuthoringFixture.image(4), renderer = FlowAuthoringRenderer()
+    let data = FlowAuthoringFixture.image(4), renderer = PortraitAuthoringRenderer()
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
     await #expect(throws: (any Error).self) {
       try await renderer.produce(data: data, recipe: .standard, strokeStyle: style, nominalPenWidthMM: -1)
@@ -222,7 +222,7 @@ struct FlowArtistVariationTests {
 
     let input = PortraitFlowDrawingProducer.Input(data: data)
     let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
-      analysisOptions: FlowAuthoringRenderer.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.6)
+      analysisOptions: PortraitAuthoringRenderer.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.6)
     let fullyValidatedClaim = try PortraitFlowProducerClaim(result: produced.artifacts,
       input: input, settings: settings, origin: "rendered")
     #expect(try PortraitCandidateCoding.encoder().encode(fullyValidatedClaim) == produced.drawing.producer.originalJSON)
@@ -293,7 +293,7 @@ struct FlowArtistVariationTests {
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
     let input = PortraitFlowDrawingProducer.Input(data: data)
     let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
-      analysisOptions: FlowAuthoringRenderer.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.4)
+      analysisOptions: PortraitAuthoringRenderer.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.4)
     let produced = try await PortraitFlowDrawingProducer().produce(input: input, settings: settings)
     let base = produced.artifacts.raster, width = base.width, height = base.height
     let geometry = try #require(base.analysisGeometry)
@@ -490,12 +490,12 @@ struct FlowArtistVariationTests {
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
     for (sourceIndex, path) in sources.enumerated() {
       let data = try Data(contentsOf: URL(fileURLWithPath: path))
-      let hash = DrawingArtifactCoding.sha256(data), renderer = FlowAuthoringRenderer()
+      let hash = DrawingArtifactCoding.sha256(data), renderer = PortraitAuthoringRenderer()
       for (name, marks) in forms {
         let recipe = FlowArtistRecipe(values: matchedBase.values, marks: marks)
         let start = Date()
         let result = try await renderer.render(data: data, recipe: recipe, strokeStyle: style)
-        let preview = try FlowAuthoringRenderer.preview(result.program)
+        let preview = try PortraitAuthoringRenderer.preview(result.program)
         let filename = "source-\(sourceIndex)-\(name).png"
         try preview.write(to: root.appendingPathComponent(filename), options: .atomic)
         let metrics = VariationMetrics(result.program)
@@ -511,7 +511,7 @@ struct FlowArtistVariationTests {
           var previews = Set<String>(), occupied: [Set<Int>] = [], titles: [String] = []
           for (index, recipe) in recipes.enumerated() {
             let result = try await renderer.render(data: data, recipe: recipe, strokeStyle: style)
-            let preview = try FlowAuthoringRenderer.preview(result.program)
+            let preview = try PortraitAuthoringRenderer.preview(result.program)
             try preview.write(to: root.appendingPathComponent("\(policy)-panel-\(index).png"), options: .atomic)
             previews.insert(DrawingArtifactCoding.sha256(preview)); occupied.append(occupancy(result.program))
             titles.append(recipe.themeTitle)

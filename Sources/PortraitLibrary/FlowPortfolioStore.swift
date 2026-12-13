@@ -34,6 +34,7 @@ package actor FlowPortfolioStore {
   var frozenTrainingViews: [UUID: Data] = [:]
   var featureSupportingAssets: [ExchangeDigest: Data] = [:]
   var featureCapsules: [UUID: FlowPortfolioFeatureCapsule] = [:]
+  var populationTrainingCache: PopulationTrainingCache?
   package var lastFeedbackReadStatistics = FlowFeatureReadStatistics()
   let requestedPurpose: FlowPortfolioPurpose?
   package nonisolated let directory: URL

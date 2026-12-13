@@ -14,7 +14,7 @@ import Testing
     let path = try #require(ProcessInfo.processInfo.environment["PORTRAIT_POPULATION_IMAGE"])
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await model.open()
     await model.addPhoto(data: try Data(contentsOf: URL(fileURLWithPath: path)), title: "Benchmark")
     let photo = try #require(model.currentPhotoRef)
@@ -48,6 +48,15 @@ import Testing
     let saved = await model.savePopulationMember(target.id)
     report("retain \(target.lines.count) strokes")
     #expect(saved != nil)
+    model.newPopulation()
+    model.population.study = .linework
+    await model.generatePopulation(seed: 91471)
+    report("line variations on a warm crop")
+    try #require(model.population.selectedID != nil && model.population.members.count >= 2 && model.error == nil)
+    let variations = model.population.selectedID
+    await model.generatePopulation(evolving: true, seed: 1337)
+    report("line variation birth")
+    #expect(model.population.selectedID != variations && model.error == nil)
     #expect(await model.shutdown())
   }
 }

@@ -4,6 +4,7 @@ extension PopulationMarkField {
   /// Reuse the frozen Contour and DoG centerline kernels on the shared crop.
   /// Landmarks classify the resulting paths; they never construct a contour.
   func portraitPaths(style: PortraitStyle, artist: PopulationArtist) throws -> [PopulationMark] {
+    guard let preparedPortrait else { throw PopulationError.invalidHistory }
     let paths = try PortraitVectorizer.authoredPaths(prepared: preparedPortrait, style: style, options: portraitOptions)
     return try finish(describe(paths), limit: artist.limit)
   }

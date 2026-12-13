@@ -72,7 +72,7 @@ struct FlowProductionProfile {
       return
     }
     let source = URL(fileURLWithPath: try require(env["FLOW_PROFILE_SOURCE"]))
-    let data = try Data(contentsOf: source), renderer = FlowAuthoringRenderer()
+    let data = try Data(contentsOf: source), renderer = PortraitAuthoringRenderer()
     let checkpointBytes = try env["FLOW_PROFILE_CHECKPOINT"].map { try Data(contentsOf: URL(fileURLWithPath: $0)) }
     let checkpoint = try checkpointBytes.map { try JSONDecoder().decode(FlowArtistCheckpoint.self, from: $0) }
     try checkpoint?.validateForInference()
@@ -88,14 +88,14 @@ struct FlowProductionProfile {
     for roundIndex in 0..<3 {
       let began = Date()
       let round = try await store.beginRound(sourceID: retained.id, recipes: recipes, modelID: checkpoint?.id, seed: 731,
-        analysisOptions: FlowAuthoringRenderer.analysisOptions)
+        analysisOptions: PortraitAuthoringRenderer.analysisOptions)
       var firstCandidateID: UUID?
       for (slot, recipe) in recipes.enumerated() {
         let start = Date()
         let production = try await renderer.produce(data: data, recipe: recipe, strokeStyle: style,
           nominalPenWidthMM: 0.4, photo: photo)
         let rendered = Date()
-        let preview = try FlowAuthoringRenderer.preview(production.artifacts.program)
+        let preview = try PortraitAuthoringRenderer.preview(production.artifacts.program)
         let previewed = Date()
         let strokeFeatures = checkpoint == nil ? [] : FlowArtistFeatures.strokes(recipe: recipe,
           program: production.artifacts.program, raster: production.artifacts.raster)

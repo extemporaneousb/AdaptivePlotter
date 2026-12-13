@@ -69,7 +69,7 @@ struct FlowAuthoringProjectionTests {
   @MainActor func largePruningProjection() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("studio-pruning-performance-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, style in
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, style in
       let base = try await FlowAuthoringFixture.render(data, recipe, style)
       let strokes = (0..<512).map { index in
         LogicalStroke(id: StrokeID(), path: base.program.strokes[index % base.program.strokes.count].path,
@@ -105,7 +105,7 @@ struct FlowAuthoringProjectionTests {
     let optimizedMS = Self.milliseconds(since: optimizedStart)
     #expect(actual == baseline && actual == expected)
     #expect(await model.shutdown())
-    let cold = FlowAuthoringModel(directory: root)
+    let cold = PortraitAuthoringModel(directory: root)
     await cold.open()
     #expect(cold.error == nil && cold.candidate?.id == candidate.id && cold.program == program)
     #expect(cold.removedIDs == expected && cold.prune?.action == .completeTarget)

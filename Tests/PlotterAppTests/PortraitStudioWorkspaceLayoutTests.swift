@@ -23,7 +23,7 @@ struct PortraitStudioWorkspaceLayoutTests {
     let renderer = WorkspaceLayoutRenderer()
     let library = DrawingFirstTestStorage.library()
     let owner = PortraitStudioModel(library: library)
-    let authoring = FlowAuthoringModel(directory: directory, library: library, strokeStyle: try portraitTestStyle(),
+    let authoring = PortraitAuthoringModel(directory: directory, library: library, strokeStyle: try portraitTestStyle(),
       purpose: .validationFixture, render: { data, recipe, pen in try await renderer.render(data, recipe, pen) },
       fit: { _, _ in .unavailable("Layout fixture has no trained artist.") })
     do {
@@ -52,7 +52,7 @@ struct PortraitStudioWorkspaceLayoutTests {
       }
       await authoring.selectRound(activeRound)
       // Each stage inspects the same portfolio; resizing must preserve its identity.
-      for stage in FlowAuthoringModel.Stage.allCases {
+      for stage in PortraitAuthoringModel.Stage.allCases {
         if stage == .prune {
           let lines = try #require(authoring.program?.strokes)
           await authoring.edit(.remove, ids: [lines[1].id])
@@ -96,7 +96,7 @@ struct PortraitStudioWorkspaceLayoutTests {
       let generation = try #require(authoring.population.selectedID)
       let members = authoring.population.members
       try #require(members.count == 6)
-      await authoring.judgePopulation(.parent, targets: [members[0].id])
+      await authoring.judgePopulation(.preferFirst, targets: [members[0].id, members[1].id])
       let votes = try #require(authoring.population.review?.events)
       try #require(votes.count == 1)
       let calls = await renderer.calls
@@ -119,8 +119,8 @@ struct PortraitStudioWorkspaceLayoutTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     let owner = PortraitStudioModel(library: DrawingFirstTestStorage.library())
-    let host = NSHostingController(rootView: FlowAuthoringCameraPanel(
-      model: FlowAuthoringModel(directory: directory, purpose: .validationFixture), camera: owner,
+    let host = NSHostingController(rootView: PortraitAuthoringCameraPanel(
+      model: PortraitAuthoringModel(directory: directory, purpose: .validationFixture), camera: owner,
       strokeStyle: try portraitTestStyle(), selectCamera: { nil }, photoSelected: { _ in })
       .frame(width: 640, height: 600).background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 640, height: 600),
@@ -164,9 +164,9 @@ struct PortraitStudioWorkspaceLayoutTests {
     } catch { window.close(); await owner.shutdown(); throw error }
   }
 
-  private func inspect(_ owner: PortraitStudioModel, authoring: FlowAuthoringModel, stroke: PlotterModel.StrokeStyle,
-    stage: FlowAuthoringModel.Stage, size: CGSize, suffix: String = "", expectedFreshPair: Bool = false) async throws {
-    let host = NSHostingController(rootView: FlowAuthoringView(model: authoring, camera: owner,
+  private func inspect(_ owner: PortraitStudioModel, authoring: PortraitAuthoringModel, stroke: PlotterModel.StrokeStyle,
+    stage: PortraitAuthoringModel.Stage, size: CGSize, suffix: String = "", expectedFreshPair: Bool = false) async throws {
+    let host = NSHostingController(rootView: PortraitAuthoringView(model: authoring, camera: owner,
       handoff: { _ in nil })
       .padding(12)
       .frame(width: size.width, height: size.height)
@@ -287,11 +287,11 @@ struct PortraitStudioWorkspaceLayoutTests {
     }
   }
 
-  private func coreLabels(_ stage: FlowAuthoringModel.Stage, framing: Bool) -> [String] {
+  private func coreLabels(_ stage: PortraitAuthoringModel.Stage, framing: Bool) -> [String] {
     switch stage {
     case .explore: return framing
       ? ["Whole photo", "Previous", "Draw background", "Start a population", "Mark styles"]
-      : ["Generation 1", "Compare pairs", "Parent", "Save", "Evolve"]
+      : ["Mark styles", "Train A/B", "Kill", "Save", "Step", "Evolve", "Adaptive"]
     case .history: return ["Crop & draw", "Compare this set", "Edit drawing"]
     case .prune: return ["Delete Selected", "Undo", "Redo", "Finish pruning", "Original"]
     case .rank: return ["Rank by artistic preference", "This set", "Across photos", "Next pair", "Skip"]

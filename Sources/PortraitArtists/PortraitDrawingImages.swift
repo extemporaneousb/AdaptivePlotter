@@ -74,12 +74,13 @@ package enum PortraitDrawingImages {
     else { mask = .none }
     let evidence = try DrawingArtifactCoding.encoder().encode(raster)
     let preparation = try DrawingProducerReceipt(id: "adaptiveplotter.portrait-preparation", version: geometry.preprocessingRevision, recordJSON: evidence)
-    var operations = [try DrawingImageOperation(kind: "crop", parametersJSON: DrawingArtifactCoding.encoder().encode(geometry)),
-      try DrawingImageOperation(kind: "scale", parametersJSON: DrawingArtifactCoding.encoder().encode(geometry))]
+    let parameters = try DrawingArtifactCoding.encoder().encode(geometry)
+    var operations = [try DrawingImageOperation(kind: "crop", parametersJSON: parameters),
+      try DrawingImageOperation(kind: "scale", parametersJSON: parameters)]
     if source.orientation != 1 {
       operations.append(try DrawingImageOperation(kind: "rotate", parametersJSON: JSONSerialization.data(withJSONObject: ["exifOrientation": source.orientation], options: [.sortedKeys])))
     }
-    if geometry.contrastApplied { operations.append(try DrawingImageOperation(kind: "contrast", parametersJSON: DrawingArtifactCoding.encoder().encode(geometry))) }
+    if geometry.contrastApplied { operations.append(try DrawingImageOperation(kind: "contrast", parametersJSON: parameters)) }
     if case .present = mask { operations.append(try DrawingImageOperation(kind: "mask", parametersJSON: DrawingArtifactCoding.encoder().encode(raster.personMask))) }
     return try DrawingImageRecords.input(identity: identity, photo: photo, raster: pixels, width: raster.width, height: raster.height,
       orientation: "up", sourceToInput: sourceToInput, inputToField: inputToField, mask: mask, operations: operations, preparation: preparation)

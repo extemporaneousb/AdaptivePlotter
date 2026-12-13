@@ -7,8 +7,8 @@ import PortraitCore
 import PortraitLibrary
 
 /// The single authoring journey: explore a source, prune, rank, fit, and repeat.
-package struct FlowAuthoringView: View {
-  @Bindable package var model: FlowAuthoringModel
+package struct PortraitAuthoringView: View {
+  @Bindable package var model: PortraitAuthoringModel
   @Bindable package var camera: PortraitStudioModel
   package var selectCamera: () async -> String? = { nil }
   package var handoffTitle = "Export Drawing"
@@ -21,7 +21,7 @@ package struct FlowAuthoringView: View {
   @State private var message: String?
   package var savedPopulationDrawing: (PhotoRef, DrawingRef) -> Void = { _, _ in }
 
-  package init(model: FlowAuthoringModel, camera: PortraitStudioModel,
+  package init(model: PortraitAuthoringModel, camera: PortraitStudioModel,
     selectCamera: @escaping () async -> String? = { nil }, handoffTitle: String = "Export Drawing",
     handoff: ((Drawing) async -> String?)? = nil, embedded: Bool = false, showsSidebar: Bool = true, photoSelected: @escaping (PhotoRef?) -> Void = { _ in },
     savedPopulationDrawing: @escaping (PhotoRef, DrawingRef) -> Void = { _, _ in }) {
@@ -42,7 +42,7 @@ package struct FlowAuthoringView: View {
       if showsSidebar {
         GeometryReader { geometry in
           HSplitView {
-            FlowAuthoringSidebar(model: model, photoSelected: { photoSelected($0) })
+            PortraitAuthoringSidebar(model: model, photoSelected: { photoSelected($0) })
               .frame(minWidth: 280, idealWidth: 340, maxWidth: min(480, max(340, geometry.size.width - 720)))
             drawingStages
           }
@@ -63,10 +63,10 @@ package struct FlowAuthoringView: View {
     .accessibilityIdentifier("flowAuthoring.workspace")
     .task { await model.open() }
     .onChange(of: presentationPolicy.modalUnavailableReason) { _, reason in
-      if reason != nil { showingCamera = false; FlowAuthoringFiles.cancelPanel() }
+      if reason != nil { showingCamera = false; PortraitAuthoringFiles.cancelPanel() }
     }
     .sheet(isPresented: $showingCamera) {
-      FlowAuthoringCameraPanel(model: model, camera: camera, strokeStyle: model.strokeStyle, selectCamera: selectCamera, photoSelected: { photoSelected($0) })
+      PortraitAuthoringCameraPanel(model: model, camera: camera, strokeStyle: model.strokeStyle, selectCamera: selectCamera, photoSelected: { photoSelected($0) })
     }
     .overlay(alignment: .bottom) {
       if let message { HStack { Text(message); Button("Dismiss") { self.message = nil } }.padding().background(.regularMaterial) }
@@ -90,7 +90,7 @@ package struct FlowAuthoringView: View {
         Task {
           do {
             if let handoff { message = await handoff(try await model.retainedDrawing()) }
-            else if permitModal(), let url = await FlowAuthoringFiles.exportDrawing() { try await model.exportDrawing(to: url) }
+            else if permitModal(), let url = await PortraitAuthoringFiles.exportDrawing() { try await model.exportDrawing(to: url) }
           } catch { message = error.localizedDescription }
         }
       }.disabled(model.stage == .explore || model.candidate == nil || model.program?.strokes.count == model.removedIndices.count)
@@ -110,7 +110,7 @@ package struct FlowAuthoringView: View {
           }
           Spacer()
           Picker("Saved work", selection: $model.stage) {
-            ForEach(FlowAuthoringModel.Stage.allCases.filter { $0 != .explore }, id: \.self) { Text($0.rawValue).tag($0) }
+            ForEach(PortraitAuthoringModel.Stage.allCases.filter { $0 != .explore }, id: \.self) { Text($0.rawValue).tag($0) }
           }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 420)
         }.disabled(model.isBusy || model.needsRecovery)
         FlowAuthoringTrainingFeedback(model: model)
@@ -187,10 +187,10 @@ package struct FlowAuthoringView: View {
           }
         }
         GeometryReader { proxy in
-          if model.showsPhoto { FlowAuthoringImage(data: model.sourceData, identity: model.selectedSource?.image.sha256 ?? "no-source").frame(maxWidth: .infinity, maxHeight: .infinity) }
+          if model.showsPhoto { PortraitAuthoringImage(data: model.sourceData, identity: model.selectedSource?.image.sha256 ?? "no-source").frame(maxWidth: .infinity, maxHeight: .infinity) }
           else {
             ScrollView([.horizontal, .vertical]) {
-              FlowAuthoringCanvas(model: model, program: program)
+              PortraitAuthoringCanvas(model: model, program: program)
                 .frame(width: max(100, proxy.size.width * model.zoom), height: max(100, proxy.size.height * model.zoom))
             }
           }
@@ -239,7 +239,7 @@ package struct FlowAuthoringView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
           ForEach(model.presentation?.items ?? []) { item in
             VStack(spacing: 8) {
-              FlowAuthoringImage(data: model.rankingPreviews[item.id], identity: model.rankingPreviewIdentity(item)).frame(height: 240)
+              PortraitAuthoringImage(data: model.rankingPreviews[item.id], identity: model.rankingPreviewIdentity(item)).frame(height: 240)
               if model.presentation?.items.count == 2 {
                 Button("Prefer this drawing") { Task { await model.compare(preferred: item.id) } }
                   .buttonStyle(.borderedProminent).disabled(model.isBusy || model.needsRecovery)
@@ -260,7 +260,7 @@ package struct FlowAuthoringView: View {
   private var fitting: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 12) {
-        Text("Train your Flow Edge artist").font(.title3.weight(.semibold))
+        Text("Review earlier training").font(.title3.weight(.semibold))
         Text("Analyze earlier Flow choices and line deletions. These checkpoints describe the historical Flow sets. The population uses judgments on its own strokes.")
           .foregroundStyle(.secondary)
         HStack {
@@ -320,7 +320,7 @@ package struct FlowAuthoringView: View {
 
 }
 
-package struct FlowAuthoringImage: View {
+package struct PortraitAuthoringImage: View {
   package let data: Data?
   package let identity: String
   package let maximumDimension: Int
@@ -347,8 +347,8 @@ package struct FlowAuthoringImage: View {
   }
 }
 
-private struct FlowAuthoringCanvas: NSViewRepresentable {
-  let model: FlowAuthoringModel
+private struct PortraitAuthoringCanvas: NSViewRepresentable {
+  let model: PortraitAuthoringModel
   let program: DrawingProgram
   func makeNSView(context: Context) -> PortraitLineEditorNSView { PortraitLineEditorNSView() }
   func updateNSView(_ view: PortraitLineEditorNSView, context: Context) {

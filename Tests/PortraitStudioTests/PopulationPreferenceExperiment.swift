@@ -1,4 +1,5 @@
 import Foundation
+import PortraitCore
 @testable import PortraitArtists
 import Testing
 
@@ -26,7 +27,7 @@ struct PopulationPreferenceExperiment {
 
   private func questions(_ pool: PortraitLinePool, count: Int) throws -> [Pair] {
     let expanded = try PortraitLinePool(raster: pool.raster, width: try #require(pool.fieldWidth),
-      study: .flowVariants, extending: pool.bank)
+      study: .flowVariants, extending: pool)
     let index = try expanded.indexed()
     var engine = PortraitEvolution(index: index, seed: 414)
     var current = try engine.start(study: .styles)
@@ -146,9 +147,21 @@ struct PopulationPreferenceExperiment {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_LOCAL_MODEL_REPLAY"] != nil))
   func localModel() async throws {
     let path = try #require(ProcessInfo.processInfo.environment["PORTRAIT_LOCAL_MODEL_REPLAY"])
-    let input = try pool(URL(fileURLWithPath: path), "training")
-    let paths = try await PopulationSwiftSketch.paths(for: input.raster, width: 0.4)
-    let combined = try PortraitLinePool(raster: input.raster, width: 0.4, study: .models, extending: input.bank, model: paths)
+    let url = URL(fileURLWithPath: path)
+    let input: PortraitLinePool
+    if url.hasDirectoryPath {
+      input = try pool(url, "training")
+    } else {
+      let raster = try PortraitImageAnalyzer.analyze(data: Data(contentsOf: url),
+        options: .init(cropToFace: false, removeBackground: false), maximumDimension: 320)
+      input = try PortraitLinePool(raster: raster)
+    }
+    let combined = try await PortraitLinePool.prepare(raster: input.raster, width: 0.4, study: .models, extending: input)
+    let paths = try #require(combined.bank.layers[.swiftSketch])
+    #expect(!paths.isEmpty)
+    #expect(combined.bank.layers[.flow] == input.bank.layers[.flow])
+    let repeated = try await PortraitLinePool.prepare(raster: input.raster, width: 0.4, study: .models, extending: combined)
+    #expect(repeated.bank.layers == combined.bank.layers)
     let index = try combined.indexed()
     var engine = PortraitEvolution(index: index, seed: 132)
     let study = try engine.initialPopulation(study: .models, rounds: 0)

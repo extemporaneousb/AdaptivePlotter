@@ -6,11 +6,10 @@ import PortraitArtists
 import PortraitCore
 
 /// One off-main worker retains expensive source analysis across a round.
-package actor FlowAuthoringRenderer {
+package actor PortraitAuthoringRenderer {
   package nonisolated static let analysisOptions = PortraitAnalysisOptions(cropToFace: true, removeBackground: true, faceCropMargin: 0.18)
   let preparationCache = PortraitFlowPreparationCache()
-  var lastPool: (photo: PhotoRef, key: PortraitSourcePreparation.Key, options: PortraitAnalysisOptions,
-    pool: PortraitLinePool, index: PopulationIndex, digest: ExchangeDigest)?
+  var populationCache: PopulationCropCache?
 
   package init() {}
 
@@ -20,7 +19,7 @@ package actor FlowAuthoringRenderer {
 
   package func produce(data: Data, recipe: FlowArtistRecipe, strokeStyle: StrokeStyle,
     nominalPenWidthMM: Double?, parent: SourceLink<DrawingRef> = .none, photo: FrozenPhotoRecord? = nil,
-    analysisOptions: PortraitAnalysisOptions = FlowAuthoringRenderer.analysisOptions) async throws -> DrawingProduction<PortraitRenderResult> {
+    analysisOptions: PortraitAnalysisOptions = PortraitAuthoringRenderer.analysisOptions) async throws -> DrawingProduction<PortraitRenderResult> {
     try Task.checkCancellation()
     return try await PortraitFlowDrawingProducer().produce(
       input: .init(data: data, parent: parent, photo: photo),

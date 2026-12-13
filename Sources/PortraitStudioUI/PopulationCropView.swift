@@ -52,7 +52,7 @@ package enum PopulationCrop: Hashable {
 /// This view takes its image, detected bounds and mask from the same preparation
 /// used by the population worker, including the same EXIF orientation.
 struct PopulationCropView: View {
-  let model: FlowAuthoringModel
+  let model: PortraitAuthoringModel
   @Binding var options: PortraitAnalysisOptions
   let previous: [PortraitAnalysisOptions]
   @State private var frame: CropFrame?

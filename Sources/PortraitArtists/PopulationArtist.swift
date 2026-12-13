@@ -1,0 +1,158 @@
+import Foundation
+
+/// One registration owns its archive key, guide entry, study membership,
+/// preparation requirements and implementation. Append new keys in allCases.
+/// A retired key remains decodable but can never be used to generate strokes.
+package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Identifiable {
+  enum Preparation: Sendable { case crop, flow, portrait }
+  enum Renderer: Sendable {
+    case native(Preparation, Kernel)
+    case prediction(Inference)
+    indirect case derived(PopulationArtist, Transform)
+    case alternative
+    case archived
+  }
+  package enum Input: String, Sendable {
+    case crop = "Any crop"
+    case face = "Face crop only"
+  }
+  typealias Inference = @Sendable (PortraitRaster, Double) async throws -> [[CGPoint]]
+  typealias Transform = @Sendable (PopulationMarkField, [PopulationMark], Double, Double) throws -> [[CGPoint]]
+  typealias Kernel = @Sendable (PopulationMarkField, PopulationArtist) throws -> [PopulationMark]
+
+  package let rawValue: String
+  package var id: String { rawValue }
+  package let title: String
+  package let method: String
+  package let input: Input
+  package let requirements: String
+  package let studies: [PopulationStudy]
+  let renderer: Renderer
+  let limit: Int
+  var preparation: Preparation {
+    if case .native(let preparation, _) = renderer { return preparation }
+    return .crop
+  }
+  package var isAlternative: Bool {
+    if case .alternative = renderer { return true }
+    return false
+  }
+  private let fractions: (Double, Double, Double)
+
+  private init(_ id: String, _ title: String, _ method: String, studies: [PopulationStudy] = PopulationStudy.allCases,
+    input: Input = .crop, requirements: String = "Built in", limit: Int = 900,
+    fractions: (Double, Double, Double) = (1, 1, 1), renderer: Renderer) {
+    rawValue = id
+    self.title = title
+    self.method = method
+    self.studies = studies
+    self.renderer = renderer
+    self.input = input
+    self.requirements = requirements
+    self.limit = limit
+    self.fractions = fractions
+  }
+
+  package static let flow = Self("flow", "Flow structure",
+    "Traces ridges and edges. Favors continuous outlines and preserves small marks near the eyes and mouth.",
+    fractions: (0.97, 0.31, 0.42), renderer: .native(.flow) { field, artist in
+      try field.selectiveFlow(limit: artist.limit)
+    })
+  package static let tone = Self("tone", "Flow tone",
+    "Adds curves that follow the direction of shadows. Shares the orientation field with Flow structure.",
+    fractions: (0.80, 0.50, 0.65), renderer: .native(.flow) { field, artist in
+      try field.finish(field.describe(field.flowLayers.tone, tonal: true), limit: artist.limit)
+    })
+  package static let contour = Self("contour", "Contour",
+    "Follows boundaries between levels of brightness. Useful for silhouettes and large shapes.",
+    limit: 1_200, fractions: (0.94, 0.58, 0.65), renderer: .native(.portrait) { field, artist in
+      try field.portraitPaths(style: .contours, artist: artist)
+    })
+  package static let sketch = Self("sketch", "Sketch",
+    "Compares two levels of blur to trace centerlines. Emphasizes narrow marks and texture.",
+    limit: 1_200, fractions: (0.98, 0.55, 0.68), renderer: .native(.portrait) { field, artist in
+      try field.portraitPaths(style: .sketch, artist: artist)
+    })
+  package static let fineFlow = Self("fineFlow", "Fine Flow",
+    "Sharpens local contrast before tracing. Picks up faint edges and can preserve skin texture.",
+    studies: [.flowVariants, .models], fractions: (1, 0.18, 0.35), renderer: .native(.crop) { field, artist in
+      try field.alternateFlow(fine: true, limit: artist.limit)
+    })
+  package static let broadFlow = Self("broadFlow", "Broad Flow",
+    "Smooths the crop and lifts shadows to favor longer outlines over small changes in tone.",
+    studies: [.flowVariants, .models], fractions: (0.87, 0.45, 0.70), renderer: .native(.crop) { field, artist in
+      try field.alternateFlow(fine: false, limit: artist.limit)
+    })
+  package static let swiftSketch = Self("swiftSketch", "SwiftSketch",
+    "Predicts open curves from the whole crop. Curves that leave the crop are discarded. First inference can take minutes.",
+    studies: [.models], requirements: "Verified local SwiftSketch CPU runtime",
+    renderer: .prediction { try await PopulationSwiftSketch.paths(for: $0, width: $1) })
+  package static let continuation = Self("continuation", "Flow extension",
+    "Extends a stroke at one end when the image supports it. Evolution can swap in this alternative while preserving the original path.",
+    limit: 32, renderer: .alternative)
+
+  private static func variation(_ id: String, _ name: String, _ method: String,
+    _ operation: PopulationMarkField.Variation) -> Self {
+    Self(id, name, method, studies: [.linework], renderer: .derived(.flow) { field, marks, aspect, width in
+      try field.variedPaths(marks, variation: operation, aspect: aspect, width: width)
+    })
+  }
+
+  static let smooth = variation("smooth", "Softer curves",
+    "Moves bends toward their local chord, keeping the endpoints fixed.", .smooth)
+  static let angular = variation("angular", "Sharper corners",
+    "Accentuates existing bends without adding random jitter.", .angular)
+  static let shifted = variation("shifted", "Local alignment",
+    "Shifts curves toward stronger nearby edges and ridges.", .shifted)
+  static let joined = variation("joined", "Connected contours",
+    "Joins nearby aligned strokes only where the image supports the gap.", .joined)
+
+  package static let stipple = Self("stipple", "Stipple", "", studies: [], limit: 5_100, renderer: .archived)
+  package static let hatch = Self("hatch", "Engraving", "", studies: [], limit: 1_150, renderer: .archived)
+  package static let ribbon = Self("ribbon", "Wave print", "", studies: [], limit: 760, renderer: .archived)
+  package static let facets = Self("facets", "Facets", "", studies: [], limit: 430, renderer: .archived)
+
+  // The order of existing keys is part of the line pool format.
+  package static let allCases: [Self] = [
+    .flow, .stipple, .hatch, .ribbon, .facets, .tone, .contour, .sketch,
+    .fineFlow, .broadFlow, .swiftSketch, .continuation, .smooth, .angular, .shifted, .joined
+  ]
+  package static let active = sources(for: .styles)
+  package static let catalog = allCases.filter {
+    if case .archived = $0.renderer { return false }
+    return true
+  }
+  package static func sources(for study: PopulationStudy) -> [Self] {
+    catalog.filter { !$0.isAlternative && $0.studies.contains(study) }
+  }
+
+  // Shape variants share a source vocabulary for mutation, while the ranker
+  // sees independent features for each treatment.
+  var sourceFamily: Self {
+    if case .derived(let source, _) = renderer { return source }
+    return family
+  }
+  package var family: Self { self == .continuation ? .flow : self }
+  func fraction(in region: PopulationRegion) -> Double {
+    switch region {
+    case .features: fractions.0
+    case .face: fractions.1
+    case .surround: fractions.2
+    }
+  }
+
+  package static func == (lhs: Self, rhs: Self) -> Bool { lhs.rawValue == rhs.rawValue }
+  package func hash(into hasher: inout Hasher) { hasher.combine(rawValue) }
+  package func encode(to encoder: Encoder) throws {
+    var container = encoder.singleValueContainer()
+    try container.encode(rawValue)
+  }
+  package init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    let id = try container.decode(String.self)
+    guard let artist = Self.allCases.first(where: { $0.rawValue == id }) else {
+      throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown portrait artist \(id)")
+    }
+    self = artist
+  }
+}

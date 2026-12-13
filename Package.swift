@@ -127,7 +127,7 @@ let package = Package(
     ),
     .testTarget(
       name: "PortraitStudioTests",
-      dependencies: ["PortraitStudio", "DrawingLibrary", "PortraitCore", "PortraitArtists", "PortraitLibrary", "PortraitStudioUI", "PlotterModel", "PlotterRuntime"]
+      dependencies: ["PortraitStudio", "PlotterTestSupport", "DrawingLibrary", "PortraitCore", "PortraitArtists", "PortraitLibrary", "PortraitStudioUI", "PlotterModel", "PlotterRuntime"]
     ),
     .testTarget(
       name: "PlotterAppTests",

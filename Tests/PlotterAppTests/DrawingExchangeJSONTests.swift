@@ -2,7 +2,7 @@ import Foundation
 import PortraitCore
 import Testing
 
-@Suite("Strict exchange JSON strings")
+@Suite("Strict exchange JSON")
 struct DrawingExchangeJSONTests {
   @Test("Plain and escaped UTF-8 strings retain Foundation's decoded values", arguments: [
     #"{"plain":"coordinates","empty":"","unicode":"照片 😀 café"}"#,
@@ -32,6 +32,17 @@ struct DrawingExchangeJSONTests {
   ])
   func invalidStrings(json: String) {
     #expect(throws: (any Error).self) { try ExchangeJSON.validate(Data(json.utf8)) }
+  }
+
+  @Test("Raster values, literals and structural delimiters accept exactly JSON whitespace",
+    arguments: [" ", "\t", "\r", "\n", "\r\n\t "])
+  func scalarDelimiters(space: String) throws {
+    let json = #"{"samples" : [0 , -0.35 , 1e-6 , 1 ] , "settings" : [true , false , null ] , "width" : 4 }"#
+    try validStrings(json: json.replacingOccurrences(of: " ", with: space))
+    for invalid in ["1 2", "true false", "1e999", "nullx", "0\u{000b}"] {
+      let bytes = Data("{\"samples\":[\(invalid)\(space)]}".utf8)
+      #expect(throws: (any Error).self) { try ExchangeJSON.validate(bytes) }
+    }
   }
 
   @Test("UTF-8, byte and depth limits remain enforced")

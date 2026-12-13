@@ -3,7 +3,7 @@ import PortraitLibrary
 
 /// Historical sets remain available for editing and ranking.
 struct FlowExplorationCandidateCard: View {
-  let model: FlowAuthoringModel
+  let model: PortraitAuthoringModel
   let candidate: FlowPortfolioCandidate
 
   private var drawingTitle: String { model.drawingName(candidate) }
@@ -29,7 +29,7 @@ struct FlowExplorationCandidateCard: View {
   private var imageButton: some View {
     Button { Task { await model.browseCandidate(candidate.id, prune: true) } } label: {
       VStack(alignment: .leading, spacing: 6) {
-        FlowAuthoringImage(data: model.previews[candidate.id], identity: model.previewIdentity(candidate: candidate))
+        PortraitAuthoringImage(data: model.previews[candidate.id], identity: model.previewIdentity(candidate: candidate))
           .frame(maxWidth: .infinity).frame(height: 220)
         HStack {
           Text(drawingTitle).font(.headline)

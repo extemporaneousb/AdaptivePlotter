@@ -6,7 +6,7 @@ import PlotterRuntime
 
 /// Capture is opt-in. Both destinations edit the same draft and share the same crop preparation.
 package struct PortraitStudioBooth: View {
-  @Bindable package var model: FlowAuthoringModel
+  @Bindable package var model: PortraitAuthoringModel
   @Bindable package var camera: PortraitStudioModel
   package var showsSource = true
   package var showsCaptureLight = true
@@ -16,7 +16,7 @@ package struct PortraitStudioBooth: View {
   @State private var live = false
   @State private var savingCapture = false
   @State private var cameraTask: Task<Void, Never>?
-  package init(model: FlowAuthoringModel, camera: PortraitStudioModel, showsSource: Bool = true, showsCaptureLight: Bool = true, presentationIsCurrent: @escaping @MainActor () -> Bool = { true }, photoSelected: @escaping (PhotoRef) -> Void = { _ in }, openDrawing: @escaping () -> Void) {
+  package init(model: PortraitAuthoringModel, camera: PortraitStudioModel, showsSource: Bool = true, showsCaptureLight: Bool = true, presentationIsCurrent: @escaping @MainActor () -> Bool = { true }, photoSelected: @escaping (PhotoRef) -> Void = { _ in }, openDrawing: @escaping () -> Void) {
     self.presentationIsCurrent = presentationIsCurrent
     self.model = model; self.camera = camera; self.openDrawing = openDrawing; self.photoSelected = photoSelected; self.showsSource = showsSource; self.showsCaptureLight = showsCaptureLight
   }
@@ -74,7 +74,7 @@ package struct PortraitStudioBooth: View {
     savingCapture = true
     cameraTask = Task {
       defer { savingCapture = false; cameraTask = nil }
-      let result = await FlowPhotoAcquisition.capture(model: model, isStillCurrent: presentationIsCurrent) {
+      let result = await PortraitPhotoAcquisition.capture(model: model, isStillCurrent: presentationIsCurrent) {
         await camera.captureForPortfolio(strokeStyle: model.strokeStyle)
       }
       if result.presentationIsCurrent(), let reference = result.adopted { photoSelected(reference) }

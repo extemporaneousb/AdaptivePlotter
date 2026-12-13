@@ -12,7 +12,7 @@ struct GenerationCancellationPublicationTests {
   func settledCancellation(afterCandidate: Bool) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Cancel source")
     let gate = CancellationPublicationGate()
     model.publicationBarrier = { boundary in
@@ -48,7 +48,7 @@ struct GenerationCancellationPublicationTests {
   func cancellationInsideCandidateAdmission() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Admitted cancellation")
     let library = try #require(model.drawingLibrary), gate = DrawingEditCommitGate()
     defer { gate.release() }
@@ -74,7 +74,7 @@ struct GenerationCancellationPublicationTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let gate = CancellationPublicationGate(), observation = CancellationWorkerObservation()
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, pen in
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, pen in
       await gate.holdOnce()
       await observation.record(Task.isCancelled)
       return try await FlowAuthoringFixture.render(data, recipe, pen)
@@ -95,7 +95,7 @@ struct GenerationCancellationPublicationTests {
   func delayedTerminalNavigation(replacement: String) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(2), title: "First source")
     let first = try #require(model.selectedSource?.id)
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Second source")

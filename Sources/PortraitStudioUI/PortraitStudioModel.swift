@@ -54,7 +54,7 @@ package final class PortraitStudioModel {
 
   package init(camera: CameraCapture = CameraCapture(materializationPolicy:
     LiveFrameMaterializationPolicy(minimumPreviewIntervalNanoseconds: 33_333_333)),
-    library: DrawingLibrary = DrawingLibrary(directoryURL: FlowAuthoringModel.defaultDirectory),
+    library: DrawingLibrary = DrawingLibrary(directoryURL: PortraitAuthoringModel.defaultDirectory),
     drawingLoader: (@Sendable (DrawingRef) async throws -> Drawing)? = nil,
     photoAcquirer: any PortraitPhotoAcquiring = PortraitImageAnalyzer(),
     frameSource: (any PortraitFrameAcquiring)? = nil,
@@ -285,14 +285,11 @@ package final class PortraitStudioModel {
     } catch { return error.localizedDescription }
   }
   package var currentDrawingMaterialContext: PortraitMaterialContext? {
-    guard let drawing = currentDrawing, drawing.producer.id == PortraitFlowProducerClaim.producerID,
-      drawing.producer.version == PortraitFlowProducerClaim.version,
-      let claim = try? JSONDecoder().decode(PortraitFlowProducerClaim.self, from: drawing.producer.originalJSON) else { return nil }
-    return claim.settings.materialContext
+    currentDrawing.flatMap(PortraitMaterialContext.recorded)
   }
-  package func applyMaterial(_ profile: DrawingMaterialProfileRevision, drawingHeightMM: Double, authoring: FlowAuthoringModel) async -> String? {
+  package func applyMaterial(_ profile: DrawingMaterialProfileRevision, drawingHeightMM: Double, authoring: PortraitAuthoringModel) async -> String? {
     guard let parent = currentDrawing, let reference = parent.reference, let store = authoring.store else {
-      return "The selected drawing has no known Flow source and recipe for material adaptation."
+      return "Select a drawing with a retained source and material recipe."
     }
     do {
       let revision = try beginSelection(isStillCurrent: { self.currentDrawing?.reference == reference })
@@ -302,13 +299,8 @@ package final class PortraitStudioModel {
       let pen = try StrokeStyle(nominalLineWidth: profile.nominalWidthMM, penProfileID: PenProfileID(profile.id))
       await cancelRendering()
       try requireSelection(revision, isStillCurrent: { self.currentDrawing?.reference == reference })
-      let settings = PortraitFlowDrawingProducer.Settings(recipe: source.recipe, analysisOptions: source.analysisOptions,
-        strokeStyle: pen, nominalPenWidthMM: profile.nominalWidthMM, materialContext: context)
-      let input = PortraitFlowDrawingProducer.Input(data: source.data, input: parent.input, parent: .present(reference), photo: source.photo)
       let worker = Task.detached(priority: .userInitiated) {
-        let result = try await PortraitImageAnalyzer().render(.init(data: source.data, pose: .front, style: .flowEdges,
-          options: source.analysisOptions, cachedRaster: source.raster, strokeStyle: pen, vectorOptions: settings.vectorOptions))
-        return try PortraitFlowDrawingProducer.admit(result: result, input: input, settings: settings, origin: .providedArtifacts)
+        try await source.adapt(parent: parent, context: context, pen: pen)
       }
       materialWorker = worker; materialWorkerEpoch = revision.model
       defer { if materialWorkerEpoch == revision.model { materialWorker = nil; materialWorkerEpoch = nil } }

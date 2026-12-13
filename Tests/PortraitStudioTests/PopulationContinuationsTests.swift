@@ -36,7 +36,7 @@ struct PopulationContinuationsTests {
     #expect(try ended.field.continuations(of: [ended.mark], aspect: ended.aspect, width: 0.4).isEmpty)
     let flat = PortraitRaster(width: 128, height: 96, luminance: Array(repeating: 0.5, count: 128 * 96),
       provenance: "synthetic-flat", analysisSummary: "No observed extension")
-    let field = try PopulationMarkField(flat, traceFlow: false)
+    let field = try PopulationMarkField(flat)
     #expect(try field.continuations(of: [ended.mark], aspect: ended.aspect, width: 0.4).isEmpty)
   }
 
@@ -90,6 +90,6 @@ struct PopulationContinuationsTests {
       y: (46 + offset) / (Double(h - 1) + 2 * offset)) }
     let length = zip(points, points.dropFirst()).reduce(0.0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
     let mark = PopulationMark(points: points, region: .features, salience: 0.9, length: length, rank: 0.1)
-    return (try PopulationMarkField(raster, traceFlow: false), mark, extent?.aspectRatio ?? Double(w) / Double(h))
+    return (try PopulationMarkField(raster), mark, extent?.aspectRatio ?? Double(w) / Double(h))
   }
 }

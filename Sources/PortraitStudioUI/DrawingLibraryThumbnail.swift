@@ -26,7 +26,7 @@ package struct DrawingLibraryThumbnail: View {
   @State private var pixels: Data?
   @State private var loaded: Source?
   package var body: some View {
-    FlowAuthoringImage(data: loaded == source ? pixels : nil, identity: identity, maximumDimension: maximumDimension)
+    PortraitAuthoringImage(data: loaded == source ? pixels : nil, identity: identity, maximumDimension: maximumDimension)
       .background(.white, in: RoundedRectangle(cornerRadius: 3))
       .accessibilityLabel("Thumbnail")
       .task(id: source) {

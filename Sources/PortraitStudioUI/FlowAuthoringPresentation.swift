@@ -7,7 +7,7 @@ import PortraitCore
 
 /// Stable names and ancestry are projections of durable identities. Browsing
 /// them never declares artistic preference or creates another drawing.
-extension FlowAuthoringModel {
+extension PortraitAuthoringModel {
   /// Completed metadata is not proof that a temporary drawing survived eviction
   /// or reopening. Only exact program/preview reads qualify a Booth suggestion.
   package var recommendationCandidate: FlowPortfolioCandidate? {

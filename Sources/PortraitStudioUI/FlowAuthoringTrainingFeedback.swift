@@ -4,7 +4,7 @@ import Foundation
 /// Coverage is computed by the fitter's supervision plan. A saved decision is
 /// not reported as a trained or active model.
 package struct FlowAuthoringTrainingFeedback: View {
-  @Bindable var model: FlowAuthoringModel
+  @Bindable var model: PortraitAuthoringModel
   package var body: some View {
     if let progress = model.trainingProgress {
       HStack(alignment: .top, spacing: 12) {
@@ -53,7 +53,7 @@ package struct FlowAuthoringTrainingFeedback: View {
 /// photo, including partial line judgments that have no completed target yet.
 package enum FlowAuthoringFeedbackText {
   package static func coverage(_ progress: FlowAuthoringTrainingProgress,
-    stage: FlowAuthoringModel.Stage, selectedSourceID: UUID?) -> String {
+    stage: PortraitAuthoringModel.Stage, selectedSourceID: UUID?) -> String {
     guard stage != .fit, let selectedSourceID else {
       return "Portfolio: \(progress.feedbackPhotoCount) photos with feedback · \(progress.choiceCount) directions · \(progress.rankingCount) comparisons · \(progress.removeLabelCount) remove / \(progress.keepLabelCount) keep labels"
     }

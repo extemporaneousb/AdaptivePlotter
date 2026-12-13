@@ -4,13 +4,13 @@ import PortraitLibrary
 /// Thumbnail keys include the exact latest edit mask. Expanding a tree only
 /// reads previews; it never regenerates, retains, or votes for a drawing.
 struct FlowCandidateThumbnail: View {
-  let model: FlowAuthoringModel
+  let model: PortraitAuthoringModel
   let candidate: FlowPortfolioCandidate
   @State private var data: Data?
   @State private var loadedKey: String?
   var body: some View {
     let key = model.previewIdentity(candidate: candidate)
-    FlowAuthoringImage(data: loadedKey == key ? data : nil, identity: key, maximumDimension: 280)
+    PortraitAuthoringImage(data: loadedKey == key ? data : nil, identity: key, maximumDimension: 280)
       .background(.white, in: RoundedRectangle(cornerRadius: 3))
       .task(id: key) {
         data = nil; loadedKey = nil
@@ -22,7 +22,7 @@ struct FlowCandidateThumbnail: View {
 }
 
 struct FlowRoundThumbnail: View {
-  let model: FlowAuthoringModel
+  let model: PortraitAuthoringModel
   let round: FlowPortfolioRound
   var body: some View {
     let candidates = round.candidateIDs.compactMap { model.presentationIndex?.candidates[$0] }

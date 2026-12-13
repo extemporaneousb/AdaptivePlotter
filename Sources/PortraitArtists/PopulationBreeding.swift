@@ -7,9 +7,16 @@ extension PortraitEvolution {
     rounds: Int, sparseChoices: Int) throws -> (search: PopulationSearch, breeders: [UUID]) {
     let panel = prior.members
     guard !panel.isEmpty else { throw PopulationError.noLines }
-    let slot = ((prior.lineage?.slot ?? -1) + 1) % panel.count
-    let live = prior.population.filter { !killed.contains($0.id) }
+    let previousSlot = prior.lineage?.slot ?? -1
+    let population = prior.population
+    guard (-1..<panel.count).contains(previousSlot), sparseChoices >= 0,
+      Set(population.map(\.id)).count == population.count else { throw PopulationError.invalidHistory }
+    let slot = (previousSlot + 1) % panel.count
+    let live = population.filter { !killed.contains($0.id) }
+    // A controlled pair ceases to be a controlled comparison after mating.
+    let study: PopulationStudy = prior.study.paired ? .styles : prior.study
     var reserve = prior.reserve
+    let reservedInk = Set(reserve.map(\.lines))
     var roots = prior.lineage?.anchors ?? prior.steps[0]
     // An older scored panel had no ancestry baseline. Its reviewed specimens
     // are the earliest reliable reference in that case.
@@ -20,24 +27,26 @@ extension PortraitEvolution {
     var result: PopulationSearch
     var chosen = [PopulationMember]()
     if live.isEmpty {
-      result = try migrate(incumbents: panel, slot: slot, rounds: rounds)
-      roots = [result.steps[0][slot]]
+      result = try migrate(incumbents: panel, slot: slot, rounds: rounds, reserve: reservedInk, study: study)
+      // A killed specimen can still be restored from a visible slot. Preserve
+      // its fixed references so Undo never strands an orphaned descendant.
+      let retainedIDs = Set(result.members.flatMap { $0.anchorIDs ?? [] })
+      roots = [result.steps[0][slot]] + roots.filter { retainedIDs.contains($0.id) }
       reserve.removeAll()
     } else {
       if !killed.contains(panel[slot].id) { reserve.append(panel[slot]) }
       // Draw without replacement. Prefer an unlike mark vocabulary for
       // the second source but do not make all same-style matings impossible.
-      let previous = Set(live.map(\.lines))
       var found: PopulationSearch?
       for _ in 0..<min(8, live.count + 1) {
         try Task.checkCancellation()
-        let first = live[pickIndex(live.count)]
+        let first = live[random.pick(live.count)]
         chosen = [first]
         if live.count > 1 {
           let others = live.filter { $0.id != first.id }
           let unlike = others.filter { $0.metrics.family != first.metrics.family }
-          let options = !unlike.isEmpty && pickIndex(4) != 0 ? unlike : others
-          chosen.append(options[pickIndex(options.count)])
+          let options = !unlike.isEmpty && random.pick(4) != 0 ? unlike : others
+          chosen.append(options[random.pick(options.count)])
         }
         // Only repeated independent human choices may establish a lighter
         // baseline. Automatic survival, skipping and the timer never do this.
@@ -45,8 +54,8 @@ extension PortraitEvolution {
         let permitted = Set(chosen.flatMap { $0.anchorIDs ?? [$0.id] })
         let references = reset ? chosen : roots.filter { permitted.contains($0.id) }
         do {
-          let trial = try evolve(parents: chosen, rounds: rounds, incumbents: panel, slot: slot, anchors: references)
-          guard !previous.contains(trial.members[slot].lines) else { continue }
+          let trial = try evolve(parents: chosen, rounds: rounds, incumbents: panel, slot: slot,
+            anchors: references, reserve: reservedInk, study: study)
           if reset {
             for m in chosen where known.insert(m.id).inserted { roots.append(m) }
           }

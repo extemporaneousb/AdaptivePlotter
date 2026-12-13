@@ -24,7 +24,7 @@ struct FlowAuthoringResponsivenessTests {
     defer { try? FileManager.default.removeItem(at: directory) }
     let template = env["FLOW_PROFILE_LIBRARY_TEMPLATE"].map { URL(fileURLWithPath: $0) }
     if let template { try await Task.detached { try Self.copyIndependentTemplate(template, to: directory) }.value }
-    let model = FlowAuthoringModel(directory: directory, purpose: template == nil ? .validationFixture : nil)
+    let model = PortraitAuthoringModel(directory: directory, purpose: template == nil ? .validationFixture : nil)
     model.count = 3
     let recorder = FlowAuthoringHeartbeatRecorder()
     let heartbeat = Task { @MainActor in
@@ -97,7 +97,7 @@ struct FlowAuthoringResponsivenessTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("flow-visual-exploration-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     model.count = 6
     await model.open(); await model.addPhoto(data: bytes, title: "Disposable real-source visual exploration")
     let photo = try #require(model.currentPhotoRef), store = try #require(model.store)
@@ -246,7 +246,7 @@ private final class FlowAuthoringHeartbeatRecorder {
   func begin(_ phase: String) {
     self.phase = phase; phaseStart = Date(); lastBeat = phaseStart
   }
-  func sample(_ model: FlowAuthoringModel) {
+  func sample(_ model: PortraitAuthoringModel) {
     let now = Date(), gap = now.timeIntervalSince(lastBeat) * 1000
     rows.append(["phase": phase, "elapsedMS": now.timeIntervalSince(phaseStart) * 1000, "gapMS": gap,
       "preparing": model.isPreparingGeneration, "rendering": model.isRenderingGeneration,

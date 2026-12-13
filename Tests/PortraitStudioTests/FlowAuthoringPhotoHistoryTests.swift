@@ -28,7 +28,7 @@ struct FlowAuthoringPhotoHistoryTests {
   func samePhotoHistory() async throws {
     let root = DrawingExchangeFeedbackFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open()
     let store = try #require(model.store)
     do {

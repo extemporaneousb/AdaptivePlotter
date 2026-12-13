@@ -111,7 +111,7 @@ struct PopulationDiversityTests {
     }
     let raster = PortraitRaster(width: w, height: h, luminance: luma,
       provenance: "two-ridges", analysisSummary: "Two ridge endpoints")
-    let field = try PopulationMarkField(raster, traceFlow: false)
+    let field = try PopulationMarkField(raster)
     let extended = try field.continuations(of: marks, aspect: Double(w) / Double(h), width: 0.4).map {
       var mark = $0.mark
       mark.continuationOf = $0.source

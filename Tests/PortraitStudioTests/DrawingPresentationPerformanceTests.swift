@@ -30,7 +30,7 @@ struct DrawingPresentationPerformanceTests {
     let clone = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-presentation-clone-" + UUID().uuidString)
     try FileManager.default.copyItem(at: fixture, to: clone)
     defer { try? FileManager.default.removeItem(at: clone) }
-    let model = FlowAuthoringModel(directory: clone, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: clone, render: FlowAuthoringFixture.render)
     let decoder = FlowPresentationImageCache.shared
     var samples: [[String: Any]] = []
     var renderedPixelDigest: String?
@@ -117,7 +117,7 @@ struct DrawingPresentationPerformanceTests {
   }
 
   private func seed(_ directory: URL) async throws {
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); model.count = 3
     for index in 1...4 {
       await model.addPhoto(data: FlowAuthoringFixture.image(index), title: "Frozen synthetic source \(index)")

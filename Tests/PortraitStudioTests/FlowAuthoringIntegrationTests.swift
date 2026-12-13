@@ -14,7 +14,7 @@ struct FlowAuthoringIntegrationTests {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let copied = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory); try? FileManager.default.removeItem(at: copied) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     model.count = 3; await model.open()
     for index in 1...4 {
       await model.addPhoto(data: FlowAuthoringFixture.image(index), title: "TEST ORACLE source \(index)")
@@ -91,7 +91,7 @@ struct FlowAuthoringIntegrationTests {
     let revision = try #require(model.document?.revision)
     await model.shutdown()
     try FileManager.default.copyItem(at: directory, to: copied)
-    let reopened = FlowAuthoringModel(directory: copied, render: FlowAuthoringFixture.render)
+    let reopened = PortraitAuthoringModel(directory: copied, render: FlowAuthoringFixture.render)
     await reopened.open(); #expect(reopened.error == nil)
     #expect(reopened.document?.revision == revision)
     #expect(reopened.activeCheckpoint?.id == secondCheckpoint)
@@ -112,7 +112,7 @@ struct FlowAuthoringIntegrationTests {
       throw FlowPortfolioError.conflict("Choose a fresh trial output; an existing validation portfolio is never overwritten.")
     }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     model.count = 4
     let started = Date()
     await model.open()
@@ -168,7 +168,7 @@ struct FlowAuthoringIntegrationTests {
       if let preview = model.previews[candidate.id] { try preview.write(to: root.appendingPathComponent("learned-\(index + 1).png"), options: .atomic) }
     }
     await model.shutdown()
-    let reopened = FlowAuthoringModel(directory: directory)
+    let reopened = PortraitAuthoringModel(directory: directory)
     await reopened.open(); #expect(reopened.error == nil)
     #expect(reopened.activeCheckpoint?.id == deployment)
     await reopened.activate(first.id); #expect(reopened.activeCheckpoint?.id == active.id)
@@ -176,7 +176,7 @@ struct FlowAuthoringIntegrationTests {
     await reopened.shutdown()
   }
 
-  private func curateRound(_ model: FlowAuthoringModel) async throws {
+  private func curateRound(_ model: PortraitAuthoringModel) async throws {
     let candidates = model.roundCandidates
     #expect(candidates.count >= 2)
     for candidate in candidates {
@@ -198,7 +198,7 @@ struct FlowAuthoringIntegrationTests {
     try await rankByOracle(model)
   }
 
-  private func rankByOracle(_ model: FlowAuthoringModel) async throws {
+  private func rankByOracle(_ model: PortraitAuthoringModel) async throws {
     let presentation = try #require(model.presentation)
     let candidates = Dictionary(uniqueKeysWithValues: (model.document?.candidates ?? []).map { ($0.id, $0) })
     let ordered = presentation.items.sorted { a, b in

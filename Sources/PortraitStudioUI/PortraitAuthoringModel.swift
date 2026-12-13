@@ -8,7 +8,7 @@ import PortraitLibrary
 import DrawingLibrary
 
 @Observable @MainActor
-package final class FlowAuthoringModel {
+package final class PortraitAuthoringModel {
   package enum Stage: String, CaseIterable { case explore = "Population", history = "Earlier sets", prune = "Prune", rank = "Rank", fit = "Flow training" }
   package nonisolated static var defaultDirectory: URL {
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/PortraitStudio/DrawingLibrary", isDirectory: true)
@@ -80,11 +80,11 @@ package final class FlowAuthoringModel {
   /// Optional offscreen acceptance barrier after real durable/read boundaries.
   @ObservationIgnored package var publicationDidPublish: (@MainActor (UUID?) -> Void)?
   @ObservationIgnored package var publicationBarrier: (@MainActor (FlowAuthoringPublicationBoundary) async -> Void)?
-  @ObservationIgnored let renderer: FlowAuthoringRenderer
+  @ObservationIgnored let renderer: PortraitAuthoringRenderer
   package let population: PopulationWorkspace
   @ObservationIgnored private var work: Task<Void, Never>?
   @ObservationIgnored private var recoveryWork: Task<Void, Never>?
-  @ObservationIgnored var rendering: Task<FlowAuthoringRenderer.GeneratedCandidate, Error>?
+  @ObservationIgnored var rendering: Task<PortraitAuthoringRenderer.GeneratedCandidate, Error>?
   @ObservationIgnored var proposing: Task<[FlowArtistRecipe], Error>?
   @ObservationIgnored private var fitting: Task<FlowArtistFitReport, Error>?
   @ObservationIgnored private var lastWorkID: UUID?
@@ -120,12 +120,12 @@ package final class FlowAuthoringModel {
   package private(set) var strokeStyle: StrokeStyle
   package private(set) var nominalPenWidthMM: Double?
 
-  package init(directory: URL = FlowAuthoringModel.defaultDirectory, library: DrawingLibrary? = nil,
+  package init(directory: URL = PortraitAuthoringModel.defaultDirectory, library: DrawingLibrary? = nil,
     strokeStyle: StrokeStyle? = nil, nominalPenWidthMM: Double? = nil, purpose: FlowPortfolioPurpose? = nil,
     render: (@Sendable (Data, FlowArtistRecipe, StrokeStyle) async throws -> PortraitRenderResult)? = nil,
     fit: (@Sendable ([FlowArtistExample], [FlowArtistRanking]) async throws -> FlowArtistFitReport)? = nil,
     metadataJoinHook: (@MainActor () async -> Void)? = nil, historyPolicy: FlowAuthoringHistoryPolicy = .init()) {
-    let renderer = FlowAuthoringRenderer()
+    let renderer = PortraitAuthoringRenderer()
     self.renderer = renderer
     population = PopulationWorkspace(worker: renderer)
     self.historyPolicy = historyPolicy
@@ -222,7 +222,7 @@ package final class FlowAuthoringModel {
     _ = await addPhoto(data: data, title: title, mediaType: mediaType, intent: beginPhotoAcquisition())
   }
   @discardableResult package func addPhoto(data: Data, title: String, mediaType: String = "image/png",
-    intent: PhotoAcquisitionIntent, adopting: Bool = true) async -> FlowPhotoAcquisitionResult {
+    intent: PhotoAcquisitionIntent, adopting: Bool = true) async -> PortraitPhotoAcquisitionResult {
     return await retainPhoto(intent: intent, adopting: adopting) { store in
       [try await store.addSource(data: data, title: title, mediaType: mediaType, selecting: false)]
     }
@@ -231,7 +231,7 @@ package final class FlowAuthoringModel {
     _ = await addCapturedPhoto(photo, title: title, intent: beginPhotoAcquisition())
   }
   @discardableResult package func addCapturedPhoto(_ photo: PortraitPhoto, title: String,
-    intent: PhotoAcquisitionIntent) async -> FlowPhotoAcquisitionResult {
+    intent: PhotoAcquisitionIntent) async -> PortraitPhotoAcquisitionResult {
     return await retainPhoto(intent: intent) { store in
       [try await store.addCapturedSource(photo: photo, title: title, selecting: false)]
     }
@@ -241,7 +241,7 @@ package final class FlowAuthoringModel {
   }
   @discardableResult package func importPhotoCollection(_ directory: URL,
     intent: PhotoAcquisitionIntent, adopting: Bool = true,
-    load: @escaping @Sendable (URL) async throws -> FlowPhotoCollection = { try await FlowPhotoAcquisition.loadCollection($0) }) async -> FlowPhotoAcquisitionResult {
+    load: @escaping @Sendable (URL) async throws -> FlowPhotoCollection = { try await PortraitPhotoAcquisition.loadCollection($0) }) async -> PortraitPhotoAcquisitionResult {
     do {
       let collection = try await load(directory)
       return await retainPhoto(intent: intent, adopting: adopting) { store in
@@ -253,12 +253,12 @@ package final class FlowAuthoringModel {
     }
   }
   private func retainPhoto(intent: PhotoAcquisitionIntent, adopting: Bool = true,
-    operation: @escaping @MainActor (FlowPortfolioStore) async throws -> [FlowPortfolioSource]) async -> FlowPhotoAcquisitionResult {
+    operation: @escaping @MainActor (FlowPortfolioStore) async throws -> [FlowPortfolioSource]) async -> PortraitPhotoAcquisitionResult {
     let current: @MainActor @Sendable () -> Bool = { self.photoAcquisitionOwnsPresentation(intent) }
     guard let store, acceptsChanges else {
       return .init(failures: [error ?? "The drawing session is unavailable."], presentationIsCurrent: current)
     }
-    var result = FlowPhotoAcquisitionResult(presentationIsCurrent: current)
+    var result = PortraitPhotoAcquisitionResult(presentationIsCurrent: current)
     let adoption = PhotoAdoptionState()
     await perform("Retaining photo…", isStillCurrent: { self.photoAcquisitionOwnsPresentation(intent) }, reconcile: {
       if let lease = adoption.lease { _ = try await store.restoreSelectionIfUnchanged(lease) }
@@ -280,8 +280,8 @@ package final class FlowAuthoringModel {
     var lease: FlowPortfolioSourceAdoption?
     var presentationAllowed = true
   }
-  package func adoptRetainedPhoto(_ reference: PhotoRef, intent: PhotoAcquisitionIntent) async -> FlowPhotoAcquisitionResult {
-    var result = FlowPhotoAcquisitionResult(presentationIsCurrent: { self.photoAcquisitionOwnsPresentation(intent) })
+  package func adoptRetainedPhoto(_ reference: PhotoRef, intent: PhotoAcquisitionIntent) async -> PortraitPhotoAcquisitionResult {
+    var result = PortraitPhotoAcquisitionResult(presentationIsCurrent: { self.photoAcquisitionOwnsPresentation(intent) })
     let adoption = PhotoAdoptionState()
     await perform("Opening imported photo…", isStillCurrent: { self.photoAcquisitionOwnsPresentation(intent) }, reconcile: {
       if let store = self.store, let lease = adoption.lease { _ = try await store.restoreSelectionIfUnchanged(lease) }
@@ -346,7 +346,7 @@ package final class FlowAuthoringModel {
   package var currentPhotoRef: PhotoRef? { selectedSource?.photo }
   package var drawingLibrary: DrawingLibrary? { library ?? store?.library }
   @discardableResult package func selectPhoto(_ reference: PhotoRef, preservingPreviousPhotoOnFailure: Bool = false, isStillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
-    guard let store, !closed, !closing, !needsRecovery else { return "Recover or reopen Flow Edge before opening this Photo." }
+    guard let store, !closed, !closing, !needsRecovery else { return "Recover or reopen Studio before opening this photo." }
     invalidateGeneration()
     if !preservingPreviousPhotoOnFailure { regionPreviewPending = false; returnToEditing() }
     photoSelectionRevision &+= 1
@@ -427,7 +427,7 @@ package final class FlowAuthoringModel {
     canNavigateExploration && candidateRefinementUnavailableReason(candidate) == nil
   }
 
-  package var committedAnalysisOptions: PortraitAnalysisOptions { round?.analysisOptions ?? selectedSource?.authoringOptions ?? FlowAuthoringRenderer.analysisOptions }
+  package var committedAnalysisOptions: PortraitAnalysisOptions { round?.analysisOptions ?? selectedSource?.authoringOptions ?? PortraitAuthoringRenderer.analysisOptions }
   package var editingUnavailableReason: String? {
     if needsRecovery { return "Recover the unsaved local edit before editing." }
     if isBusy { return progress }

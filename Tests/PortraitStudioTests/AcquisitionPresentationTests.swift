@@ -18,10 +18,10 @@ struct AcquisitionPresentationTests {
     let model = await opened(root)
     let gate = AcquisitionPresentationGate(), photo = capturePhoto(4)
     let delayed = Task {
-      await FlowPhotoAcquisition.capture(model: model) { await gate.holdOnce(); return photo }
+      await PortraitPhotoAcquisition.capture(model: model) { await gate.holdOnce(); return photo }
     }
     await gate.entered()
-    let imported = await FlowPhotoAcquisition.importPhotos(model: model, multiple: false,
+    let imported = await PortraitPhotoAcquisition.importPhotos(model: model, multiple: false,
       pick: { _ in [URL(fileURLWithPath: "/fixture/B.png")] }, read: { _ in FlowAuthoringFixture.image(5) })
     let selected = try #require(imported.adopted), source = model.sourceData
     gate.release(); let stale = await delayed.value
@@ -44,7 +44,7 @@ struct AcquisitionPresentationTests {
     let model = await opened(root), gate = AcquisitionPresentationGate()
     var routeEpoch = 0, route = "booth"
     let delayed = Task {
-      await FlowPhotoAcquisition.capture(model: model, isStillCurrent: { routeEpoch == 0 && route == "booth" }) {
+      await PortraitPhotoAcquisition.capture(model: model, isStillCurrent: { routeEpoch == 0 && route == "booth" }) {
         await gate.holdOnce(); return capturePhoto(6)
       }
     }
@@ -52,7 +52,7 @@ struct AcquisitionPresentationTests {
     if replacement == "cancel-task" {
       delayed.cancel()
     } else if replacement == "capture" {
-      _ = await FlowPhotoAcquisition.capture(model: model) { capturePhoto(7) }
+      _ = await PortraitPhotoAcquisition.capture(model: model) { capturePhoto(7) }
     } else if replacement == "photo" {
       await model.addPhoto(data: FlowAuthoringFixture.image(8), title: "New selection")
     } else if replacement == "region" {
@@ -85,7 +85,7 @@ struct AcquisitionPresentationTests {
     var epoch = 0
     let collection = try FlowPhotoCollection.load(directory: folder)
     let task = Task {
-      await FlowPhotoAcquisition.importPhotos(model: model, multiple: true, isStillCurrent: { epoch == 0 },
+      await PortraitPhotoAcquisition.importPhotos(model: model, multiple: true, isStillCurrent: { epoch == 0 },
         pick: { _ in
           if boundary == "picker" { await gate.holdOnce() }
           return [boundary == "collection" ? folder : URL(fileURLWithPath: "/fixture/A.png")]
@@ -103,7 +103,7 @@ struct AcquisitionPresentationTests {
     #expect(model.currentPhotoRef == selected && model.sourceData == pixels && model.error == nil)
     await model.retryCandidateLoad(); #expect(model.currentPhotoRef == selected)
     if boundary == "collection" {
-      let replay = await FlowPhotoAcquisition.importPhotos(model: model, multiple: true,
+      let replay = await PortraitPhotoAcquisition.importPhotos(model: model, multiple: true,
         pick: { _ in [folder] }, loadCollection: { _ in collection })
       #expect(replay.photos == result.photos && replay.adopted == result.photos.last)
       #expect(await store.snapshot().sources.count == 2)
@@ -119,7 +119,7 @@ struct AcquisitionPresentationTests {
     await store.setSourceAdoptionDidPersistHook { await gate.holdOnce() }
     var routeEpoch = 0
     let task = Task {
-      await FlowPhotoAcquisition.capture(model: model, isStillCurrent: { routeEpoch == 0 }) { capturePhoto(10) }
+      await PortraitPhotoAcquisition.capture(model: model, isStillCurrent: { routeEpoch == 0 }) { capturePhoto(10) }
     }
     await gate.entered()
     #expect(await store.snapshot().selectedSourceID != prior.selectedSourceID)
@@ -148,7 +148,7 @@ struct AcquisitionPresentationTests {
     var epoch = 0
     model.publicationBarrier = { boundary in if case .snapshotRead = boundary { await gate.holdOnce() } }
     let task = Task {
-      await FlowPhotoAcquisition.capture(model: model, isStillCurrent: { epoch == 0 }) { capturePhoto(14) }
+      await PortraitPhotoAcquisition.capture(model: model, isStillCurrent: { epoch == 0 }) { capturePhoto(14) }
     }
     await gate.entered(); epoch += 1; gate.release()
     let result = await task.value
@@ -166,13 +166,13 @@ struct AcquisitionPresentationTests {
     let root = temporary(); defer { try? FileManager.default.removeItem(at: root) }
     let model = await opened(root), gate = AcquisitionPresentationGate()
     let older = Task {
-      await FlowPhotoAcquisition.importPhotos(model: model, multiple: false,
+      await PortraitPhotoAcquisition.importPhotos(model: model, multiple: false,
         pick: { _ in [URL(fileURLWithPath: "/fixture/old.png")] }, read: { _ in
           await gate.holdOnce(); throw CocoaError(.fileReadCorruptFile)
         })
     }
     await gate.entered()
-    let newer = await FlowPhotoAcquisition.importPhotos(model: model, multiple: false,
+    let newer = await PortraitPhotoAcquisition.importPhotos(model: model, multiple: false,
       pick: { _ in failing ? [URL(fileURLWithPath: "/fixture/new.png")] : [] },
       read: { _ in throw CocoaError(.fileReadNoPermission) })
     #expect(newer.presentationIsCurrent() && newer.adopted == nil)
@@ -201,11 +201,11 @@ struct AcquisitionPresentationTests {
     if operation == "sidebar" { try await library.commitRecords([], closure: .init(photo: sidebarPhoto)) }
     await store.setSourceAdoptionDidPersistHook { await gate.holdOnce() }
     var route = "A", callbacks = 0
-    let sidebar = FlowAuthoringSidebar(model: model, photoSelected: { _ in callbacks += 1; route = "B" })
-    let task = Task { () -> FlowPhotoAcquisitionResult in
+    let sidebar = PortraitAuthoringSidebar(model: model, photoSelected: { _ in callbacks += 1; route = "B" })
+    let task = Task { () -> PortraitPhotoAcquisitionResult in
       switch operation {
-      case "capture": return await FlowPhotoAcquisition.capture(model: model) { capturePhoto(15) }
-      case "import": return await FlowPhotoAcquisition.importPhotos(model: model, multiple: false,
+      case "capture": return await PortraitPhotoAcquisition.capture(model: model) { capturePhoto(15) }
+      case "import": return await PortraitPhotoAcquisition.importPhotos(model: model, multiple: false,
         pick: { _ in [URL(fileURLWithPath: "/fixture/failed-B.png")] }, read: { _ in FlowAuthoringFixture.image(15) })
       default: await sidebar.openPhoto(sidebarPhoto.reference); return .init()
       }
@@ -267,7 +267,7 @@ struct AcquisitionPresentationTests {
     let model = await opened(root), store = try #require(model.store), library = try #require(model.drawingLibrary)
     let photo = capturePhoto(22), gate = AcquisitionPresentationGate()
     let original = model.currentPhotoRef, pixels = model.sourceData, prior = await store.snapshot()
-    let task = Task { await FlowPhotoAcquisition.capture(model: model) { await gate.holdOnce(); return photo } }
+    let task = Task { await PortraitPhotoAcquisition.capture(model: model) { await gate.holdOnce(); return photo } }
     await gate.entered()
     try await library.editFault(.beforeSQLPublication)
     await model.renameSource(try #require(model.selectedSource?.id), title: "Pending metadata")
@@ -297,7 +297,7 @@ struct AcquisitionPresentationTests {
     model.invalidateRegionPreview()
     let prior = await store.snapshot(), original = model.currentPhotoRef, pixels = model.sourceData
     try await library.failSecondAcquisitionPublication(boundary)
-    let result = await FlowPhotoAcquisition.capture(model: model) { capturePhoto(20) }
+    let result = await PortraitPhotoAcquisition.capture(model: model) { capturePhoto(20) }
     #expect(result.photos.count == 1 && result.adopted == nil && result.failures.count == 1)
     #expect(result.presentationIsCurrent() && model.needsRecovery && model.currentPhotoRef == original && model.sourceData == pixels)
     await library.clearAcquisitionCompensationFault()
@@ -323,7 +323,7 @@ struct AcquisitionPresentationTests {
     await store.setSourceAdoptionDidPersistHook { await gate.holdOnce() }
     var epoch = 0
     let task = Task {
-      await FlowPhotoAcquisition.capture(model: model, isStillCurrent: { epoch == 0 }) { capturePhoto(17) }
+      await PortraitPhotoAcquisition.capture(model: model, isStillCurrent: { epoch == 0 }) { capturePhoto(17) }
     }
     await gate.entered()
     let source = try #require(await store.snapshot().sources.last)
@@ -362,7 +362,7 @@ struct AcquisitionPresentationTests {
     if scenario.hasPrefix("persist") { await store.setSourceAdoptionDidPersistHook { await gate.holdOnce() } }
     else { model.publicationBarrier = { if case .snapshotRead = $0 { await gate.holdOnce() } } }
     var callbacks: [PhotoRef] = [], route = "drawing", epoch = 0
-    let sidebar = FlowAuthoringSidebar(model: model, photoSelected: { callbacks.append($0); route = "selected-photo" })
+    let sidebar = PortraitAuthoringSidebar(model: model, photoSelected: { callbacks.append($0); route = "selected-photo" })
     let task = Task { await sidebar.openPhoto(target.reference) }
     await gate.entered()
     // The window's central route binding performs this same token invalidation.
@@ -406,7 +406,7 @@ struct AcquisitionPresentationTests {
     let gate = AcquisitionPresentationGate()
     model.publicationBarrier = { if case .candidateRead(let id) = $0, id == bCandidate.id { await gate.holdOnce() } }
     var callbacks: [PhotoRef] = []
-    let sidebar = FlowAuthoringSidebar(model: model, photoSelected: { callbacks.append($0) })
+    let sidebar = PortraitAuthoringSidebar(model: model, photoSelected: { callbacks.append($0) })
     let task = Task { await sidebar.openPhoto(b) }
     await gate.entered()
     #expect(model.currentPhotoRef == a && model.candidateLoadError == nil)
@@ -427,21 +427,21 @@ struct AcquisitionPresentationTests {
     let root = temporary(); defer { try? FileManager.default.removeItem(at: root) }
     let model = await opened(root), owner = PortraitStudioModel(library: DrawingLibrary(directoryURL: root.appendingPathComponent("camera")))
     var callbacks: [PhotoRef] = []
-    let host = NSHostingController(rootView: FlowAuthoringView(model: model, camera: owner, embedded: true,
+    let host = NSHostingController(rootView: PortraitAuthoringView(model: model, camera: owner, embedded: true,
       photoSelected: { if let reference = $0 { callbacks.append(reference) } }).frame(width: 1280, height: 850))
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 850), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentViewController = host
     defer { window.contentViewController = nil; window.close() }
     host.view.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(40))
-    let result = await FlowPhotoAcquisition.importPhotos(model: model, multiple: false,
+    let result = await PortraitPhotoAcquisition.importPhotos(model: model, multiple: false,
       pick: { _ in [URL(fileURLWithPath: "/fixture/route.png")] }, read: { _ in FlowAuthoringFixture.image(16) })
     host.view.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(40))
     #expect(result.adopted == model.currentPhotoRef && result.presentationIsCurrent())
     #expect(callbacks.isEmpty, "Only the import operation owns its final route reveal.")
     let reference = try #require(model.currentPhotoRef)
-    let sidebar = FlowAuthoringSidebar(model: model, photoSelected: { callbacks.append($0) })
+    let sidebar = PortraitAuthoringSidebar(model: model, photoSelected: { callbacks.append($0) })
     await sidebar.openPhoto(reference)
     #expect(callbacks == [reference], "Explicit same-photo selection still publishes and revokes an older import.")
     #expect(!result.presentationIsCurrent())
@@ -453,7 +453,7 @@ struct AcquisitionPresentationTests {
     let root = temporary(); defer { try? FileManager.default.removeItem(at: root) }
     let model = await opened(root), previous = model.currentPhotoRef
     let urls = files.enumerated().map { URL(fileURLWithPath: "/fixture/\($0.offset)-\($0.element).png") }
-    let result = await FlowPhotoAcquisition.importPhotos(model: model, multiple: true, pick: { _ in urls }, read: { url in
+    let result = await PortraitPhotoAcquisition.importPhotos(model: model, multiple: true, pick: { _ in urls }, read: { url in
       if url.lastPathComponent.contains("bad") { throw CocoaError(.fileReadCorruptFile) }
       return FlowAuthoringFixture.image(url.lastPathComponent.first == "0" ? 11 : 12)
     })
@@ -467,8 +467,8 @@ struct AcquisitionPresentationTests {
     #expect(await model.shutdown())
   }
 
-  private func opened(_ root: URL) async -> FlowAuthoringModel {
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+  private func opened(_ root: URL) async -> PortraitAuthoringModel {
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Initial source")
     return model
   }

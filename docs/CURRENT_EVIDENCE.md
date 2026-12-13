@@ -8,6 +8,57 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Portrait Studio artist and evolution fixes, 2026-12-13
+
+These are software defects identified by code review and the corresponding
+regression cases. The cases use synthetic inputs or isolated libraries.
+The measurements do not establish likeness, taste or physical ink quality.
+
+| # | Failure corrected | Regression case |
+| --- | --- | --- |
+| 1 | Reusing a larger mark bank changed the available strokes in a narrower study. | M · studyIsolation |
+| 2 | A bank with all base layers but no extensions skipped extension generation. | M · addAlternatives |
+| 3 | Continuations used the wrong global stroke index when their source layer came later. | F · layerOffsets |
+| 4 | A spatial crossover could drop a protected feature that both parents carried. | F · sharedFeature |
+| 5 | A child could receive credit for two distinct contributions when one parent supplied no exclusive stroke. | F · attribution |
+| 6 | A missing parent reference silently weakened the structural bounds. | F · missingReference |
+| 7 | Duplicate member IDs could leave the mating sampler with an empty candidate array. | F · invalidRoster |
+| 8 | Intermediate scoring could reintroduce an existing drawing from the panel or reserve. | F · hiddenSteps |
+| 9 | A birth discarded the originating variant or model study. | F · hiddenSteps |
+| 10 | Migration lost the roots needed to undo a rejection of a visible descendant. | F · undoAfterMigration |
+| 11 | Feature-identical choices diluted the gradient of informative choices. | F · trainingBudget |
+| 12 | The sampler could miss the only remaining matched pair beyond eight neighbors. | F · distantMatch |
+| 13 | Clearing a comparison could suppress a separate direct label. | H · corrections |
+| 14 | Superseded preferences could count toward relaxing structural bounds. | H · corrections |
+| 15 | Saturated ranking features hid a real 10% difference above 4,000 strokes. | H · exactCounts |
+| 16 | A scored starting panel lost access to its original reference in comparison. | H · scoredSource |
+| 17 | An invalid second target left the first reserve member in review state. | H · atomicSample |
+| 18 | Conflicting snapshots of a single member could overwrite training evidence. | H · identity |
+| 19 | A stale view or a retry could lose decisions appended by another writer. | H · durableFeedback |
+| 20 | Saving a surviving drawing on two branches could collide with its earlier save. | H · sharedSave |
+| 21 | Restoring a generation of the same photo allowed the old playback clock to continue. | I · reopenDuringPlayback |
+| 22 | A manual Step could be logged as automatic after restoration. | I · reopenDuringPlayback |
+| 23 | Malformed or repeated vote targets could send the Studio into recovery. | I · reopenDuringPlayback |
+| 24 | Filtering killed slots before forming controlled pairs could mix two experiments. | I · controlledPairing |
+| 25 | The displayed exclusion for a photo could lag the metadata used to train. | I · exclusion |
+
+Test sources are [M, mark banks](../Tests/PortraitStudioTests/PopulationMarkTests.swift),
+[F, evolution](../Tests/PortraitStudioTests/PopulationFitnessRegressionTests.swift),
+[H, history](../Tests/PortraitStudioTests/PopulationHistoryRegressionTests.swift)
+and [I, interaction](../Tests/PortraitStudioTests/PopulationInteractionRegressionTests.swift).
+For the timing, trace format and interpretation of counts, see
+[Portrait Studio](PORTRAIT_STUDIO.md).
+
+A separate local check used one previously seen crop, p106 from the December 1
+face and scene study. The installed SwiftSketch CPU worker produced 36 admitted
+curves. Repeating the study through the linked adapter returned the same bank.
+In an isolated Studio library, the native start exposed 595 distinct strokes
+across six drawings. A scripted choice, a birth, restoration, a three-round
+branch and a 226-stroke save succeeded. Starting Line variations on that crop
+produced eleven eligible drawings. One three-round birth increased that to
+twelve. The trace summary kept the two branches distinct. This check exercises
+the pipeline and uses no new human judgments or held-out preference scores.
+
 ## Portrait population and preferences, 2026-12-12
 
 A saved 37-generation run on the earlier b305064 workflow exposed a collapse.
@@ -234,16 +285,16 @@ restart and pruning observations are separate from this implementation inventory
 | P07 | [`FlowPortfolioValidation`](../Sources/PortraitLibrary/FlowPortfolioValidation.swift) groups candidates by round once instead of rescanning every candidate for each round. |
 | P08 | [`FlowArtistFeatures.pathShape`](../Sources/PortraitArtists/FlowArtistFeatures.swift) shares resampling and segment-angle work between turning and corner features. |
 | P09 | [`FlowArtistFeatures`](../Sources/PortraitArtists/FlowArtistFeatures.swift) uses integer spatial-cell keys and streams neighbor count/nearest-distance aggregation, preserving the existing first-128-neighbor order. |
-| P10 | [`FlowAuthoringPresentationIndex`](../Sources/PortraitStudioUI/FlowAuthoringPresentationIndex.swift) indexes sources, rounds, candidates, latest prunes and Photo-relative numbering once per immutable snapshot; [`FlowAuthoringModel.refresh`](../Sources/PortraitStudioUI/FlowAuthoringModel.swift) prepares the projection off the main actor and checks publication authority after awaiting it. |
+| P10 | [`FlowAuthoringPresentationIndex`](../Sources/PortraitStudioUI/FlowAuthoringPresentationIndex.swift) indexes sources, rounds, candidates, latest prunes and Photo-relative numbering once per immutable snapshot; [`PortraitAuthoringModel.refresh`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift) prepares the projection off the main actor and checks publication authority after awaiting it. |
 
 Supporting changes also remove scalar SQL result-matrix allocation in [`DrawingLibraryDatabase`](../Sources/DrawingLibrary/DrawingLibraryDatabase.swift) and cache the bounded artifact byte total in [`FlowAuthoringArtifacts`](../Sources/PortraitLibrary/FlowAuthoringArtifacts.swift).
 
 | Cleanup | Removed duplication or obsolete responsibility |
 | --- | --- |
 | C01 | Retired the unread `dx_summary` mirror, its publication writes, test-only rebuild API and fixture writes in [`DrawingLibraryCatalog`](../Sources/DrawingLibrary/DrawingLibraryCatalog.swift). Existing databases may retain the unused table; no migration deletes historical data. |
-| C02 | Removed the unused `FlowAuthoringContext` wrapper from [`FlowAuthoringModel`](../Sources/PortraitStudioUI/FlowAuthoringModel.swift). |
+| C02 | Removed the unused `FlowAuthoringContext` wrapper from [`PortraitAuthoringModel`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift). |
 | C03 | Removed the `FlowAuthoringSupervision` alias; [`FlowAuthoringTrainingProgress`](../Sources/PortraitStudioUI/FlowAuthoringTrainingProgress.swift) names the actual domain resolver directly. |
-| C04 | Derived `reportSummary` from `fitReport` instead of storing duplicate mutable state in [`FlowAuthoringModel`](../Sources/PortraitStudioUI/FlowAuthoringModel.swift). |
+| C04 | Derived `reportSummary` from `fitReport` instead of storing duplicate mutable state in [`PortraitAuthoringModel`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift). |
 | C05 | Removed unused `operation` and `subjectID` parameters from [`FlowPortfolioStore.commit`](../Sources/PortraitLibrary/FlowPortfolioStore.swift) and its callers. |
 | C06 | Removed unused `Darwin` from [`FlowPortfolioStore`](../Sources/PortraitLibrary/FlowPortfolioStore.swift) and `PlotterModel` from [`MachineWirePrecision`](../Sources/PlotterRuntime/MachineWirePrecision.swift). |
 | C07 | Removed the immediately discarded empty snapshot in [`FlowPortfolioStore.loadRecords`](../Sources/PortraitLibrary/FlowPortfolioGraph.swift). |
@@ -255,7 +306,7 @@ Supporting changes also remove scalar SQL result-matrix allocation in [`DrawingL
 | C13 | Hoisted invariant region and style arrays outside the per-stroke loop in [`FlowArtistFeatures`](../Sources/PortraitArtists/FlowArtistFeatures.swift). |
 | C14 | Evaluated each feature capsule's encoded `asset` once per publication in [`FlowPortfolioGraph`](../Sources/PortraitLibrary/FlowPortfolioGraph.swift). |
 | C15 | Reused one JSON decoder per entity-row batch in [`FlowPortfolioStore.rows`](../Sources/PortraitLibrary/FlowPortfolioGraph.swift). |
-| C16 | Removed the duplicate editing reset in [`FlowAuthoringModel.beginPruning`](../Sources/PortraitStudioUI/FlowAuthoringModel.swift); the stage observer owns it. |
+| C16 | Removed the duplicate editing reset in [`PortraitAuthoringModel.beginPruning`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift); the stage observer owns it. |
 | C17 | Replaced grouped prune-history arrays with a last-entry lookup in [`FlowAuthoringTrainingProgress`](../Sources/PortraitStudioUI/FlowAuthoringTrainingProgress.swift). |
 | C18 | Removed intermediate X/Y arrays and forced min/max unwraps from per-stroke bounds construction in [`PortraitLineSelectionGeometry`](../Sources/PortraitStudioUI/PortraitLineSelectionGeometry.swift). |
 | C19 | Removed lasso filter/map intermediate arrays from [`PortraitLineSelectionGeometry.lasso`](../Sources/PortraitStudioUI/PortraitLineSelectionGeometry.swift). |

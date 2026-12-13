@@ -1,12 +1,26 @@
 import Foundation
 
 extension PortraitEvolution {
+  mutating func migrationFounders() throws -> [PopulationMember] {
+    var founders = [PopulationMember]()
+    for study in PopulationStudy.allCases where !study.paired {
+      do {
+        if study == .styles {
+          founders += try start(study: study).members
+        } else if index.families.contains(where: { $0.studies.first == study }) {
+          founders += try index.studyFounders(study)
+        }
+      } catch PopulationError.noLines { continue }
+    }
+    return founders
+  }
+
   /// A larger study starts with all available founder families in the
   /// breeding population. Only the requested comparison occupies the grid.
   package mutating func initialPopulation(study: PopulationStudy, rounds: Int) throws -> PopulationSearch {
     var result = try start(study: study, rounds: rounds)
-    guard study == .flowVariants || study == .models else { return result }
-    let otherStudies: [PopulationStudy] = study == .models ? [.styles, .flowVariants] : [.styles]
+    let otherStudies = study.supportingStudies
+    guard !otherStudies.isEmpty else { return result }
     var seen = Set(result.members.map(\.lines))
     var additional = [PopulationMember]()
     for other in otherStudies {
@@ -44,30 +58,39 @@ extension PopulationIndex {
       _ = try checkedPaths(for: m)
       panel.append(m)
     }
-    let flow = layer(.flow, 0.97, 0.31, 0.42)
+    func primary(_ artist: PopulationArtist) -> [Int] {
+      layer(artist, artist.fraction(in: .features), artist.fraction(in: .face), artist.fraction(in: .surround))
+    }
+    let flow = primary(.flow)
     let sketch = layer(.sketch, 0.85, 0.38, 0.42)
     let outline = layer(.contour, 0.8, 0.32, 0.50)
     let features = layer(.flow, 1, 0, 0)
     switch study {
+    case .linework:
+      try propose(PopulationArtist.flow.title, flow, requiring: .flow)
+      for artist in PopulationArtist.sources(for: study) where artist.studies.first == study {
+        let changed = primary(artist)
+        if !changed.isEmpty { try propose(artist.title, changed + flow, requiring: artist) }
+      }
     case .flowVariants:
-      let fine = layer(.fineFlow, 1, 0.18, 0.35)
+      let fine = primary(.fineFlow)
       let details = layer(.fineFlow, 1, 0, 0)
-      let broad = layer(.broadFlow, 0.87, 0.45, 0.70)
-      try propose("Flow structure", flow, requiring: .flow)
-      try propose("Fine Flow", fine, requiring: .fineFlow)
-      try propose("Broad Flow", broad, requiring: .broadFlow)
+      let broad = primary(.broadFlow)
+      try propose(PopulationArtist.flow.title, flow, requiring: .flow)
+      try propose(PopulationArtist.fineFlow.title, fine, requiring: .fineFlow)
+      try propose(PopulationArtist.broadFlow.title, broad, requiring: .broadFlow)
       try propose("Fine features", details + layer(.broadFlow, 0, 0.08, 0.48), requiring: .fineFlow)
       try propose("Face and scene", features + layer(.flow, 0, 0.12, 0) + layer(.broadFlow, 0, 0, 0.96), requiring: .broadFlow)
       try propose("Flow and sketch", fine + sketch, requiring: .sketch)
     case .models:
-      let model = layer(.swiftSketch, 1, 1, 1)
+      let model = primary(.swiftSketch)
       guard !model.isEmpty else { throw PopulationError.noLines }
-      try propose("SwiftSketch", model, requiring: .swiftSketch)
-      try propose("Flow structure", flow, requiring: .flow)
+      try propose(PopulationArtist.swiftSketch.title, model, requiring: .swiftSketch)
+      try propose(PopulationArtist.flow.title, flow, requiring: .flow)
       try propose("Model and features", features + model, requiring: .swiftSketch)
       try propose("Model and contour", model + outline, requiring: .contour)
       try propose("Model and sketch", model + sketch, requiring: .sketch)
-      try propose("Contour", outline, requiring: .contour)
+      try propose(PopulationArtist.contour.title, outline, requiring: .contour)
     default: throw PopulationError.invalidHistory
     }
     guard panel.count >= 2 else { throw PopulationError.noLines }

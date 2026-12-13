@@ -92,12 +92,12 @@ package struct PortraitStudioGeneratedHandoffSelection {
   private let prune: UUID?
   private let photo: PhotoRef?
   private let options: PortraitAnalysisOptions
-  package init?(model: FlowAuthoringModel) {
+  package init?(model: PortraitAuthoringModel) {
     guard model.canSendToPlotter, let candidate = model.candidate else { return nil }
     intent = model.generationIntentRevision; self.candidate = candidate.id
     prune = model.prune?.id; photo = model.currentPhotoRef; options = model.committedAnalysisOptions
   }
-  package func isCurrent(in model: FlowAuthoringModel) -> Bool {
+  package func isCurrent(in model: PortraitAuthoringModel) -> Bool {
     model.generationIntentRevision == intent && model.candidate?.id == candidate
       && model.prune?.id == prune && model.currentPhotoRef == photo
       && model.committedAnalysisOptions == options && model.canSendToPlotter

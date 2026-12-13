@@ -6,8 +6,8 @@ import SwiftUI
 
 /// User-opened acquisition surface. The existing camera owner remains the only
 /// session owner; rendering and portfolio navigation never start a camera.
-package struct FlowAuthoringCameraPanel: View {
-  @Bindable var model: FlowAuthoringModel
+package struct PortraitAuthoringCameraPanel: View {
+  @Bindable var model: PortraitAuthoringModel
   @Bindable var camera: PortraitStudioModel
   let strokeStyle: PlotterModel.StrokeStyle
   let selectCamera: () async -> String?

@@ -3,7 +3,7 @@ import Foundation
 extension PopulationMarkField {
   /// Retrace the existing analyzed crop at two evidence bandwidths. Neither
   /// recipe introduces landmark geometry or requests another image analysis.
-  func alternateFlow(fine: Bool) throws -> [PopulationMark] {
+  func alternateFlow(fine: Bool, limit: Int) throws -> [PopulationMark] {
     guard min(width, height) >= 3 else { return [] }
     try Task.checkCancellation()
 
@@ -44,6 +44,6 @@ extension PopulationMarkField {
     let layers = try PortraitFlowRenderer.layers(from: source, options: options)
     // Rank both variants against the unchanged crop, retaining complete curves
     // and the same region/physical-normalization contract as the other sources.
-    return try finish(describe(layers.structure), limit: 900)
+    return try finish(describe(layers.structure), limit: limit)
   }
 }

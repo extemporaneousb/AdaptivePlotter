@@ -3,15 +3,15 @@ import PortraitLibrary
 import PortraitCore
 import DrawingLibrary
 
-package struct FlowAuthoringSidebar: View {
-  @Bindable var model: FlowAuthoringModel
+package struct PortraitAuthoringSidebar: View {
+  @Bindable var model: PortraitAuthoringModel
   package var photoSelected: (PhotoRef) -> Void = { _ in }
   private let retainedDrawing: DrawingRef?
   private let retainedPhoto: PhotoRef?
   private let retainedName: (DrawingRef) -> String?
   private let retainedSelectionValidated: Bool
   private let retainedSelected: ((PhotoRef, DrawingLibraryEntry) -> Void)?
-  package init(model: FlowAuthoringModel, photoSelected: @escaping (PhotoRef) -> Void = { _ in },
+  package init(model: PortraitAuthoringModel, photoSelected: @escaping (PhotoRef) -> Void = { _ in },
     retainedDrawing: DrawingRef? = nil, retainedPhoto: PhotoRef? = nil,
     retainedName: @escaping (DrawingRef) -> String? = { _ in nil }, retainedSelectionValidated: Bool = false,
     retainedSelected: ((PhotoRef, DrawingLibraryEntry) -> Void)? = nil) {

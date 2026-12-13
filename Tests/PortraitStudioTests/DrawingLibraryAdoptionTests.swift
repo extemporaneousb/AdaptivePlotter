@@ -138,7 +138,7 @@ struct DrawingLibraryAdoptionTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("dx10-source-load-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let model = FlowAuthoringModel(directory: root, library: library, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: root, library: library, purpose: .validationFixture)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "A")
     let a = try #require(model.currentPhotoRef)
     #expect(model.sourceData != nil)

@@ -13,7 +13,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Comparison overlays cannot strand pruning or survive drawing navigation")
   func comparisonPolicy() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Fixture")
     model.count = 3; await model.generate(refining: false)
     let values = model.roundCandidates
@@ -32,7 +32,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Tile choices contract radius, preserve exact mask anchors and history remains neutral")
   func contractingNeighborhood() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(2), title: "Fixture")
     model.count = 3; await model.generate(refining: false)
     let broad = try #require(model.round), parent = try #require(model.roundCandidates.first)
@@ -63,7 +63,7 @@ struct FlowAuthoringExplorationTests {
   @Test("An all-removed tile refuses exploration before feedback or pending-page admission")
   func emptyTileRefusal() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Fixture")
     model.count = 3; await model.generate(refining: false)
     let candidate = try #require(model.roundCandidates.first)
@@ -80,7 +80,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Back restores authorable unchosen siblings for a new branch without recovery")
   func backThenUnchosenSiblingBranch() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Fixture")
     model.count = 3; await model.generate(refining: false)
     let broad = try #require(model.round), originalCandidates = model.roundCandidates
@@ -112,7 +112,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Genuinely missing private history refuses before feedback and leaves only available offered choices")
   func expiredHistoryRefusal() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let first = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let first = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await first.open(); await first.addPhoto(data: FlowAuthoringFixture.image(3), title: "Fixture")
     first.count = 3; await first.generate(refining: false)
     let candidates = first.roundCandidates, selected = candidates[0], expired = candidates[1]
@@ -127,7 +127,7 @@ struct FlowAuthoringExplorationTests {
       try FileManager.default.removeItem(at: privateHistoryEntry(root, candidate: candidate))
     }
     #expect(FileManager.default.fileExists(atPath: privateHistoryEntry(root, candidate: selected).path))
-    let model = FlowAuthoringModel(directory: root, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, render: FlowAuthoringFixture.render)
     await model.open()
     #expect(model.previews[expired.id] != nil && model.candidateUnavailableReason(expired) != nil)
     #expect(!model.canRefineCandidate(expired) && model.candidateUnavailableReason(selected) == nil)
@@ -147,7 +147,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Committed crop preserves Photo bytes and grouping; explicit history restores its own input")
   func cropIdentity() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Fixture")
     model.count = 3; await model.generate(refining: false)
     let original = try #require(model.selectedSource), oldRound = try #require(model.round)
@@ -169,7 +169,7 @@ struct FlowAuthoringExplorationTests {
     let persisted = try JSONDecoder().decode(FlowLibraryEntity<FlowPortfolioSource>.self, from: beforeRow.payload)
     #expect(persisted.value.authoringOptions?.manualRegion == crop)
     #expect(await model.shutdown())
-    let reopened = FlowAuthoringModel(directory: root, render: FlowAuthoringFixture.render)
+    let reopened = PortraitAuthoringModel(directory: root, render: FlowAuthoringFixture.render)
     await reopened.open()
     let reopenedStore = try #require(reopened.store), reopenedLibrary = try #require(reopened.drawingLibrary)
     let beforeSelection = await reopenedStore.snapshot()
@@ -202,7 +202,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Discarding a newer crop draft retains the same-photo region that already committed")
   func discardDraftAfterOlderRegionCommit() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Fixture")
     model.count = 3; await model.generate(refining: false)
     await model.browseCandidate(try #require(model.roundCandidates.first).id)
@@ -230,7 +230,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Navigation cancels a held direct retention result while preserving its durable drawing")
   func retainedDrawingNavigationEpoch() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(5), title: "Destination source")
     let destinationSource = try #require(model.selectedSource)
     await model.addPhoto(data: FlowAuthoringFixture.image(6), title: "Retained source")
@@ -267,7 +267,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Actual preparation worker cancellation stops before candidate publication")
   func actualPreparationCancellation() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(12), title: "Actual producer cancellation fixture")
     let generating = Task { await model.generate(refining: false) }
     var finished = false
@@ -284,7 +284,7 @@ struct FlowAuthoringExplorationTests {
   func navigationDuringRender(back: Bool) async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let gate = ExplorationRenderGate()
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, style in
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, style in
       await gate.pauseIfArmed()
       return try await FlowAuthoringFixture.render(data, recipe, style)
     })
@@ -323,7 +323,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Legacy loop parent is never reused or index-inherited under a sanitized recipe")
   func legacyLoopAnchor() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(7), title: "Fixture")
     let source = try #require(model.selectedSource), store = try #require(model.store)
     let legacy = FlowArtistRecipe(values: FlowArtistRecipe.standard.values, marks: .init(loop: 1, scale: 0.5))
@@ -348,7 +348,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Same-ID candidate load retries a restored exact private closure without stale geometry")
   func retryMissingCandidate() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Fixture")
     model.count = 3; await model.generate(refining: false)
     let first = try #require(model.roundCandidates.first), store = try #require(model.store)
@@ -382,7 +382,7 @@ struct FlowAuthoringExplorationTests {
       await renders.record()
       return try await FlowAuthoringFixture.render(data, recipe, style)
     }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(8), title: "Fixture")
     await model.ensureRecommendation()
     let recommendation = try #require(model.recommendationCandidate), round = try #require(model.round)
@@ -397,7 +397,7 @@ struct FlowAuthoringExplorationTests {
     #expect(model.document?.rounds.count == 1)
     #expect(await renders.calls == 1)
     #expect(await model.shutdown())
-    let reopened = FlowAuthoringModel(directory: root, render: render)
+    let reopened = PortraitAuthoringModel(directory: root, render: render)
     await reopened.open(); await reopened.ensureRecommendation()
     #expect(reopened.document?.rounds.count == 1 && reopened.round?.id == round.id)
     #expect(reopened.recommendationCandidate?.id == recommendation.id && reopened.program == program)
@@ -415,7 +415,7 @@ struct FlowAuthoringExplorationTests {
   func broadSuggestionAnchor() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let gate = ExplorationRenderGate()
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, style in
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, style in
       await gate.pauseIfArmed()
       return try await FlowAuthoringFixture.render(data, recipe, style)
     })
@@ -437,7 +437,7 @@ struct FlowAuthoringExplorationTests {
   func staleRecommendation() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let gate = ExplorationRenderGate()
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, style in
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: { data, recipe, style in
       await gate.pauseIfArmed()
       return try await FlowAuthoringFixture.render(data, recipe, style)
     })
@@ -460,7 +460,7 @@ struct FlowAuthoringExplorationTests {
   @Test("Rapid duplicate tile clicks admit one exact offered-set choice and one child")
   func duplicateClickAdmission() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let model = FlowAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(5), title: "Fixture")
     model.count = 3; await model.generate(refining: false)
     let parent = try #require(model.roundCandidates.first)

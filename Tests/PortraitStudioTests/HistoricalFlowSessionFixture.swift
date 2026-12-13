@@ -9,7 +9,7 @@ import PortraitCore
 import PortraitLibrary
 @testable import PortraitStudioUI
 
-extension FlowAuthoringModel {
+extension PortraitAuthoringModel {
   /// A tile click is the existing weak, exact offered-set choice, once. History
   /// and automatic recommendations use neutral browsing instead.
   func exploreCandidate(_ id: UUID) async {
@@ -123,7 +123,7 @@ extension FlowAuthoringModel {
       for (slot, recipe) in recipes.enumerated() {
         if Task.isCancelled || self.cancelRequested || request != self.generationRevision { cancelled = true; break }
         self.progress = "Drawing \(slot + 1) of \(recipes.count)…"
-        let generated: FlowAuthoringRenderer.GeneratedCandidate
+        let generated: PortraitAuthoringRenderer.GeneratedCandidate
         let isExactAnchor = slot == 0 && parent?.recipe == recipe
         do {
           let renderer = self.renderer, override = self.renderOverride
@@ -141,7 +141,7 @@ extension FlowAuthoringModel {
           }
           let settings = PortraitFlowDrawingProducer.Settings(recipe: recipe,
             analysisOptions: options, strokeStyle: pen, nominalPenWidthMM: nominalWidth)
-          var anchor: FlowAuthoringRenderer.Anchor?
+          var anchor: PortraitAuthoringRenderer.Anchor?
           if isExactAnchor, let parent {
             anchor = .init(result: PortraitRenderResult(raster: try await store.candidateRaster(parent.id),
               program: try await store.candidateProgram(parent.id)), preview: try await store.candidatePreview(parent.id),
@@ -258,11 +258,11 @@ extension FlowAuthoringModel {
 
 }
 
-extension FlowAuthoringRenderer {
+extension PortraitAuthoringRenderer {
   /// Recipe selection performs one cached source preparation, never a hidden
   /// drawing batch. The returned count is the complete rendering budget.
   func proposals(data: Data, count: Int, seed: UInt64, parent: FlowArtistRecipe?,
-    checkpoint: FlowArtistCheckpoint?, analysisOptions: PortraitAnalysisOptions = FlowAuthoringRenderer.analysisOptions,
+    checkpoint: FlowArtistCheckpoint?, analysisOptions: PortraitAnalysisOptions = PortraitAuthoringRenderer.analysisOptions,
     refinementRadius: Double = 0.06, photoReference: PhotoRef? = nil) async throws -> [FlowArtistRecipe] {
     try Task.checkCancellation()
     if let checkpoint { try checkpoint.validateForInference() }

@@ -143,21 +143,19 @@ process/log/XML/refusal artifacts and scope are in
    with their background setting. The draft stays local until generation. Without a
    detected face, automatic framing uses the whole image. **Draw background** off
    uses the person mask when available. Check the warning if segmentation fails.
-2. Choose a study. **Mark styles** starts with Flow structure, Flow with tone,
-   Contour, Sketch and two combinations that vary line coverage. **Flow variants**
-   adds optional Fine Flow and Broad Flow recipes. **Model studies** explicitly
-   opts into the installed local SwiftSketch CPU worker alongside native sources;
-   a missing or failed runtime produces an error, not a substituted native result.
-   The number of distinct drawings depends on usable crop evidence. **Facial
-   detail** and **Feature lines** start with matched pairs that change only strokes
-   classified in one region. Whole strokes may cross its boundary. There is no
-   synthetic glasses template. Reframe or change study when required evidence is absent.
+2. Open **Artists** to see each method’s inputs, implementation and runtime needs.
+   **Mark styles** compares native marks and coverage. **Flow variants** adds fine
+   and broad tracing. **Line variations** changes the geometry of existing strokes.
+   **Model studies** runs the installed SwiftSketch CPU worker. If the worker is
+   unavailable, choose a native study. **Facial detail** and **Feature lines**
+   need usable face regions. They start with matched pairs that change only
+   strokes classified in one region. Whole strokes may cross its boundary.
 3. **Generate population** saves the exact crop and shared line bank. The visible
    positions are a viewport into a growing population, not the whole mating pool.
    Each card has **Kill**, or **Undo kill** while killed. No positive selection is
    required to start. A displaced live drawing remains eligible for breeding;
    **More drawings** opens these specimens for inspection, Kill, Undo kill and
-   Save. Flow variants and Model studies also retain additional native founders
+   Save. The expanded studies also retain additional native founders
    there from the initial population. Killed specimens do not breed. Killing the
    last survivor automatically
    introduces one migrant from the same cached crop bank. It does not reanalyze
@@ -170,29 +168,30 @@ process/log/XML/refusal artifacts and scope are in
    that specimen. Sources are sampled from all survivors, including older displaced
    individuals. **Pause** preserves progress. **Resume** continues at the next
    position; **Step** makes one replacement and remains paused. Choose **Manual**
-   or an interval of 1, 3, 6 or 10 seconds. A run pauses after 12 replacements.
+   or an interval of 1, 3, 6 or 10 seconds. A run pauses at the displayed step limit.
    **History** reopens earlier population states. For a review-only archive,
    **Crop** starts a checked population from its frame.
-5. **Train A/B** samples questions from surviving drawings, including additional
-   founders and earlier displaced specimens. Choose **A** or **B**, or press the
-   corresponding key. Both drawings remain in the population after a preference.
-   **Skip** or Space supplies no training label. Pair sides are randomized and
-   each committed answer advances to another question. Exhausting distinct pairs
-   breeds one new individual so questioning can continue. Use Kill separately to
-   remove a drawing from breeding, and Undo kill to reverse that decision.
-   Inspection and question presentation supply no vote. **Compare source** puts a
-   drawing beside its stored structural reference, even if that reference has left
-   the viewport. Stroke counts show removals/additions against that reference.
-6. **Auto rounds** runs zero to five scored rounds within a replacement; zero is
-   the default. This is independent of playback. **Learn** uses the utility fitted
-   to eligible human judgments when informative; otherwise ranking uses the fixed
-   score. Scoring ranks candidate variations, not the entire roster for automatic
-   death. A/B sampling favors nearby learned utilities when available, with
-   diversity exploration. This is an ambiguity heuristic, not posterior uncertainty.
-   Initial scored founders retain separate style lineages rather than
-   collapsing every position onto the highest-scoring family. Controlled starting
-   pairs bypass scoring. A score is a diagnostic, not a likelihood of likeness or
-   physical drawing quality.
+5. **Train A/B** asks which drawing you prefer. Choose a drawing or press **A**
+   or **B**. Both stay eligible. **Skip** or Space retires the question without
+   training. With no response, a new question appears after 10, 20 or 30 seconds.
+   An unanswered question can return. The last remaining unanswered pair stays
+   available. Use **Hold** or **H** to stop the timer. **Previous** recalls the
+   last question and holds it for inspection or correction. Answering restarts
+   rotation. Skipping a recalled question leaves its earlier answer intact.
+   **Evolve on timeout** also breeds one drawing per timeout up to the run limit.
+   Entering review during playback enables this option. When all distinct pairs
+   have been answered or skipped, review can request a birth to continue.
+   **Compare source** lets you judge a scored drawing against its fixed original.
+6. The training row shows eligible examples, informative comparisons, the
+   smoothed preference for denser drawings when available, and the scoring policy
+   for the next step. Excluded photos keep their judgments outside the fit.
+   **Adaptive** starts unscored, then uses one round when a preference signal
+   exists. It adds a round at 4, 12, 24 and 48 comparisons with different measured
+   features. The playback limit is 12 replacements per round, with a minimum of
+   12 and a maximum of 60. These are effort settings. They do not estimate
+   predictive accuracy. To set 0–5 rounds yourself, turn off **Adaptive**.
+   **Learn** then chooses between learned and fixed scoring. With no usable
+   signal, scored rounds use fixed scoring. Matched starting pairs stay unscored.
 7. **Save** publishes the reviewed paths as a native Drawing and opens **Edit**,
    **Export Drawing** or **Send to Plotter**. Check the actual pen, placement and
    approved plan before running. Studio cannot certify physical ink from an image.
@@ -296,7 +295,7 @@ Drawing path. They do not create separate authoring or save systems.
 Mating combines observed paths contributed by live sources. Mutation can remove,
 restore or locally replace whole marks; it is not restricted to repeatedly
 shrinking a parent's current set. Recovery uses stored founder marks, nearby
-compatible observations from the same artist and anatomical region, and dormant
+compatible observations from the same source family and anatomical region, and dormant
 Flow endpoint-continuation alternatives. Continuations add new coordinates traced
 from cached luminance before breeding. The existing vertices remain exact, and a
 source and its alternative cannot coexist as duplicate ink. Birth does not rerun
@@ -352,38 +351,62 @@ the population's training targets.
   Studio's bounded question heuristic has no Bayesian outcome model or
   acquisition-function guarantee. Learned utility proximity is not posterior uncertainty.
 
+### Author an artist
+
+[PopulationArtist.swift](../Sources/PortraitArtists/PopulationArtist.swift) owns
+the compiled registry. **Artists** in Studio and the Markdown guide use its live
+entries. The bundler runs the newly built executable with `--artist-guide`
+before signing and includes `Contents/Resources/Artists.md`. That command
+exits before creating a window, library or camera. To inspect the same document
+from a SwiftPM checkout, run `swift run PortraitStudio --artist-guide`.
+
+1. Add an immutable registration next to its peers. Supply a permanent archive
+   key, title, method, supported studies, input scope, requirements, stroke limit,
+   initial regional fractions and renderer. Append its key to `allCases`.
+   Preserve existing keys and order. Mark a discontinued entry `.archived`
+   with no studies so its saved strokes still decode.
+2. Pick the renderer that describes the work. A native kernel declares its
+   shared preparation. A prediction adapter returns normalized paths
+   asynchronously. A derived method names an earlier source and transforms
+   that layer’s checked paths. Keep dependencies earlier in the catalog and
+   available in each consuming study. All paths use top-left coordinates
+   in the unit square and pass through the shared field-space geometry gate.
+   A face-only adapter must declare `.face`, validate its own framing needs
+   and be offered only in a suitable study. Studio does not ship the offline
+   face-only experiments as general-purpose artists.
+3. Standard registrations participate in Mark styles. Add an explicit
+   [founder recipe](../Sources/PortraitArtists/PopulationFounders.swift) when a
+   method needs a particular combination or comparison. Keep study copy and
+   grouping in [PopulationStudy.swift](../Sources/PortraitArtists/PopulationStudy.swift).
+   Include a real nonempty fixture, blank crop, archive round trip and tests
+   for any required runtime. Run `swift test --filter PopulationMarkTests`
+   and verify the generated guide. The registry is compiled into the product.
+   It does not load third-party executables from a plug-in directory.
+
 ### Implementation and experiments
 
-`PortraitImageAnalyzer` prepares one oriented source with face and person
-evidence. `PopulationMarkField` derives shared tone and region fields on the
-selected crop at a maximum of 320 pixels. The four core layers are Flow structure,
-Flow tone, Contour and Sketch. [`PopulationArtist`](../Sources/PortraitArtists/PopulationMarkBank.swift) supplies
-source dispatch, title, path budget and initial inclusion fractions. The
-[founder recipes](../Sources/PortraitArtists/PopulationFounders.swift) select
-and combine whole paths from these layers without another image-analysis engine.
+The renderer caches one oriented source and crop at a maximum analysis dimension
+of 320 pixels. Matching studies share a bank and index. A new vocabulary can
+reuse existing layers. Only the requested layers and dormant alternatives
+enter the stored pool. The native structure and tone kernels share one
+orientation field. Contour and Sketch share their smoothed raster. Inference
+and shape transforms consume the same crop without a second detection pass.
 
-- **Flow structure** uses observed contrast and continuity along ridges from the
-  [native Flow kernel](../Sources/PortraitArtists/PortraitFlowRenderer.swift).
-- **Flow + tone** adds tensor-guided streamlines to observed Flow structure. The
-  core structural and tonal layers share one orientation field and trace pass.
-- **Contour** and **Sketch** use the existing luminance contour and
-  difference-of-Gaussians centerline kernels on that same crop.
-- **Contour coverage** and **Flow + coverage** preferentially fill uncovered areas
-  with supported contours and sketch lines. The second starts with observed Flow
-  feature lines. Neither constructs a glasses template.
-- Optional **Flow variants** adds **Fine Flow**, with modest local contrast
-  enhancement and weaker-edge tracing, and **Broad Flow**, with smoothing,
-  shadow lifting and longer-path tracing. These recipes retrace the analyzed
-  crop; they do not repeat source decoding, face detection or person segmentation.
-- Optional **Model studies** runs the real pinned **SwiftSketch** CPU worker through
-  [PopulationSwiftSketch](../Sources/PortraitArtists/PopulationSwiftSketch.swift)
-  and the [local CPU protocol](../Tools/SwiftSketch/README.md). It converts open
-  cubics through `SwiftSketchConverter`. The analyzed luminance
-  crop is centered on a white square using its exact source aspect ratio. Returned
-  curves are unpadded into normalized top-left-origin crop coordinates; whole curves
-  leaving the crop are discarded, not clipped into replacement geometry. All
-  admitted model paths then pass through the same field-space geometry checks and
-  indexed bank as native paths.
+[Line variations](../Sources/PortraitArtists/PopulationLineVariants.swift)
+works on the original structural layer. Smooth and angular treatments move
+interior vertices toward or away from a local chord. Alignment shifts toward a
+stronger edge or ridge. Displacement is bounded by one pen width or 0.6 field
+units, whichever is smaller, and halved in feature regions. Joins require
+aligned endpoints in the same region and measured support throughout a gap of
+at most five pen widths or three field units. Unchanged or unsupported variants
+are omitted. Novel paths compete with original strokes during formation and
+mutation. Later births select among frozen alternatives, so displacement cannot
+accumulate across generations. None of these measurements establish likeness.
+
+The [SwiftSketch adapter](../Sources/PortraitArtists/PopulationSwiftSketch.swift)
+pads the analyzed crop to a square at its original aspect ratio. It restores
+the model’s open cubic paths to crop coordinates and discards curves that
+leave the crop. See the [local CPU protocol](../Tools/SwiftSketch/README.md).
 
 A dormant **Flow extension** layer uses [endpoint tracing](../Sources/PortraitArtists/PopulationContinuations.swift)
 to precompute at most 32 endpoint alternatives,
@@ -460,12 +483,11 @@ Unknown physical width remains valid.
 
 ### Selection and scoring
 
-The initial gallery contains up to six distinct specimens. Flow variants and
-Model studies keep additional founders from the available native studies outside
+The initial gallery contains up to six distinct specimens. Flow variants,
+Line variations and Model studies keep additional founders from the available native studies outside
 the grid, accessible through More drawings and eligible for mating and A/B review.
 Controlled studies present up to three seeded pairs. Facial detail varies
-face-classified marks and
-feature lines substitutes observed Flow feature strokes. Whole strokes can cross
+face-classified marks. Feature lines substitutes observed Flow feature strokes. Whole strokes can cross
 region boundaries. These are within-photo contrasts, not established quality gains.
 Optional sources share the same bank, geometry admission and founder treatment.
 Scored starting panels optimize each founder separately, preserving their distinct
@@ -517,9 +539,8 @@ with the same dominant artist and stroke counts within 10% of each other.
 If none is found, sampling continues across styles. With a fitted model, nearby
 utilities receive an ambiguity preference. This is a query heuristic, not a
 calibrated uncertainty estimate or validated active-learning benefit. When all
-distinct live pairs have been reviewed or skipped, Train A/B requests one birth
-and samples again
-instead of silently replaying an old pair.
+distinct live pairs have been reviewed or skipped, Train A/B can request one birth
+within its budget. Hold prevents that request.
 
 The optional local ranker uses direct positive and negative votes and pairwise
 feature differences under a regularized logistic loss. Features include ink
@@ -538,12 +559,11 @@ associated with its historical evidence. No generalization result is implied.
 A separate marginal direction summary counts decisive pair wins for materially
 higher versus lower stroke count, coverage, feature coverage, face ink and
 continuity. Differences must exceed 5% of the larger feature value. Each direction
-uses a Beta(2,2) smoothing prior. The displayed **More strokes** percentage is the
+uses a Beta(2,2) smoothing prior. The displayed **Denser preference** percentage is the
 smoothed marginal frequency of higher-count wins, not a causal effect or calibrated
 prediction for the next pair. Correlated drawing differences can explain the vote.
 With Learn enabled, these summaries bias the stochastic choice between migration
-proposals. They do
-not alter ordinary random mate selection, replace logistic ranking or supply a
+proposals. They do not alter ordinary random mate selection, replace logistic ranking or supply a
 Gaussian-process posterior. Direct kills and automatic selections supply no
 pair-direction observations.
 
@@ -576,19 +596,52 @@ separate ties, skips and rejections. Hold out all versions of the same original
 and connected subject/session groups. Inspect physical output separately before
 treating microstroke density as a reliable proxy for ink.
 
+### Diagnose an evolution run
+
+For a local trial, create a private directory and set
+`PORTRAIT_TRACE_DIRECTORY` to its absolute path before starting Studio. Use a
+disposable library for simulated votes. The example starts an empty one.
+
+```sh
+trial=$(mktemp -d)
+PORTRAIT_TRACE_DIRECTORY="$trial" .build/release/PortraitStudio --library "$trial/Library"
+python3 Scripts/summarize_population_trace.py "$trial"/population-*.jsonl
+```
+
+Each traced process writes a private JSON Lines file. Founders and births log
+round, previous round, root, seed, visible IDs, parents, family, ink, coverage,
+stroke counts, distinct visible stroke IDs, selected sources, scored rounds and
+available scores. Positions are zero-based. Questions log ordered IDs. Timeouts
+are separate from decisions. Decisions include the resulting fit when available.
+An automated step cannot create a preference. The trace omits photo bytes, names
+and path coordinates. It still contains judgments, identifiers and model weights.
+Keep it private. A trace write failure disables tracing for that run and logs an
+error without changing the library transaction.
+
+Follow previous IDs to separate branches. Compare stroke diversity and coverage
+as depth increases, then examine matched versus broad questions. Decision counts
+include corrections. Use the fit’s informative comparison count for the current
+effective evidence. A score increase alone is insufficient evidence of better
+drawing. The summarizer reports unlinked rounds separately and returns a nonzero
+status for malformed rows. Run `python3 -B Scripts/test_summarize_population_trace.py`
+for its fixture checks.
+
 ### Local performance checks
 
 Run a single-crop trial on a local image with
 
 ```sh
 PORTRAIT_POPULATION_IMAGE="/absolute/path/to/photo.jpg" swift test -c release --no-parallel --filter PortraitPopulationBenchmark
+# Also exercise the installed SwiftSketch worker and repeat the exact study from cache.
+PORTRAIT_LOCAL_MODEL_REPLAY="/absolute/path/to/crop.png" swift test -c release --no-parallel --filter PopulationPreferenceExperiment/localModel
 ```
 
-This opt-in test creates a disposable Library. The first panel timer begins after
+The first test creates a disposable Library. The first panel timer begins after
 photo retention and includes analysis, mark construction, the Library commit
 and vector preview preparation. The restore step reads the stored pool, verifies
 the exact member order and geometry indices, then branches with learning and
-three automatic rounds enabled. It records retention separately. The one-image
+three automatic rounds enabled. It records retention, switching the warm crop
+to Line variations and a subsequent birth separately. The one-image
 trial supplies synthetic votes only within its temporary Library.
 
 Measure release builds on the target machine. Debug geometry validation has

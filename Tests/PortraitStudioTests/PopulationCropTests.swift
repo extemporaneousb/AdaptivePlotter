@@ -60,7 +60,7 @@ struct PopulationCropTests {
     _ = NSApplication.shared
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(2), title: "Framing fixture")
     let original = try #require(model.document)

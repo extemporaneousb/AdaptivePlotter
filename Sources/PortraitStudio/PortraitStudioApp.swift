@@ -4,11 +4,27 @@ import DrawingLibrary
 import PortraitCore
 import PortraitLibrary
 import PortraitStudioUI
+import PortraitArtists
 
+/// Packaging runs the linked catalog without starting AppKit, a library or a camera.
 @main
+enum PortraitStudioEntry {
+  @MainActor static func main() {
+    if CommandLine.arguments.dropFirst().first == "--artist-guide" {
+      do { print(try PopulationArtist.guide(), terminator: "") }
+      catch {
+        FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+        exit(EXIT_FAILURE)
+      }
+      return
+    }
+    PortraitStudioApp.main()
+  }
+}
+
 struct PortraitStudioApp: App {
   @NSApplicationDelegateAdaptor(PortraitStudioApplicationDelegate.self) private var delegate
-  @State private var authoring: FlowAuthoringModel
+  @State private var authoring: PortraitAuthoringModel
   @State private var acquisition: PortraitStudioModel
   private let launchError: String?
   private let library: DrawingLibrary
@@ -28,7 +44,7 @@ struct PortraitStudioApp: App {
     }
     let owner = DrawingLibrary(directoryURL: location, payloadValidators: DrawingDestinationResult.payloadValidators)
     library = owner
-    _authoring = State(initialValue: FlowAuthoringModel(directory: location, library: owner))
+    _authoring = State(initialValue: PortraitAuthoringModel(directory: location, library: owner))
     _acquisition = State(initialValue: PortraitStudioModel(library: owner))
     launchError = error
   }
@@ -47,7 +63,7 @@ struct PortraitStudioApp: App {
 
 struct PortraitStudioAuthoringWindow: View {
   @Environment(\.openWindow) private var openWindow
-  @Bindable var authoring: FlowAuthoringModel
+  @Bindable var authoring: PortraitAuthoringModel
   @Bindable var acquisition: PortraitStudioModel
   let library: DrawingLibrary
   private let showsCaptureLight: Bool
@@ -82,7 +98,7 @@ struct PortraitStudioAuthoringWindow: View {
       if let routeOverride { routeOverride.wrappedValue = next } else { savedRoute = next.encoded }
     })
   }
-  init(authoring: FlowAuthoringModel, acquisition: PortraitStudioModel, library: DrawingLibrary,
+  init(authoring: PortraitAuthoringModel, acquisition: PortraitStudioModel, library: DrawingLibrary,
     delegate: PortraitStudioApplicationDelegate, route: Binding<DrawingLibraryRoute>? = nil, showsCaptureLight: Bool = true) {
     self.authoring = authoring; self.acquisition = acquisition; self.library = library; self.delegate = delegate
     routeOverride = route; self.showsCaptureLight = showsCaptureLight
@@ -180,7 +196,7 @@ struct PortraitStudioAuthoringWindow: View {
     let current: @MainActor () -> Bool = {
       routeEpoch == epoch && route.wrappedValue == opening && destination == openingDestination && authoring.acceptsChanges
     }
-    let result = await FlowPhotoAcquisition.importPhotos(model: authoring, multiple: multiple, isStillCurrent: current)
+    let result = await PortraitPhotoAcquisition.importPhotos(model: authoring, multiple: multiple, isStillCurrent: current)
     guard current(), result.presentationIsCurrent() else { return }
     if let reference = result.adopted {
       route.wrappedValue.selectPhoto(reference)
@@ -193,7 +209,7 @@ struct PortraitStudioAuthoringWindow: View {
     let epoch = routeEpoch, opening = route.wrappedValue, tab = destination
     let retained = showsRetainedDrawing
     let generated = retained ? nil : PortraitStudioGeneratedHandoffSelection(model: authoring)
-    guard let url = await FlowAuthoringFiles.exportDrawing(), epoch == routeEpoch,
+    guard let url = await PortraitAuthoringFiles.exportDrawing(), epoch == routeEpoch,
       route.wrappedValue == opening, tab == destination, canSendToPlotter else { return }
     do {
       if retained {
@@ -206,7 +222,7 @@ struct PortraitStudioAuthoringWindow: View {
   }
   private var drawingWorkspace: some View {
     HSplitView {
-      FlowAuthoringSidebar(model: authoring, photoSelected: { reference in
+      PortraitAuthoringSidebar(model: authoring, photoSelected: { reference in
         var selection = route.wrappedValue
         selection.selectPhoto(reference)
         selection.drawing = nil
@@ -229,7 +245,7 @@ struct PortraitStudioAuthoringWindow: View {
         ContentUnavailableView("Choose a photo", systemImage: "photo", description: authoring.error.map { Text($0) })
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        FlowAuthoringView(model: authoring, camera: acquisition, embedded: true, showsSidebar: false,
+        PortraitAuthoringView(model: authoring, camera: acquisition, embedded: true, showsSidebar: false,
           savedPopulationDrawing: { photo, drawing in
             guard destination == .drawing, route.wrappedValue.photo == photo else { return }
             browsedDrawing = nil
@@ -300,7 +316,7 @@ struct PortraitStudioAuthoringWindow: View {
 final class PortraitStudioApplicationDelegate: NSObject, NSApplicationDelegate, ObservableObject {
   @Published var destinationStatus: String?
   @Published var documentError: String?
-  var authoring: FlowAuthoringModel?
+  var authoring: PortraitAuthoringModel?
   var acquisition: PortraitStudioModel?
   var library: DrawingLibrary?
   var restorePortfolioWindow: (() -> Void)?

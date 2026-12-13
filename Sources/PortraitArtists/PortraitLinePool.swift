@@ -12,12 +12,12 @@ package struct PortraitLinePool: Codable, Sendable {
   package var isHistorical: Bool { fieldWidth == nil }
 
   package init(raster: PortraitRaster, width: Double = 0.4, study: PopulationStudy = .styles,
-    extending existing: PopulationMarkBank? = nil, model: [[CGPoint]]? = nil) throws {
+    extending existing: PortraitLinePool? = nil, inferred: [PopulationArtist: [[CGPoint]]] = [:]) throws {
     guard width.isFinite, width > 0 else { throw PopulationError.invalidHistory }
     fieldWidth = width
     self.raster = raster
     bank = try PopulationMarkBank(raster: raster, width: width, study: study, extending: existing,
-      model: model, includeContinuations: true)
+      inferred: inferred, includeContinuations: true)
     let available = bank.layers.keys
     order = PopulationArtist.allCases.filter { available.contains($0) }
   }
@@ -78,7 +78,9 @@ package struct PopulationIndex: Sendable {
       min(11, Int(12 * p.x)) + 12 * min(11, Int(12 * p.y))
     }
     var all = [Line]()
+    var offsets = [PopulationArtist: Int]()
     for artist in pool.order {
+      offsets[artist] = all.count
       for mark in pool.bank.layers[artist] ?? [] {
         try Task.checkCancellation()
         guard let a = mark.points.first, let b = mark.points.last else { throw PopulationError.invalidHistory }
@@ -106,8 +108,13 @@ package struct PopulationIndex: Sendable {
     lines = all
     var alternatives = [Int: Int]()
     for id in all.indices where all[id].artist == .continuation {
-      guard pool.order.first == .flow, let source = all[id].mark.continuationOf,
-        all.indices.contains(source), all[source].artist == .flow, alternatives[source] == nil
+      // continuationOf is a layer-local index. Archives freeze their own
+      // order, so the source need not occupy the beginning of the line pool.
+      let family = all[id].artist.family
+      guard let offset = offsets[family], let local = all[id].mark.continuationOf,
+        local >= 0, local < all.count - offset else { throw PopulationError.invalidHistory }
+      let source = offset + local
+      guard all[source].artist == family, alternatives[source] == nil
       else { throw PopulationError.invalidHistory }
       alternatives[source] = id
       alternatives[id] = source
@@ -183,7 +190,7 @@ package struct PopulationIndex: Sendable {
       let weight = line.length
       straight += line.straightness * weight
       vertical += line.vertical * weight
-      let artist: PopulationArtist = line.artist == .continuation ? .flow : line.artist
+      let artist = line.artist.family
       weights[artist, default: 0] += weight
       parts[artist.rawValue + "." + m.region.rawValue, default: 0] += weight
       ink += weight
@@ -247,29 +254,6 @@ package struct PopulationMember: Codable, Identifiable, Equatable, Sendable {
   }
 }
 
-package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
-  case styles, flowVariants, models, restraint, accents
-  package var paired: Bool { self == .restraint || self == .accents }
-  package var title: String {
-    switch self {
-    case .styles: "Mark styles"
-    case .flowVariants: "Flow variants"
-    case .models: "Model studies"
-    case .restraint: "Facial detail"
-    case .accents: "Feature lines"
-    }
-  }
-  package var question: String {
-    switch self {
-    case .styles: "Which marks carry the likeness?"
-    case .flowVariants: "Compare structural Flow, alternate tracing, feature accents and independent scene detail."
-    case .models: "Compare local SwiftSketch curves with observed outlines, structural Flow and combined drawings. First inference can take minutes."
-    case .restraint: "Can we leave the cheeks quiet? Compare fewer and more strokes classified as facial shading."
-    case .accents: "Do observed Flow lines help? Swap only the strokes tagged as facial features."
-    }
-  }
-}
-
 /// One seeded search. Each array records survivors after a machine step,
 /// retaining all ancestry required to interpret the final displayed set.
 package struct PopulationSearch: Codable, Sendable {
@@ -283,6 +267,22 @@ package struct PopulationSearch: Codable, Sendable {
   package var members: [PopulationMember] { steps.last ?? [] }
   package var reserve: [PopulationMember] { lineage?.reserve ?? additionalFounders ?? [] }
   package var population: [PopulationMember] { members + reserve }
+
+  /// Starting panels may already be scored. Their first step is the original
+  /// reference until a later birth creates a separate lineage.
+  package var references: [PopulationMember] {
+    if let lineage { return lineage.anchors }
+    return steps.count > 1 ? steps[0] : []
+  }
+
+  package var reviewable: [PopulationMember] { population + references }
+
+  package func reference(for member: PopulationMember) -> PopulationMember? {
+    if let anchor = member.anchorIDs?.first {
+      return references.first { $0.id == anchor }
+    }
+    return members.first { $0.isReference == true }
+  }
 }
 
 /// A single stable grid position changes per turn. The roots are frozen,

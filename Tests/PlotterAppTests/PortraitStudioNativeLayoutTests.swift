@@ -6,6 +6,7 @@ import PortraitCore
 import PortraitLibrary
 @testable import PortraitStudioUI
 import PlotterModel
+import PlotterTestSupport
 import Vision
 import PlotterUI
 import SwiftUI
@@ -15,8 +16,7 @@ import Testing
 /// Production Studio and Drawing panels hosted in owned, offscreen test windows. This
 /// exercises hosted geometry and programmatic document scrolling by default.
 /// Strict accessibility workflow assertions require the explicit
-/// PORTRAIT_NATIVE_AX_CHECK=1 environment prerequisite; they remain pending in
-/// SwiftPM hosts that cannot expose a known standalone SwiftUI AX control.
+/// PORTRAIT_NATIVE_AX_CHECK=1 to enable the process-local AX probe.
 /// This is not an attended input, signed-launch, camera, motion, or ink receipt.
 @Suite("Native Studio and shared Drawing panel routing", .serialized)
 @MainActor
@@ -34,7 +34,7 @@ struct PortraitStudioNativeLayoutTests {
   @Test("native AX shared Drawing order and Draw reachability require an AX-capable host",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func productionPanelAXOrderAndReachability() async throws {
-    await diagnoseKnownSwiftUIControl()
+    HostedAccessibility.enable()
     try await runPanelChecks(requiresAX: true)
   }
 
@@ -46,7 +46,7 @@ struct PortraitStudioNativeLayoutTests {
   @Test("native authoring navigation and explicit choices require an AX-capable host",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func authoringAXInteraction() async throws {
-    await diagnoseKnownSwiftUIControl()
+    HostedAccessibility.enable()
     try await runPortraitChecks(requiresAX: true)
   }
 
@@ -58,7 +58,7 @@ struct PortraitStudioNativeLayoutTests {
     let fixture = try await DrawingWorkbenchApplicationFixture.make()
     defer { fixture.stores.remove() }
     let application = fixture.application
-    let authoring = FlowAuthoringModel(library: owner.library, strokeStyle: application.drawingStrokeStyle)
+    let authoring = PortraitAuthoringModel(library: owner.library, strokeStyle: application.drawingStrokeStyle)
     do {
       await authoring.open()
       let photo = try portraitTestImage()
@@ -80,7 +80,7 @@ struct PortraitStudioNativeLayoutTests {
       #expect(authoring.document?.purpose == .artist && authoring.directory.path.hasPrefix(directory.path))
       let store = try #require(authoring.store)
       let renders = authoring.document?.candidates.count ?? 0
-      let stages: [FlowAuthoringModel.Stage] = requiresAX ? [.explore, .history] : FlowAuthoringModel.Stage.allCases
+      let stages: [PortraitAuthoringModel.Stage] = requiresAX ? [.explore, .history] : PortraitAuthoringModel.Stage.allCases
       for size in [NSSize(width: 1000, height: 550), NSSize(width: 1280, height: 650)] {
         for stage in stages {
           authoring.stage = stage
@@ -89,7 +89,7 @@ struct PortraitStudioNativeLayoutTests {
           let programHash = authoring.program?.contentHash
           let generationHistory = authoring.population.rounds
           let host = NSHostingController(rootView:
-            FlowAuthoringView(model: authoring, camera: owner, selectCamera: { nil })
+            PortraitAuthoringView(model: authoring, camera: owner, selectCamera: { nil })
               .background(Color(nsColor: .windowBackgroundColor))
               .environment(\.colorScheme, .light))
           host.sizingOptions = []
@@ -148,7 +148,7 @@ struct PortraitStudioNativeLayoutTests {
     } catch { _ = await authoring.shutdown(); await owner.shutdown(); await application.shutdown(); throw error }
   }
 
-  private func assertAuthoringGeometry(host: NSView, window: NSWindow, size: NSSize, stage: FlowAuthoringModel.Stage, authoring: FlowAuthoringModel) throws {
+  private func assertAuthoringGeometry(host: NSView, window: NSWindow, size: NSSize, stage: PortraitAuthoringModel.Stage, authoring: PortraitAuthoringModel) throws {
     #expect(!window.isKeyWindow)
     #expect(abs(host.bounds.width - size.width) < 2 && abs(host.bounds.height - size.height) < 2)
     let bounds = host.bounds.insetBy(dx: -2, dy: -2)
@@ -216,7 +216,7 @@ struct PortraitStudioNativeLayoutTests {
     }
   }
 
-  private func assertVisibleBranchRow(_ clip: NSClipView, host: NSView, size: NSSize, stage: FlowAuthoringModel.Stage) throws {
+  private func assertVisibleBranchRow(_ clip: NSClipView, host: NSView, size: NSSize, stage: PortraitAuthoringModel.Stage) throws {
     // Rich SwiftUI plain-button rows need not have NSButton backing views.
     // Inspect only the real branch viewport so a photo-row label cannot satisfy
     // the drawing-row contract, while strict action semantics remain in AX tests.
@@ -329,18 +329,18 @@ struct PortraitStudioNativeLayoutTests {
     value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
   }
 
-  private func exerciseAuthoringAX(_ authoring: FlowAuthoringModel, in window: NSWindow, host: NSView) async throws {
+  private func exerciseAuthoringAX(_ authoring: PortraitAuthoringModel, in window: NSWindow, host: NSView) async throws {
     _ = try requiredElement("flowAuthoring.workspace", in: window)
     // SwiftUI can expose the workspace's inherited identifier on these header
     // buttons. Their exact accessible action label is the native fallback.
     for (id, title) in [("flowAuthoring.openCamera", "Capture Photo")] {
-      _ = try #require(descendants(window).first { element in
+      _ = try #require(HostedAccessibility.tree(window).first { element in
         element.accessibilityIdentifier() == id || (element.accessibilityRole() == .button
-          && [element.accessibilityLabel(), (element as? NSButton)?.title].compactMap { $0 }
+          && [element.accessibilityLabel(), (element.object as? NSButton)?.title].compactMap { $0 }
             .contains { normalizeAuthoringLabel($0) == normalizeAuthoringLabel(title) })
       }, "Missing native header action: \(title).")
     }
-    #expect(!descendants(window).contains {
+    #expect(!HostedAccessibility.tree(window).contains {
       ["portrait.style", "portrait.adjustmentInspector", "portrait.exploration.next", "flowAuthoring.broad", "flowAuthoring.refine"]
         .contains($0.accessibilityIdentifier() ?? "")
     })
@@ -461,7 +461,7 @@ struct PortraitStudioNativeLayoutTests {
     }
     try assertSectionOrder(in: window, width: width)
     let preview = try requiredElement("drawing.previewSection", in: window)
-    #expect(descendants(window).filter { $0.accessibilityIdentifier() == "drawing.previewSection" }.count == 1)
+    #expect(HostedAccessibility.tree(window).filter { $0.accessibilityIdentifier() == "drawing.previewSection" }.count == 1)
     #expect(containingScrollViews(preview, in: window).isEmpty,
       "The sole Drawing preview must be outside the control scroller.")
     let previewFrame = preview.accessibilityFrame()
@@ -496,7 +496,7 @@ struct PortraitStudioNativeLayoutTests {
         "An initially clipped Draw action must be reachable by scrolling at \(width) pt.")
     }
     let run = try requiredElement("drawing.section.run", in: window)
-    #expect(descendants(run).contains { $0.accessibilityIdentifier() == "drawing.draw" },
+    #expect(run.descendants().contains { $0.accessibilityIdentifier() == "drawing.draw" },
       "Draw must belong to the final run section.")
     // Never press Draw: disabled and enabled controls have identical geometry
     // requirements, while their admission authority remains separately tested.
@@ -552,7 +552,7 @@ struct PortraitStudioNativeLayoutTests {
   }
 
   private func assertSectionOrder(in window: NSWindow, width: Int) throws {
-    let all = descendants(window)
+    let all = HostedAccessibility.tree(window)
     var indices: [Int] = []
     var frames: [CGRect] = []
     for identifier in sectionOrder {
@@ -572,7 +572,7 @@ struct PortraitStudioNativeLayoutTests {
 
   private func assertControlsFitHorizontally(in window: NSWindow, width: Int) throws {
     let actionRoles: Set<NSAccessibility.Role> = [.button, .popUpButton, .textField, .slider, .checkBox, .radioButton, .comboBox]
-    let controls = descendants(window).filter { element in
+    let controls = HostedAccessibility.tree(window).filter { element in
       guard let role = element.accessibilityRole() else { return false }
       return actionRoles.contains(role)
     }
@@ -601,70 +601,8 @@ struct PortraitStudioNativeLayoutTests {
     }
   }
 
-  private func requiredElement(_ identifier: String, in window: NSWindow) throws -> any NSAccessibilityProtocol {
-    try #require(descendants(window).first { $0.accessibilityIdentifier() == identifier }, "Missing native accessibility element: \(identifier).")
-  }
-
-  private func descendants(_ root: any NSAccessibilityProtocol) -> [any NSAccessibilityProtocol] {
-    var result: [any NSAccessibilityProtocol] = [], pending: [any NSAccessibilityProtocol] = [root]
-    var visited: Set<ObjectIdentifier> = []
-    while let element = pending.popLast(), result.count < 8192 {
-      guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
-      result.append(element)
-      let children = (element.accessibilityChildren() ?? []).compactMap { $0 as? any NSAccessibilityProtocol }
-      pending.append(contentsOf: children.reversed())
-    }
-    if let window = root as? NSWindow, !result.contains(where: { $0.accessibilityIdentifier() != nil }),
-      let content = window.contentView {
-      let direct = descendants(content)
-      if direct.contains(where: { $0.accessibilityIdentifier() != nil }) {
-        return [window] + direct
-      }
-      let unignored = NSAccessibility.unignoredChildrenForOnlyChild(from: content)
-        .compactMap { $0 as? any NSAccessibilityProtocol }
-      let resolved = unignored.flatMap(descendants)
-      if resolved.contains(where: { $0.accessibilityIdentifier() != nil }) {
-        return [window] + resolved
-      }
-    }
-    return result
-  }
-
-  private func diagnoseKnownSwiftUIControl() async {
-    let identifier = "native-layout.sanity.button"
-    let content = VStack {
-      Text("Known SwiftUI accessibility control")
-      Button("Sanity button") { }.accessibilityIdentifier(identifier)
-    }.padding(12)
-    let host = NSHostingController(rootView: content
-      .background(Color(nsColor: .windowBackgroundColor))
-      .environment(\.colorScheme, .light))
-    host.sizingOptions = []
-    let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 300, height: 160),
-      styleMask: [.borderless], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    window.appearance = NSAppearance(named: .aqua)
-    window.backgroundColor = .windowBackgroundColor
-    window.contentViewController = host
-    window.setContentSize(NSSize(width: 300, height: 160))
-    window.orderFront(nil)
-    defer { window.close() }
-    await settle(host.view)
-    _ = NSAccessibility.unignoredChildrenForOnlyChild(from: host.view)
-    let before = descendants(window)
-    print("Studio AX known-control before finishLaunching: found=\(before.contains { $0.accessibilityIdentifier() == identifier }) finishedLaunching=\(NSRunningApplication.current.isFinishedLaunching) active=\(NSApp.isActive) key=\(window.isKeyWindow) roles=\(before.map { String(describing: $0.accessibilityRole()) }.joined(separator: ","))")
-    // SwiftPM constructs NSApplication without necessarily completing AppKit's
-    // normal process-local initialization. Completing it is not activation,
-    // ordering a key window, or sending an event to another application.
-    if !NSRunningApplication.current.isFinishedLaunching {
-      NSApplication.shared.finishLaunching()
-      await settle(host.view)
-    }
-    _ = NSAccessibility.unignoredChildrenForOnlyChild(from: host.view)
-    let after = descendants(window)
-    print("Studio AX known-control after finishLaunching: found=\(after.contains { $0.accessibilityIdentifier() == identifier }) finishedLaunching=\(NSRunningApplication.current.isFinishedLaunching) active=\(NSApp.isActive) key=\(window.isKeyWindow) identifiers=\(after.compactMap { $0.accessibilityIdentifier() }.joined(separator: ","))")
-    // This independent probe diagnoses the host. It never skips or converts
-    // any missing Studio section/control into a successful assertion.
+  private func requiredElement(_ identifier: String, in window: NSWindow) throws -> HostedAccessibility {
+    try #require(HostedAccessibility.tree(window).first { $0.accessibilityIdentifier() == identifier }, "Missing native accessibility element: \(identifier).")
   }
 
   private func captureOptionalSnapshots(host: NSView, width: Int, stage: String) throws {
@@ -698,19 +636,19 @@ struct PortraitStudioNativeLayoutTests {
 
   private func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
 
-  private func containingScrollViews(_ target: any NSAccessibilityProtocol, in window: NSWindow) -> [NSScrollView] {
+  private func containingScrollViews(_ target: HostedAccessibility, in window: NSWindow) -> [NSScrollView] {
     guard let root = window.contentView else { return [] }
     let scrolls = views(root).compactMap { $0 as? NSScrollView }.filter { scroll in
       guard let document = scroll.documentView else { return false }
-      return descendants(document).contains {
-        ObjectIdentifier($0) == ObjectIdentifier(target)
+      return HostedAccessibility.tree(document).contains {
+        $0.object === target.object
           || (target.accessibilityIdentifier() != nil && $0.accessibilityIdentifier() == target.accessibilityIdentifier())
       }
     }
     return Array(scrolls.reversed())
   }
 
-  private func reveal(_ target: any NSAccessibilityProtocol, in window: NSWindow) {
+  private func reveal(_ target: HostedAccessibility, in window: NSWindow) {
     for scroll in containingScrollViews(target, in: window) {
       guard let document = scroll.documentView else { continue }
       let rect = document.convert(window.convertFromScreen(target.accessibilityFrame()), from: nil)
