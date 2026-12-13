@@ -13,18 +13,28 @@ struct PopulationSheet: @unchecked Sendable {
   let record: PopulationRecord
   let paths: [UUID: CGPath]
 
+  func path(for member: PopulationMember) -> CGPath? {
+    if let cached = paths[member.id] { return cached }
+    guard let lines = try? record.index.checkedPaths(for: member) else { return nil }
+    return Self.path(lines)
+  }
+
+  private static func path(_ lines: [[CGPoint]]) -> CGPath? {
+    let path = CGMutablePath()
+    for line in lines {
+      path.move(to: line[0])
+      for point in line.dropFirst() { path.addLine(to: point) }
+    }
+    return path.copy()
+  }
+
   init(_ record: PopulationRecord) throws {
     self.record = record
     var previews = [UUID: CGPath]()
     for member in record.search.members {
       try Task.checkCancellation()
-      let path = CGMutablePath()
       let lines = try record.pool.isHistorical ? record.index.paths(for: member) : record.index.checkedPaths(for: member)
-      for line in lines {
-        path.move(to: line[0])
-        for point in line.dropFirst() { path.addLine(to: point) }
-      }
-      previews[member.id] = path.copy()
+      previews[member.id] = Self.path(lines)
     }
     paths = previews
   }
@@ -46,7 +56,7 @@ package final class PopulationWorkspace {
   var clock: Task<Void, Never>?
   var clockID: UUID?
   var playing: Bool { clockID != nil }
-  var canContinue: Bool { breederCount > 0 && !playing && parentIDs.isEmpty }
+  var canContinue: Bool { sheet?.record.search.lineage != nil && !playing }
 
   func pause() {
     clockID = nil
@@ -61,7 +71,7 @@ package final class PopulationWorkspace {
   }
 
   func remember(_ summary: PopulationSummary) {
-    if let n = summary.memberCount { memberCounts[summary.id] = n }
+    if let n = summary.drawingCount { memberCounts[summary.id] = n }
     if !rounds.contains(where: { $0.id == summary.id }) { rounds.insert(summary, at: 0) }
   }
   package var retentionRevision: UInt64 = 0
@@ -107,7 +117,11 @@ extension FlowAuthoringRenderer {
     study: PopulationStudy, rounds: Int, learn: Bool, parent: PopulationRecord?, store: FlowPortfolioStore,
     seed: UInt64, width: Double, automaticCount: Int = 0) async throws -> PopulationSheet {
     try Task.checkCancellation()
-    let preference = learn && (rounds > 0 || automaticCount > 0) && (parent != nil || study == .styles)
+    let migration = parent.map { record in
+      let killed = record.review.killed
+      return record.search.population.allSatisfy { killed.contains($0.id) }
+    } ?? false
+    let preference = learn && (rounds > 0 || migration) && (parent != nil || !study.paired)
       ? try await store.populationPreference() : nil
     let pool: PortraitLinePool, index: PopulationIndex, digest: ExchangeDigest
     var search: PopulationSearch
@@ -120,41 +134,31 @@ extension FlowAuthoringRenderer {
       pool = parent.pool
       index = parent.index
       digest = parent.poolDigest
-      let labels = parent.review.labels
       guard !pool.isHistorical, pool.fieldWidth == width else { throw PopulationError.archived }
-      let parents: [PopulationMember]
-      if automaticCount > 0 {
-        // Only rank descendants of the last human selection. In particular a
-        // clock tick never reseeds the pool or writes a synthetic preference.
-        let eligible = parent.search.members.filter {
-          $0.isReference != true && labels[$0.id] != .reject && $0.lines.count > 1
-        }
-        parents = eligible.enumerated().sorted { a, b in
-          let lhs = preference?.selectionScore(a.element.metrics) ?? a.element.metrics.score
-          let rhs = preference?.selectionScore(b.element.metrics) ?? b.element.metrics.score
-          if lhs != rhs { return lhs > rhs }
-          if a.element.metrics.score != b.element.metrics.score { return a.element.metrics.score > b.element.metrics.score }
-          return a.offset < b.offset
-        }.prefix(automaticCount).map(\.element)
-        guard !parents.isEmpty else { throw PopulationError.noVariation }
-      } else {
-        parents = parent.search.members.filter { labels[$0.id] == .parent }
-      }
-      selected = parents.map(\.id)
       var engine = PortraitEvolution(index: index, seed: seed, preference: preference)
-      search = try engine.evolve(parents: parents, rounds: rounds)
-      if automaticCount > 0 { search.breederPreference = preference }
+      (search, selected) = try engine.birth(after: parent.search, killed: parent.review.killed,
+        rounds: rounds, sparseChoices: parent.review.sparseChoices(in: parent.search))
+      if migration { search.breederPreference = preference }
     } else {
       let key = PortraitSourcePreparation.Key(data: data, sourcePixelExtent: nil)
-      if let cached = lastPool, cached.key == key, cached.options == options, cached.photo == photo, cached.pool.fieldWidth == width {
+      let previous = lastPool.flatMap { cached in
+        cached.key == key && cached.options == options && cached.photo == photo && cached.pool.fieldWidth == width ? cached : nil
+      }
+      if let cached = previous, PopulationArtist.sources(for: study).allSatisfy(cached.pool.order.contains) {
         pool = cached.pool
         index = cached.index
         digest = cached.digest
       } else {
-        let source = try await preparedSource(data: data)
-        let raster = try PortraitImageAnalyzer.analyze(preparedSource: source, options: options, maximumDimension: 320)
+        let raster: PortraitRaster
+        if let previous { raster = previous.pool.raster }
+        else {
+          let source = try await preparedSource(data: data)
+          raster = try PortraitImageAnalyzer.analyze(preparedSource: source, options: options, maximumDimension: 320)
+        }
         try Task.checkCancellation()
-        pool = try PortraitLinePool(raster: raster, width: width)
+        let modelPaths = study == .models ? try await PopulationSwiftSketch.paths(for: raster, width: width) : nil
+        pool = try PortraitLinePool(raster: raster, width: width, study: study,
+          extending: previous?.pool.bank, model: modelPaths)
         index = try pool.indexed()
         let asset = try FlowPortfolioStore.populationAsset(pool)
         digest = asset.descriptor.asset.object
@@ -162,16 +166,17 @@ extension FlowAuthoringRenderer {
         poolKey = key
       }
       var engine = PortraitEvolution(index: index, seed: seed, preference: preference)
-      search = try engine.start(study: study, rounds: rounds)
+      search = try engine.initialPopulation(study: study, rounds: rounds)
     }
-    let title = depth == 0 ? study.title : "Generation \(depth + 1)"
+    let title = depth == 0 ? study.title : "Birth \(depth)"
     let summary = PopulationSummary(id: id, photo: photo, title: title, previous: parent?.summary.id,
       createdAt: Date(), options: options, depth: depth, root: parent?.summary.root,
-      memberCount: search.members.count, breeders: selected, automatic: automaticCount > 0,
-      selectionModel: automaticCount == 0 ? nil : preference?.isTrained == true ? "Local preference" : "Fixed score")
+      memberCount: search.members.count, createdCount: parent == nil ? search.population.count : 1,
+      breeders: selected, automatic: automaticCount > 0,
+      selectionModel: parent == nil ? nil : selected.isEmpty ? "Migration" : selected.count == 1 ? "Single survivor" : "Random mates")
     let record = PopulationRecord(summary: summary, pool: pool, index: index, poolDigest: digest, search: search,
       decisionIDs: parent?.review.events.map(\.id) ?? [],
-      review: PopulationReview(round: id, members: search.members))
+      review: PopulationReview(round: id, search: search, previous: parent?.review))
     let result = try PopulationSheet(record)
     try Task.checkCancellation()
     try await store.publishPopulation(record, newPool: newPool)
@@ -201,11 +206,11 @@ extension FlowAuthoringModel {
     if let clockID {
       guard population.clockID == clockID else { return }
     } else if automaticCount != 0 { return }
-    if evolving && (parent == nil || (population.parentIDs.isEmpty && automaticCount == 0)) { return }
+    if evolving && parent == nil { return }
     let width = strokeStyle.nominalLineWidth
     let options = population.options, study = population.study, rounds = population.fixedRounds
     let worker = population.worker, learn = population.usePreference
-    await runPopulation(photo: photo, clockID: clockID, status: evolving ? "Evolving the selected strokes…" : "Preparing the shared line pool…") {
+    await runPopulation(photo: photo, clockID: clockID, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
       try await worker.population(photo: photo, data: data, options: options, study: study,
         rounds: rounds, learn: learn, parent: parent, store: store, seed: seed, width: width, automaticCount: automaticCount)
     }
@@ -257,21 +262,27 @@ extension FlowAuthoringModel {
   package func judgePopulation(_ vote: PopulationVote, targets: [UUID]) async {
     guard acceptsChanges, !needsRecovery, !isBusy, let store, let record = population.current,
       stage == .explore, record.summary.photo == currentPhotoRef, !record.pool.isHistorical, vote != .save,
-      targets.allSatisfy(record.review.offered.contains) else { return }
+      targets.allSatisfy({ id in record.search.population.contains { $0.id == id } ||
+        record.search.lineage?.anchors.contains { $0.id == id } == true }) else { return }
     population.stopClock()
     let event = PopulationDecision(vote, targets)
     await perform("Saving your judgment…") {
       let next = try await store.recordDecision(event, in: record)
       if self.population.selectedID == next.round { self.population.review = next }
     }
+    if error == nil, population.selectedID == record.summary.id,
+       vote == .reject || vote == .neither, let review = population.review,
+       record.search.population.allSatisfy({ review.killed.contains($0.id) }) {
+      await generatePopulation(evolving: true)
+    }
   }
 
   package func savePopulationMember(_ id: UUID) async -> DrawingRef? {
     guard acceptsChanges, !needsRecovery, !isBusy, let store, let record = population.current,
       stage == .explore, record.summary.photo == currentPhotoRef, let data = sourceData,
-      let member = record.search.members.first(where: { $0.id == id }) else { return nil }
+      let member = record.search.population.first(where: { $0.id == id }) else { return nil }
     population.stopClock()
-    if let saved = record.review.events.first(where: { $0.vote == .save && $0.targets == [id] }) { return saved.drawing }
+    if let saved = record.review.savedDrawing(for: id) { return saved }
     guard !record.pool.isHistorical, record.pool.fieldWidth == strokeStyle.nominalLineWidth else {
       error = PopulationError.archived.localizedDescription
       return nil

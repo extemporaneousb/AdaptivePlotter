@@ -72,7 +72,7 @@ package struct FlowExplorationTree {
           + Self.hierarchy((roundsByPhoto[reference] ?? []).map(\.1), candidates: candidateIndex)
         : (populationsByPhoto[reference] ?? []).sorted { $0.createdAt > $1.createdAt }.map {
           Node(id: .population($0.id), value: .population($0),
-            ownDrawingCount: max(0, populationMemberCounts[$0.id] ?? $0.memberCount ?? 0))
+            ownDrawingCount: max(0, populationMemberCounts[$0.id] ?? $0.drawingCount ?? 0))
         } + (drawingsByPhoto[reference] ?? []).map {
           Node(id: .drawing($0.1.id), value: .drawing($0.1), ownDrawingCount: 1)
         }
@@ -138,7 +138,7 @@ package struct FlowExplorationTree {
       guard visited.insert(generation.id).inserted else { return nil }
       return .init(id: .population(generation.id), value: .population(generation),
         children: (next[generation.id] ?? []).compactMap(node),
-        ownDrawingCount: max(0, counts[generation.id] ?? generation.memberCount ?? 0))
+        ownDrawingCount: max(0, counts[generation.id] ?? generation.drawingCount ?? 0))
     }
     return (roots + sorted).compactMap(node)
   }

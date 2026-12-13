@@ -8,6 +8,78 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Portrait population and preferences, 2026-12-12
+
+A saved 37-generation run on the earlier b305064 workflow exposed a collapse.
+Six drawings with 509 distinct strokes passed through four hidden ranking steps
+before review. The operator's two picks had 82 and 114 strokes. Replaying the
+stored 16-observation linear score reproduced the subsequent 35 automatic
+selections. Median stroke count fell from 87 at generation 2 to two at generation
+30. From 31 through 37 the visible panels used only three distinct strokes.
+Those drawings still contained legal paths. The search had rewarded losing
+portrait structure.
+
+The replacement workflow passed two 108-birth runs with an intentionally
+sparsity-seeking model (seeds 173 and 809). Each birth preserved the other
+slots, added one distinct genome and met the fixed source's count, ink,
+occupied-cell and feature-cell bounds. Separate tests covered termination on
+an exhausted single mark, observed-ridge extensions, replacement order,
+a sole survivor, all-dead migration, durable decisions and block reuse on reopen.
+The local SwiftSketch CPU worker produced 29 admitted curves for a copied
+crop. This verifies software admission on one example. It does not establish
+portrait quality or physical ink.
+
+Three opt-in offscreen accessibility journeys passed on this host. They
+exercised the Booth crop, generate, A/B, Kill, Evolve, Pause, saved Drawing
+identity and a fake preparation destination, plus hierarchy collapse and
+reopen without a new vote. The SwiftPM test host needed AppKit launch
+initialization and access to SwiftUI's virtual buttons. The window used a
+disposable library and its own route storage. A separate pointer-driven
+trial showed two successive slot changes and smaller navigator thumbnails.
+
+One optimized build on this Mac took 1.633 s to prepare the initial panel
+after import, 28 ms to record a vote, 39 ms for a cached birth, 311 ms to
+restore, 56 ms for a birth with three scoring rounds and 811 ms to retain
+157 strokes. The timing trial preceded the final card-label adjustments.
+These are single observations, excluding compositing and physical execution.
+
+### Isolated preference experiment
+
+[PopulationPreferenceExperiment](../Tests/PortraitStudioTests/PopulationPreferenceExperiment.swift)
+used two distinct frozen photo inputs outside the live library. The first
+agent rated 24 training pairs on one crop and 12 pairs on the held-out crop,
+without access to scores, source names or the split. Fit used only the first
+24 ballots. No agent votes entered operator history. A regularized logistic
+model predicted 21/24 training pairs versus 19/24 for the fixed proxy.
+On the second photo it predicted 12/12 versus 2/12. Mean natural log loss
+was 0.499 on training and 0.544 on the second photo, with Brier scores
+0.157 and 0.177. A constant half probability gives 0.693 and 0.250.
+
+The held-out evolutionary replay began from the same six founders, using
+seed 167 and birth seeds 732 through 767. Arms used zero rounds or two
+rounds of fixed or learned scoring. The learned roster grew to 42 distinct
+individuals with 56–167 strokes. Of 36 births, 35 listed multiple immediate
+sources. Every third birth went to blind review. Two fresh instances of the
+same judge model each preferred learned over fixed on 12/12 rows. A third
+preferred learned over unscored on 9/12. Equal birth counts do not equalize
+proposal cost in the zero-round arm.
+
+All 12 fixed samples were Contour-dominant. The learned arm had 11 Flow and
+one Sketch. A harder follow-up matched 15 Flow-dominant specimens into 12
+pairs with counts within 10% (shuffle seed 8575, favoring less exposed
+specimens). A fresh judge tied four. The unchanged fit predicted only 2/8
+decisive answers versus 7/8 for fixed scoring. Log loss was 0.696 and Brier
+0.251, near an uninformative forecast. Nested cheek and shadow contours,
+lost eye detail and incomplete outlines remained visible. This prompted
+within-style question sampling in Studio. The experiment used the original
+broad sampling policy. No improvement from the revised questions has yet been
+measured on untouched data.
+
+All judges were instances of the same model. Repeated specimens, shared photo
+inputs and common ancestry preclude independent-trial uncertainty estimates.
+The result supports a coarse style distinction in this pilot. It cannot
+establish fine discrimination, operator preferences or transfer to new people.
+
 ## Studio catalog recovery and native pruning, 2026-11-17
 
 The stable Desktop shortcut still resolved to the older split-sidebar release.

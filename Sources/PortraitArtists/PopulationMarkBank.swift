@@ -6,8 +6,17 @@ package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
   // Original identifiers and declaration order remain part of archive coding.
   case flow, stipple, hatch, ribbon, facets
   case tone, contour, sketch
+  case fineFlow, broadFlow, swiftSketch, continuation
 
   package static let active: [Self] = [.flow, .tone, .contour, .sketch]
+
+  package static func sources(for study: PopulationStudy) -> [Self] {
+    switch study {
+    case .flowVariants: active + [.fineFlow, .broadFlow]
+    case .models: active + [.fineFlow, .broadFlow, .swiftSketch]
+    default: active
+    }
+  }
 
   package var title: String {
     switch self {
@@ -15,6 +24,10 @@ package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
     case .tone: "Flow tone"
     case .contour: "Contour"
     case .sketch: "Sketch"
+    case .fineFlow: "Fine Flow"
+    case .broadFlow: "Broad Flow"
+    case .swiftSketch: "SwiftSketch"
+    case .continuation: "Flow extension"
     case .stipple: "Stipple"
     case .hatch: "Engraving"
     case .ribbon: "Wave print"
@@ -24,7 +37,8 @@ package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
 
   var limit: Int {
     switch self {
-    case .flow: 900
+    case .flow, .fineFlow, .broadFlow, .swiftSketch: 900
+    case .continuation: 32
     case .tone: 900
     case .contour: 1_200
     case .sketch: 1_200
@@ -39,6 +53,10 @@ package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
     let fractions: (features: Double, face: Double, surround: Double)
     switch self {
     case .flow: fractions = (0.97, 0.31, 0.42)
+    case .fineFlow: fractions = (1, 0.18, 0.35)
+    case .broadFlow: fractions = (0.87, 0.45, 0.70)
+    case .swiftSketch: fractions = (1, 1, 1)
+    case .continuation: fractions = (0, 0, 0)
     case .tone: fractions = (0.80, 0.50, 0.65)
     case .contour: fractions = (0.94, 0.58, 0.65)
     case .sketch: fractions = (0.98, 0.55, 0.68)
@@ -54,12 +72,16 @@ package enum PopulationArtist: String, Codable, CaseIterable, Sendable {
     }
   }
 
-  fileprivate func render(_ field: PopulationMarkField) throws -> [PopulationMark] {
+  fileprivate func render(_ field: PopulationMarkField, model: [[CGPoint]]?) throws -> [PopulationMark] {
     switch self {
     case .flow: try field.selectiveFlow()
     case .tone: try field.flowTone()
     case .contour: try field.portraitPaths(style: .contours, artist: self)
     case .sketch: try field.portraitPaths(style: .sketch, artist: self)
+    case .fineFlow: try field.alternateFlow(fine: true)
+    case .broadFlow: try field.alternateFlow(fine: false)
+    case .swiftSketch: try field.resolved(model ?? [], artist: self)
+    case .continuation: []
     case .stipple, .hatch, .ribbon, .facets: []
     }
   }
@@ -78,6 +100,8 @@ package struct PopulationMark: Equatable, Codable, Sendable {
   package let length: Double
   /// Within-region percentile. Filter rank < fraction without reordering travel.
   package let rank: Double
+  /// Local index in the original Flow layer. Only dormant variants carry it.
+  var continuationOf: Int? = nil
 
   fileprivate static func arcLength(_ points: [CGPoint]) -> Double {
     var length = 0.0
@@ -91,17 +115,31 @@ package struct PopulationMark: Equatable, Codable, Sendable {
 package struct PopulationMarkBank: Codable, Sendable {
   package let layers: [PopulationArtist: [PopulationMark]]
 
-  package init(raster: PortraitRaster, width: Double = 0.4) throws {
+  package init(raster: PortraitRaster, width: Double = 0.4, study: PopulationStudy = .styles,
+    extending existing: PopulationMarkBank? = nil, model: [[CGPoint]]? = nil,
+    includeContinuations: Bool = false) throws {
     try Task.checkCancellation()
     try raster.validateAnalysisEvidence()
-    let field = try PopulationMarkField(raster)
-    var result: [PopulationArtist: [PopulationMark]] = [:]
+    let sources = PopulationArtist.sources(for: study)
+    var result = existing?.layers ?? [:]
+    let needed = sources.filter { result[$0] == nil }
+    if needed.isEmpty { layers = result; return }
+    let field = try PopulationMarkField(raster, traceFlow: needed.contains(.flow) || needed.contains(.tone))
     let aspect = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
-    for artist in PopulationArtist.active {
+    for artist in needed {
       try Task.checkCancellation()
-      let marks = try artist.render(field)
+      let marks = try artist.render(field, model: model)
       let paths = try PopulationGeometry.resolve(marks.map(\.points), aspect: aspect, width: width)
       result[artist] = try field.resolved(paths, artist: artist)
+      if artist == .swiftSketch && result[artist]?.isEmpty != false { throw PopulationError.noLines }
+    }
+    if includeContinuations, result[.continuation] == nil, let base = result[.flow] {
+      let variants = try field.continuations(of: base, aspect: aspect, width: width)
+      result[.continuation] = variants.map { variant in
+        var mark = variant.mark
+        mark.continuationOf = variant.source
+        return mark
+      }
     }
     layers = result
   }
@@ -138,6 +176,11 @@ package struct PopulationMarkBank: Codable, Sendable {
       decoded[artist] = layer.marks
     }
     guard !decoded.isEmpty else { throw PortraitDrawingError.unreadableImage }
+    for mark in decoded[.continuation] ?? [] {
+      guard let source = mark.continuationOf, let base = decoded[.flow], base.indices.contains(source),
+        mark.points.starts(with: base[source].points) || mark.points.suffix(base[source].points.count).elementsEqual(base[source].points)
+      else { throw PortraitDrawingError.unreadableImage }
+    }
     layers = decoded
   }
 }
@@ -161,7 +204,7 @@ struct PopulationMarkField {
   let portraitOptions: PortraitVectorOptions
   private let regions: [PopulationRegion]
 
-  init(_ raster: PortraitRaster) throws {
+  init(_ raster: PortraitRaster, traceFlow: Bool = true) throws {
     self.raster = raster
     let w = raster.width, h = raster.height
     width = w
@@ -178,7 +221,7 @@ struct PopulationMarkField {
 
     // Both contributions are traced together from one source and orientation
     // field. Tone never changes the image used by structural tracing.
-    if min(w, h) >= 3 {
+    if traceFlow, min(w, h) >= 3 {
       flowLayers = try PortraitFlowRenderer.layers(from: raster,
         options: PortraitVectorOptions(minimumContourLength: max(2.2, 3.2 * scale),
           simplificationTolerance: 0.25, hatchSpacing: max(3, Int((6 * scale).rounded())),

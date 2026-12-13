@@ -144,33 +144,56 @@ process/log/XML/refusal artifacts and scope are in
    detected face, automatic framing uses the whole image. **Draw background** off
    uses the person mask when available. Check the warning if segmentation fails.
 2. Choose a study. **Mark styles** starts with Flow structure, Flow with tone,
-   Contour, Sketch and two combinations that vary line coverage. The number of
-   distinct drawings depends on the usable strokes in this crop.
-   **Facial detail** and **Feature lines** compare matched pairs. A controlled
-   comparison changes only strokes classified in one region. Whole strokes may
-   cross its boundary. There is no synthetic glasses template. If a crop lacks
-   the necessary evidence, change the study or reframe.
-3. **Generate population** saves the round with its exact crop and line pool.
-   Click a drawing to inspect it at larger size. **Parent** selects a breeder,
-   thumbs down rejects it, and pressing either again clears that label. With
-   **Compare pairs**, click the image you prefer, choose **Both** to use both
-   parents, **Neither** to reject both or **Skip** to leave the pair alone.
-   A pair win supplies a relative preference. Browsing supplies no judgment.
-4. Choose **Evolve**. One parent produces variations of its own paths. Multiple
-   parents permit crossover. The first parent stays visible as a reference.
-   Counts show strokes, removals and additions relative to that reference.
-   Click to inspect the artist breakdown and score. **Compare with parent**
-   puts that variant beside the reference for voting. Choose **Once** to step by
-   hand or pick 1, 3, 6 or 10 seconds between visible generations. The first
-   change is immediate. **Pause** freezes the gallery. **Resume** or **Step**
-   breeds from the highest-ranked eligible descendants. A run pauses after
-   12 steps. A vote ends automatic selection. **History** lets you branch from
-   earlier generations. For an archive, **Crop** starts over from its frame.
-5. **Auto rounds** runs zero to five scored rounds before each visible generation.
-   Zero is the default. This is independent of the clock. **Learn** ranks by the
-   local utility fitted to eligible judgments. With learning off or no informative
-   weights, ranking uses the fixed score. Initial controlled pairs bypass scoring.
-6. **Save** publishes the reviewed paths as a native Drawing and opens **Edit**,
+   Contour, Sketch and two combinations that vary line coverage. **Flow variants**
+   adds optional Fine Flow and Broad Flow recipes. **Model studies** explicitly
+   opts into the installed local SwiftSketch CPU worker alongside native sources;
+   a missing or failed runtime produces an error, not a substituted native result.
+   The number of distinct drawings depends on usable crop evidence. **Facial
+   detail** and **Feature lines** start with matched pairs that change only strokes
+   classified in one region. Whole strokes may cross its boundary. There is no
+   synthetic glasses template. Reframe or change study when required evidence is absent.
+3. **Generate population** saves the exact crop and shared line bank. The visible
+   positions are a viewport into a growing population, not the whole mating pool.
+   Each card has **Kill**, or **Undo kill** while killed. No positive selection is
+   required to start. A displaced live drawing remains eligible for breeding;
+   **More drawings** opens these specimens for inspection, Kill, Undo kill and
+   Save. Flow variants and Model studies also retain additional native founders
+   there from the initial population. Killed specimens do not breed. Killing the
+   last survivor automatically
+   introduces one migrant from the same cached crop bank. It does not reanalyze
+   the photo or restart the whole visible panel.
+4. **Evolve** replaces exactly one position immediately, beginning with position 1.
+   Further ticks visit 2, 3 and so on, then wrap after the available positions.
+   The changed card is marked **Updated**; the status shows the next position and
+   survivor count. Other visible drawings retain their identities and geometry.
+   Two surviving individuals can mate; with one survivor, mutation operates on
+   that specimen. Sources are sampled from all survivors, including older displaced
+   individuals. **Pause** preserves progress. **Resume** continues at the next
+   position; **Step** makes one replacement and remains paused. Choose **Manual**
+   or an interval of 1, 3, 6 or 10 seconds. A run pauses after 12 replacements.
+   **History** reopens earlier population states. For a review-only archive,
+   **Crop** starts a checked population from its frame.
+5. **Train A/B** samples questions from surviving drawings, including additional
+   founders and earlier displaced specimens. Choose **A** or **B**, or press the
+   corresponding key. Both drawings remain in the population after a preference.
+   **Skip** or Space supplies no training label. Pair sides are randomized and
+   each committed answer advances to another question. Exhausting distinct pairs
+   breeds one new individual so questioning can continue. Use Kill separately to
+   remove a drawing from breeding, and Undo kill to reverse that decision.
+   Inspection and question presentation supply no vote. **Compare source** puts a
+   drawing beside its stored structural reference, even if that reference has left
+   the viewport. Stroke counts show removals/additions against that reference.
+6. **Auto rounds** runs zero to five scored rounds within a replacement; zero is
+   the default. This is independent of playback. **Learn** uses the utility fitted
+   to eligible human judgments when informative; otherwise ranking uses the fixed
+   score. Scoring ranks candidate variations, not the entire roster for automatic
+   death. A/B sampling favors nearby learned utilities when available, with
+   diversity exploration. This is an ambiguity heuristic, not posterior uncertainty.
+   Initial scored founders retain separate style lineages rather than
+   collapsing every position onto the highest-scoring family. Controlled starting
+   pairs bypass scoring. A score is a diagnostic, not a likelihood of likeness or
+   physical drawing quality.
+7. **Save** publishes the reviewed paths as a native Drawing and opens **Edit**,
    **Export Drawing** or **Send to Plotter**. Check the actual pen, placement and
    approved plan before running. Studio cannot certify physical ink from an image.
 
@@ -265,12 +288,24 @@ activation. Existing sealed snapshots are immutable.
 
 ## What the artist learns
 
-Each genotype is a sorted set of whole path IDs in a single immutable pool.
-The phenotype is the corresponding ordered list of centerlines, drawn with one
-opaque pen. An observed rim can survive unchanged across the entire lineage.
-No operation after parent selection may add a path outside the union of its
-parents. A single-parent branch can only lose marks. To recover discarded
-detail, return to an earlier generation and branch from a richer parent.
+Each genotype is a sorted set of whole path IDs in a shared immutable crop
+bank. Its phenotype is the corresponding ordered centerlines, drawn with one
+opaque pen. All active sources enter this same population engine and native
+Drawing path. They do not create separate authoring or save systems.
+
+Mating combines observed paths contributed by live sources. Mutation can remove,
+restore or locally replace whole marks; it is not restricted to repeatedly
+shrinking a parent's current set. Recovery uses stored founder marks, nearby
+compatible observations from the same artist and anatomical region, and dormant
+Flow endpoint-continuation alternatives. Continuations add new coordinates traced
+from cached luminance before breeding. The existing vertices remain exact, and a
+source and its alternative cannot coexist as duplicate ink. Birth does not rerun
+a vectorizer, fabricate landmark geometry or recruit an arbitrary unrelated style.
+Structural bounds stay attached to fixed founder references, rather than
+ratcheting downward after each automatic selection. Repeated explicit human
+choices for materially lighter drawings can establish a lighter baseline; merely
+surviving, waiting or skipping cannot. These are geometric safeguards, not a
+reliable detector of likeness, pupils or glasses.
 
 Only explicit decisions train the local preference model. Excluding a photo
 removes its examples from future fits without erasing history. A saved or
@@ -281,14 +316,18 @@ the population's training targets.
 
 - [Sims, Artificial Evolution for Computer Graphics](https://karlsims.com/papers/siggraph91-backup.html)
   used perceptual selection to explore procedural images. Here the operator
-  can select several breeders and retain an unchanged reference.
+  removes unwanted individuals while retained live drawings remain breeding sources.
 - [Secretan et al., Picbreeder](https://pubmed.ncbi.nlm.nih.gov/20964537/)
   explored branching from existing images. Here previous generations stay
   available, even when a later branch loses the likeness. This implementation
-  uses local stroke sets instead of evolving neural networks.
+  uses cached stroke sets rather than Picbreeder's NEAT-evolved CPPNs. The
+  [authors' manuscript](https://www.campbellssite.com/papers/secretan_ecj11.pdf)
+  describes the branching and representation.
 - [Mouret and Clune, Illuminating search spaces by mapping elites](https://arxiv.org/abs/1504.04909)
   motivate diversity in the initial gallery. An earlier family quota could
-  preserve unwanted styles. Selection now ranks eligible offspring directly.
+  preserve unwanted styles. Initial founders now retain distinct style lineages;
+  subsequent breeding uses the live roster and never restores a killed style by
+  quota. This is not MAP-Elites' descriptor-indexed archive of elites.
 - [Koyama, Sato and Goto, Sequential Gallery](https://staff.aist.go.jp/m.goto/PAPER/ACMSIGGRAPH2020koyama.pdf)
   study choices in a gallery to reduce burdensome design queries. Studio
   combines simultaneous inspection with paired decisions. It does not implement
@@ -301,29 +340,100 @@ the population's training targets.
 - [DiPaola's Evolving Darwin's Gaze](https://www.darwinsgaze.com/artwork.php)
   illustrates the difference between targeting resemblance and exploring
   alternative portraits. Fixed scoring here measures only visual and path proxies.
+- [Christiano et al., Deep reinforcement learning from human preferences](https://arxiv.org/abs/1706.03741)
+  learns an objective from explicit human comparisons. Studio instead fits a small
+  linear drawing utility, without their deep reward predictor or RL policy.
+- [Vinker et al., CLIPasso](https://arxiv.org/abs/2202.05822) optimizes Bézier curves
+  through a differentiable rasterizer and CLIP perceptual loss. Live population
+  breeding does not optimize that loss or continuous curve parameters. Its optional
+  SwiftSketch source is not CLIPasso.
+- [Lin et al., Preference Exploration](https://proceedings.mlr.press/v151/jerry-lin22a.html)
+  alternates pairwise preference elicitation with optimization of expensive outcomes.
+  Studio's bounded question heuristic has no Bayesian outcome model or
+  acquisition-function guarantee. Learned utility proximity is not posterior uncertainty.
 
 ### Implementation and experiments
 
 `PortraitImageAnalyzer` prepares one oriented source with face and person
 evidence. `PopulationMarkField` derives shared tone and region fields on the
-selected crop at a maximum of 320 pixels. `PopulationArtist` supplies the
-dispatch, title, path budget and three initial inclusion fractions. To add a
-family, implement a field method, return drafts through `finish`, register the
-case and test normalization, travel order, blank input and archive decoding.
-Persisted layer names and the pool's own order keep historical indices stable.
+selected crop at a maximum of 320 pixels. The four core layers are Flow structure,
+Flow tone, Contour and Sketch. [`PopulationArtist`](../Sources/PortraitArtists/PopulationMarkBank.swift) supplies
+source dispatch, title, path budget and initial inclusion fractions. The
+[founder recipes](../Sources/PortraitArtists/PopulationFounders.swift) select
+and combine whole paths from these layers without another image-analysis engine.
 
-- **Flow structure** uses observed contrast and continuity along ridges.
-- **Flow + tone** adds tensor-guided streamlines to a subset of observed Flow
-  structure. The two layers share one orientation field and trace pass.
-- **Contour** and **Sketch** call the existing luminance contour and
+- **Flow structure** uses observed contrast and continuity along ridges from the
+  [native Flow kernel](../Sources/PortraitArtists/PortraitFlowRenderer.swift).
+- **Flow + tone** adds tensor-guided streamlines to observed Flow structure. The
+  core structural and tonal layers share one orientation field and trace pass.
+- **Contour** and **Sketch** use the existing luminance contour and
   difference-of-Gaussians centerline kernels on that same crop.
-- **Contour coverage** and **Flow + coverage** preferentially fill uncovered
-  areas with supported contours and sketch lines. The second starts with
-  observed Flow feature lines. Neither constructs a glasses template.
+- **Contour coverage** and **Flow + coverage** preferentially fill uncovered areas
+  with supported contours and sketch lines. The second starts with observed Flow
+  feature lines. Neither constructs a glasses template.
+- Optional **Flow variants** adds **Fine Flow**, with modest local contrast
+  enhancement and weaker-edge tracing, and **Broad Flow**, with smoothing,
+  shadow lifting and longer-path tracing. These recipes retrace the analyzed
+  crop; they do not repeat source decoding, face detection or person segmentation.
+- Optional **Model studies** runs the real pinned **SwiftSketch** CPU worker through
+  [PopulationSwiftSketch](../Sources/PortraitArtists/PopulationSwiftSketch.swift)
+  and the [local CPU protocol](../Tools/SwiftSketch/README.md). It converts open
+  cubics through `SwiftSketchConverter`. The analyzed luminance
+  crop is centered on a white square using its exact source aspect ratio. Returned
+  curves are unpadded into normalized top-left-origin crop coordinates; whole curves
+  leaving the crop are discarded, not clipped into replacement geometry. All
+  admitted model paths then pass through the same field-space geometry checks and
+  indexed bank as native paths.
 
-Stippling, wave, facet and generic engraving layers remain decodable for
-historical studies. Pools lacking a field-space width are review-only. Existing
-native Drawings still open. No prior line IDs are reinterpreted.
+A dormant **Flow extension** layer uses [endpoint tracing](../Sources/PortraitArtists/PopulationContinuations.swift)
+to precompute at most 32 endpoint alternatives,
+with at most one per source stroke. Each keeps the original vertices and extends
+one end only where local signed-edge or dark-ridge evidence supports the trace.
+Tracing is bounded to 16 steps and three field units, followed by the common
+geometry validator. Uniform pixels do not authorize a straight extrapolation.
+These alternatives are exclusive replacements within Flow ancestry, not new
+founders or a general glasses detector. They cannot recover a disconnected rim
+or invent a contour absent from the local image evidence.
+
+The source preparation and crop bank are cached. Adding an optional source can
+extend the matching bank without recomputing existing layers. Ordinary births,
+scoring, A/B questions and history inspection reuse stored geometry rather than
+running artists for every individual. Crop, source, width and study capabilities
+must match before cached data is reused. Persisted layer names and pool order keep
+historical indices stable; old IDs are not reinterpreted.
+
+Model studies requires the existing proven runtime under
+`~/Library/Application Support/PortraitStudio/SwiftSketchRuntime`, including its
+Python environment, pinned assets, adapter, manifest and matching inference proof.
+Inference uses the existing local worker client with a 600-second timeout, two CPU
+threads and an observed 6 GiB worker RSS bound. No network fetch or automatic model
+installation occurs. Attempts use a temporary directory removed on completion or
+failure; this integration does not write model attempts to the user's library.
+Cancellation terminates and reaps the worker and suppresses late results. A runtime,
+protocol or geometry failure stays explicit. Native studies remain independent of
+this optional runtime. Each uncached inference reloads model weights; there is
+no in-memory warm-model service or measured responsiveness claim here.
+
+The [research artist contract](../Tools/PortraitCurves/ARTISTS.md) owns the
+offline names and their count semantics. The live catalog maps to it as follows.
+Similar source names do not establish identical preprocessing, parameters or output.
+
+| Research family | Recorded behavior and source | Relationship to the live catalog |
+| --- | --- | --- |
+| Flow Edge | The native renderer traces structure and emits an ordered rich-program prefix. | Core Flow shares its kernel, with current crop, salience and geometry admission. It does not reproduce every historical recipe or count prefix. |
+| Contour Coverage and conditional Flow hybrids | [Whole-crop conditional coverage](../Tools/PortraitCurves/continuity/README.md#whole-crop-conditional-coverage) scores oriented luminance/chroma targets, discounts repeated ink and can lock an exact Flow prefix. | Native coverage founders use simple sampled cells. They do not execute this offline objective, locked-prefix policy or exact-count sequence. |
+| Frozen Stroke Fusion | The [local attention model](../Tools/PortraitCurves/fusion/README.md) reads native proposals, DINO embeddings, parser labels and photometric features to copy, redraw or add paths. | Not integrated into the live population. Combining native stroke memberships is not Fusion inference. |
+| Flow and scene | The [whole-crop study](../Tools/PortraitCurves/continuity/README.md#whole-crop-review) uses registered lighting plates, semantic evidence and count-dependent composition. | Fine/Broad Flow and face/scene mixtures do not reproduce that full pipeline or its observed-feature eyewear repair. |
+| DINO curve head | The [fixed-count head](../Tools/PortraitCurves/model/README.md) uses frozen image features with move, trim and new-trace proposals and a finite-bank solver. Its preset coefficients are fixed. | Not integrated into live breeding or utility. DINO patch features are not a trained portrait reward. |
+| SwiftSketch | The local pretrained diffusion/refinement worker returns ordered open cubics under a pinned protocol. | Model studies uses the real worker, canonical converter and shared geometry bank. Its analyzed luminance input differs from the historical pilot's original color input. |
+
+Stippling, wave, facet and generic engraving remain decodable historical layers,
+not current core sources. Pools lacking a field-space width are review-only.
+Existing native Drawings still open. No image-depth estimator currently supplies
+geometry, utility, occlusion or surface normals. Model studies includes a neural
+generator, while the live preference utility remains a linear model. There is no
+neural reward model, Gaussian-process prior or joint Bayesian posterior over artist
+parameters. The marginal Beta summaries described below are separate from such a model.
 
 ### From candidate geometry to the machine
 
@@ -350,33 +460,46 @@ Unknown physical width remains valid.
 
 ### Selection and scoring
 
-Mark styles samples up to six distinct sets. Controlled studies present up to
-three pairs. Facial detail varies the face-classified subset, feature lines
-substitutes Flow for a different feature treatment. Each pair's left/right
-order is seeded. These are within-photo contrasts. Long strokes can cross a
-region boundary, and greater ink can itself affect preference. Neither leading
-a comparison nor matching a diagnostic establishes better portrait quality.
+The initial gallery contains up to six distinct specimens. Flow variants and
+Model studies keep additional founders from the available native studies outside
+the grid, accessible through More drawings and eligible for mating and A/B review.
+Controlled studies present up to three seeded pairs. Facial detail varies
+face-classified marks and
+feature lines substitutes observed Flow feature strokes. Whole strokes can cross
+region boundaries. These are within-photo contrasts, not established quality gains.
+Optional sources share the same bank, geometry admission and founder treatment.
+Scored starting panels optimize each founder separately, preserving their distinct
+roots instead of choosing every position from one winning family.
 
-When more bases qualify than fit, controlled studies shuffle the eligible
-styles by seed before forming pairs. The unscored gallery also samples by seed
-if more than six candidates are available. The first human-directed generation
-prioritizes selected parents whose paths have yet to enter an accepted child.
-A selected specimen can survive intact if crossover keeps failing. Only the
-first selected reference is protected through subsequent automatic selection.
+The live population includes current positions and displaced individuals not killed
+by the operator. The viewport remains bounded while the roster grows. Birth chooses
+live sources without replacement, with a preference for unlike mark vocabularies
+when choosing a second source, and bounded retries when no valid variation is found.
+Two claimed mating sources must contribute distinct observed geometry; otherwise a
+child records only its actual contributors. One survivor can mutate. Zero survivors
+triggers migration from the frozen crop bank. Migration omits founders with fewer
+than three strokes when richer founders are available. A sparse bank can exhaust
+admissible variation and produce an explicit refusal; the engine does not manufacture a new
+artist or silently rebuild the crop.
 
-Evolution alternates regional and spatial cuts, assigning a whole line to its
-sampled region or midpoint tile. Mutation removes a local patch with a target
-of 2.5–10% of strokes. It favors keeping salient lines and reserves a strong
-stroke in each occupied feature tile when other choices exist. This is a
-coarse spatial heuristic. A pupil can still disappear. A clock step ranks
-changed descendants from the last displayed generation and uses at most the
-original number of breeders. Reference copies are excluded from this ranking.
-A sparse pool may produce fewer than six drawings. A one-line parent has no
-distinct nonempty subset and cannot evolve alone.
+Candidate geometry must retain a fixed contributing root's structure: approximately
+80–125% of its stroke count and ink, at least 85% of its occupied cells and 90% of
+its feature cells. Small-root integer bounds preserve a nonempty variation space.
+Local compatible additions and root restoration can recover marks without allowing
+unbounded density growth. A structural-reference reset requires three qualifying
+human-reviewed turns. A pair winner must have at least 10% fewer strokes to count,
+and an equal or denser winner resets the accumulated direction. An explicit kill
+pattern can also qualify when at least two fresh kills leave only materially
+lighter survivors. Waiting, Skip and automatic selection never qualify. These
+bounds measure geometry, not anatomical correctness. A feature-classification
+error can still lose a pupil.
 
-Each scored round considers up to 18 drawings and retains up to six including
-the protected reference when applicable. A 12 × 12 grid integrates sampled
-length along each polyline. The fixed score is
+Each optional scored round compares alternatives for the changed slot, leaving
+other positions untouched. The learned utility supplies ranking when informative;
+the fixed score supplies the fallback and breaks exact learned-utility ties. Sources
+for future mating remain sampled survivors rather than a highest-score-only roster.
+
+A 12 × 12 grid integrates sampled length along each polyline. The fixed score is
 
 ```text
   0.38 feature coverage + 0.30 overall coverage + 0.32 length-weighted salience
@@ -387,11 +510,24 @@ Coverage uses occupied pool cells as denominator. Without feature evidence the
 feature term uses overall coverage. Crowding counts ink above 0.7 normalized
 length per tile. The weights have no calibration against judgment or plot time.
 
+A/B questions sample the complete live roster, deduplicate identical geometry and
+avoid already judged pairs. A bounded candidate sample balances feature contrast,
+question coverage and exploration. Every third question seeks an unseen pair
+with the same dominant artist and stroke counts within 10% of each other.
+If none is found, sampling continues across styles. With a fitted model, nearby
+utilities receive an ambiguity preference. This is a query heuristic, not a
+calibrated uncertainty estimate or validated active-learning benefit. When all
+distinct live pairs have been reviewed or skipped, Train A/B requests one birth
+and samples again
+instead of silently replaying an old pair.
+
 The optional local ranker uses direct positive and negative votes and pairwise
 feature differences under a regularized logistic loss. Features include ink
 share by family and region, a 6 × 6 density map, straightness, vertical travel,
 coverage, salience and lift burden. A relative win produces one difference row.
-Both and Neither give direct labels. Skip, automatic steps and saves give none.
+Historical Both and Neither events remain interpretable as direct labels.
+Current Train A/B exposes A, B and Skip, while Kill provides a direct rejection.
+Skip, automatic steps and saves give none.
 Correcting the same pair supersedes its earlier comparison. Comparisons against
 different opponents remain separate. The fit takes 24 full-batch steps with
 weight decay. An informative model supplies the ranking utility, with the
@@ -399,18 +535,36 @@ fixed score breaking ties. Weights and observation count are frozen with the
 search. The earlier Flow model has a different feature space and remains
 associated with its historical evidence. No generalization result is implied.
 
+A separate marginal direction summary counts decisive pair wins for materially
+higher versus lower stroke count, coverage, feature coverage, face ink and
+continuity. Differences must exceed 5% of the larger feature value. Each direction
+uses a Beta(2,2) smoothing prior. The displayed **More strokes** percentage is the
+smoothed marginal frequency of higher-count wins, not a causal effect or calibrated
+prediction for the next pair. Correlated drawing differences can explain the vote.
+With Learn enabled, these summaries bias the stochastic choice between migration
+proposals. They do
+not alter ordinary random mate selection, replace logistic ranking or supply a
+Gaussian-process posterior. Direct kills and automatic selections supply no
+pair-direction observations.
+
 ### Durability and evaluation
 
 The existing Drawing Library stores `adaptiveplotter.portrait-population/1`
 navigation rows with exact Photo reference, crop, root and previous generation.
-Two content-addressed assets store the ordered pool with analysis evidence and
-the search with its survivor lists, scores' component metrics, seed and parent
-IDs. Children reference the same pool. A branch records which review event IDs
-existed when it was created. Only the selected pool needs to be opened.
+Content-addressed assets store the ordered pool with analysis evidence and the
+search with its ordered viewport, additional founders, fixed founder references,
+scores' component metrics, seed and actual contributing source IDs. Completed
+32-member reserve blocks are separate assets, while the search retains the tail.
+This avoids serializing the complete historical roster into every search asset.
+Kills and saved
+Drawing links persist across births. Children reference the same pool. A branch
+records which review event IDs existed when it was created. Only the selected
+pool needs to be opened.
 `adaptiveplotter.portrait-review/1` records the offered order, feature vectors,
-dated actions, exact targets and saved Drawing references. A save and its event
-commit atomically. The native producer binds the member, pool digest, crop and
-generation. Edits produce immutable native children. No plotter operation is
+dated actions, exact targets and saved Drawing references. Additional features for
+older or offscreen specimens are retained only when a judgment needs them.
+A save and its event commit atomically. The native producer binds the member,
+pool digest, crop and generation. Edits produce immutable native children. No plotter operation is
 part of generation, review, retention or fitting.
 
 For a prospective evaluation, reserve unseen people and lighting conditions
@@ -683,8 +837,10 @@ Flow Edge, Contour and Sketch renderer outputs. `make portrait-baseline-check`
 checks those frozen kernels; it does not restore their old UI. Earlier SwiftSketch
 feasibility, face-framing comparisons and sparse-surface exercises are recorded in
 [Current Evidence](CURRENT_EVIDENCE.md). Their existing libraries and signed bundles
-remain historical evidence. The current Flow Edge workspace does not launch their workers or
-route new authoring through their separate Artists, Review or Save Drawing flows.
+remain historical evidence. Current population authoring does not restore their
+separate Artists, Review or Save Drawing flows. The opt-in Model studies source
+uses the pinned local SwiftSketch worker through the current shared population
+and native Drawing path; it does not replay those historical experiments.
 
 Native layout regression checks run with `make native-layout-test` (also included
 in `make journey-test`). The bounded-workspace fixture covers all authoring stages

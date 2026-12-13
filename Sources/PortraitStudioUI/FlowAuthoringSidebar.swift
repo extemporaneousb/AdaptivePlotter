@@ -301,8 +301,8 @@ package struct FlowAuthoringSidebar: View {
             .foregroundStyle(Color.accentColor).frame(width: 20)
           VStack(alignment: .leading, spacing: 2) {
             Text(generation.title).lineLimit(2)
-            if let count = model.population.memberCounts[generation.id] ?? generation.memberCount {
-              Text("\(count) drawings").font(.caption).foregroundStyle(.secondary)
+            if let count = model.population.memberCounts[generation.id] ?? generation.drawingCount {
+              Text(count == 1 ? "1 drawing" : "\(count) drawings").font(.caption).foregroundStyle(.secondary)
             }
             Text(generation.createdAt.formatted(date: .abbreviated, time: .standard))
               .font(.caption).foregroundStyle(.secondary)

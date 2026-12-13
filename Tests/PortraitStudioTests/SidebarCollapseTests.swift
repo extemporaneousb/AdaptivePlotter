@@ -92,6 +92,21 @@ struct SidebarCollapseTests {
     #expect(flat.path(to: .population(child.id)) == [.photo(ref), .population(child.id)])
   }
 
+  @Test("New population counts include off-grid founders and never recount unchanged slots")
+  func birthCounts() throws {
+    let ref = photo()
+    let seed = PopulationSummary(id: UUID(), photo: ref, title: "Flow", previous: nil, createdAt: Date(),
+      memberCount: 6, createdCount: 11)
+    let child = PopulationSummary(id: UUID(), photo: ref, title: "Birth", previous: seed.id, createdAt: Date(),
+      memberCount: 6, createdCount: 1)
+    for hierarchical in [false, true] {
+      let tree = FlowExplorationTree(photos: [], document: nil, groupByDate: false, hierarchical: hierarchical,
+        includesRetainedDrawings: true, populations: [seed, child])
+      let node = try #require(tree.roots.first { $0.id == .photo(ref) })
+      #expect(node.descendantDrawingCount == 12)
+    }
+  }
+
   @Test("Counts are actual drawings across generation ancestry, saved pages and legacy sets")
   func descendantCounts() throws {
     let ref = photo(), empty = photo()

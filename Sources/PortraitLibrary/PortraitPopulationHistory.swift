@@ -14,6 +14,9 @@ package struct PopulationSummary: Identifiable, Codable, Equatable, Sendable {
   package let root: UUID
   package let depth: Int
   package let memberCount: Int?
+  // A snapshot repeats the other visible slots. Count each birth only once.
+  package let createdCount: Int?
+  package var drawingCount: Int? { createdCount ?? memberCount }
   // Absent in older records. A clock-selected parent never creates a vote.
   package let breeders: [UUID]?
   package let automatic: Bool?
@@ -21,7 +24,8 @@ package struct PopulationSummary: Identifiable, Codable, Equatable, Sendable {
 
   package init(id: UUID, photo: PhotoRef, title: String, previous: UUID?, createdAt: Date,
     options: PortraitAnalysisOptions = .init(), depth: Int = 0, root: UUID? = nil,
-    memberCount: Int? = nil, breeders: [UUID]? = nil, automatic: Bool? = nil, selectionModel: String? = nil) {
+    memberCount: Int? = nil, createdCount: Int? = nil, breeders: [UUID]? = nil,
+    automatic: Bool? = nil, selectionModel: String? = nil) {
     self.id = id
     self.photo = photo
     self.title = title
@@ -30,6 +34,7 @@ package struct PopulationSummary: Identifiable, Codable, Equatable, Sendable {
     self.options = options
     self.depth = depth
     self.memberCount = memberCount
+    self.createdCount = createdCount
     self.breeders = breeders
     self.automatic = automatic
     self.selectionModel = selectionModel
@@ -74,6 +79,10 @@ package struct PopulationReview: Codable, Sendable {
   package let offered: [UUID]
   let features: [[String: Double]]
   package private(set) var events: [PopulationDecision] = []
+  // Only store extra feature vectors actually shown in sampled comparisons.
+  private var sampled: [String: [String: Double]]?
+  private var inheritedKills: [UUID]?
+  private var retained: [PopulationDecision]?
 
   package init(round: UUID, members: [PopulationMember]) {
     self.round = round
@@ -81,8 +90,37 @@ package struct PopulationReview: Codable, Sendable {
     features = members.map { $0.metrics.features }
   }
 
+  package init(round: UUID, search: PopulationSearch, previous: PopulationReview?) {
+    self.init(round: round, members: search.members)
+    guard let previous else { return }
+    let ids = Set(search.population.map(\.id))
+    inheritedKills = previous.labels.compactMap { $0.value == .reject && ids.contains($0.key) ? $0.key : nil }
+      .sorted { $0.uuidString < $1.uuidString }
+    retained = previous.saves.filter { ids.contains($0.targets[0]) }
+  }
+
+  var saves: [PopulationDecision] { (retained ?? []) + events.filter { $0.vote == .save } }
+  package func savedDrawing(for id: UUID) -> DrawingRef? { saves.first { $0.targets == [id] }?.drawing }
+  private var observed: [UUID: [String: Double]] {
+    var result = Dictionary(uniqueKeysWithValues: zip(offered, features))
+    for (key, values) in sampled ?? [:] {
+      if let id = UUID(uuidString: key) { result[id] = values }
+    }
+    return result
+  }
+
+  mutating func apply(_ event: PopulationDecision, in search: PopulationSearch) throws {
+    let available = search.population + (search.lineage?.anchors ?? [])
+    for id in event.targets where !offered.contains(id) {
+      guard let member = available.first(where: { $0.id == id }) else { throw PopulationError.invalidHistory }
+      if sampled == nil { sampled = [:] }
+      sampled?[id.uuidString] = member.metrics.features
+    }
+    try apply(event)
+  }
+
   package mutating func apply(_ event: PopulationDecision) throws {
-    try event.validate(offered: Set(offered))
+    try event.validate(offered: Set(observed.keys))
     events.append(event)
   }
 
@@ -92,14 +130,46 @@ package struct PopulationReview: Codable, Sendable {
       features.allSatisfy({ $0.values.allSatisfy { (0...1.000001).contains($0) } }) else {
       throw PopulationError.invalidHistory
     }
-    for event in events { try event.validate(offered: ids) }
+    let all = observed
+    guard all.count == ids.count + (sampled?.count ?? 0),
+      all.values.allSatisfy({ $0.values.allSatisfy { (0...1.000001).contains($0) } }) else {
+      throw PopulationError.invalidHistory
+    }
+    let valid = Set(all.keys)
+    for event in events { try event.validate(offered: valid) }
+    guard (retained ?? []).allSatisfy({ $0.vote == .save && $0.targets.count == 1 && $0.drawing != nil }) else {
+      throw PopulationError.invalidHistory
+    }
+  }
+
+  func validate(in search: PopulationSearch) throws {
+    try validate()
+    var known = [UUID: [String: Double]]()
+    for m in search.population + (search.lineage?.anchors ?? []) { known[m.id] = m.metrics.features }
+    guard observed.allSatisfy({ known[$0.key] == $0.value }),
+      (inheritedKills ?? []).allSatisfy({ known[$0] != nil }),
+      saves.allSatisfy({ known[$0.targets[0]] != nil }) else { throw PopulationError.invalidHistory }
   }
 
   /// A correction supersedes earlier labels. A relative win supplies only
   /// one comparison, never an absolute negative label for the other drawing.
   package func observations() throws -> [PortraitPreference.Observation] {
     try validate()
-    let x = Dictionary(uniqueKeysWithValues: zip(offered, features))
+    let x = observed
+    return Self.observations(events: events, x: x)
+  }
+
+  static func observations(from reviews: [PopulationReview]) throws -> [PortraitPreference.Observation] {
+    var x = [UUID: [String: Double]](), events = [PopulationDecision]()
+    for review in reviews where !review.events.isEmpty {
+      try review.validate()
+      x.merge(review.observed) { old, _ in old }
+      events += review.events
+    }
+    return observations(events: events.sorted { $0.date < $1.date }, x: x)
+  }
+
+  private static func observations(events: [PopulationDecision], x: [UUID: [String: Double]]) -> [PortraitPreference.Observation] {
     // Correct a relation by pair, independent of side order. A second
     // comparison against a different opponent is additional evidence.
     var rows = [PortraitPreference.Observation]()
@@ -139,18 +209,59 @@ package struct PopulationReview: Codable, Sendable {
   /// its provenance. No inference is made from browsing or a missing label.
   package var labels: [UUID: PopulationVote] {
     var result = [UUID: PopulationVote]()
+    var killed = Set(inheritedKills ?? [])
+    for id in killed { result[id] = .reject }
     for event in events {
       switch event.vote {
-      case .parent, .reject: result[event.targets[0]] = event.vote
-      case .clear: result[event.targets[0]] = nil
+      case .parent, .reject:
+        if event.vote == .reject { killed.insert(event.targets[0]) }
+        result[event.targets[0]] = event.vote
+      case .clear:
+        killed.remove(event.targets[0])
+        result[event.targets[0]] = nil
       case .preferFirst, .preferSecond, .both, .neither:
         let pair = event.targets
-        result[pair[0]] = event.vote == .neither ? .reject : (event.vote == .preferSecond ? nil : .parent)
-        result[pair[1]] = event.vote == .neither ? .reject : (event.vote == .preferFirst ? nil : .parent)
+        if event.vote == .neither {
+          killed.formUnion(pair)
+          for id in pair { result[id] = .reject }
+          continue
+        }
+        if !killed.contains(pair[0]) { result[pair[0]] = event.vote == .preferSecond ? nil : .parent }
+        if !killed.contains(pair[1]) { result[pair[1]] = event.vote == .preferFirst ? nil : .parent }
       case .skip, .save: break
       }
     }
     return result
+  }
+
+  package var killed: Set<UUID> { Set(labels.compactMap { $0.value == .reject ? $0.key : nil }) }
+
+  /// At most one vote toward a lower structural baseline per human-reviewed
+  /// turn. Require a material difference, and reset on conflicting evidence.
+  package func sparseChoices(in search: PopulationSearch) -> Int {
+    let previous = search.lineage?.sparseChoices ?? 0
+    let counts = observed.compactMapValues { $0["lifts"] }
+    var lighter = false
+    var seen = Set<Set<UUID>>()
+    for event in events.reversed() {
+      guard event.targets.count == 2, event.vote != .skip, seen.insert(Set(event.targets)).inserted,
+        event.vote == .preferFirst || event.vote == .preferSecond else { continue }
+      let index = event.vote == .preferFirst ? 0 : 1
+      guard let win = counts[event.targets[index]], let loss = counts[event.targets[1 - index]] else { continue }
+      if win >= loss { return 0 }
+      if win <= 0.9 * loss { lighter = true }
+    }
+    let dead = killed
+    let fresh = Set(events.filter { $0.vote == .reject }.flatMap(\.targets)).intersection(dead)
+    if fresh.count >= 2 {
+      let live = search.population.filter { !dead.contains($0.id) }
+      if let maximum = live.map({ Double($0.lines.count) }).max(),
+        let minimum = search.population.filter({ fresh.contains($0.id) }).map({ Double($0.lines.count) }).min() {
+        if maximum > minimum * 0.9 { return 0 }
+        lighter = true
+      }
+    }
+    return lighter ? previous + 1 : previous
   }
 }
 
@@ -195,11 +306,22 @@ private struct PopulationManifest: Codable {
   let pool: ExchangeDigest
   let search: ExchangeDigest
   let decisionIDs: [UUID]
+  // Full immutable prefix blocks are shared by descendant history records.
+  // The search object contains only the incomplete final block.
+  let reserveBlocks: [ExchangeDigest]?
+}
+
+private struct PopulationReserveBlock: Codable {
+  let ordinal: Int
+  let members: [PopulationMember]
 }
 
 extension FlowPortfolioStore {
   private static let populationKind = "adaptiveplotter.portrait-population/1"
   private static let reviewKind = "adaptiveplotter.portrait-review/1"
+  private static let reserveBlockSize = 32
+  private static let maximumReserveBlocks = 1_024
+  private static let maximumReserveBytes = 256 << 20
 
   /// The Library is the sole owner of labels and training exclusions. Training
   /// reads lightweight reviewed features, never the photographs or line pools.
@@ -207,16 +329,16 @@ extension FlowPortfolioStore {
     let rows = try await library.records(kind: Self.reviewKind)
     let photos = Array(Set(rows.flatMap(\.photos)))
     let metadata = try await library.photoMetadata(photos)
-    var samples = [PortraitPreference.Observation]()
+    var included = [PopulationReview]()
     for row in rows {
       try Task.checkCancellation()
       guard row.photos.count == 1, let photo = row.photos.first else { throw PopulationError.invalidHistory }
       if metadata[photo]?.excluded == true { continue }
       let review = try JSONDecoder().decode(PopulationReview.self, from: row.payload)
       guard row.id == review.round else { throw PopulationError.invalidHistory }
-      samples += try review.observations()
+      included.append(review)
     }
-    return try PortraitPreference(samples)
+    return try PortraitPreference(PopulationReview.observations(from: included))
   }
 
   package func populationHistory() async throws -> (summaries: [PopulationSummary], counts: [UUID: Int], unavailable: Int) {
@@ -224,7 +346,7 @@ extension FlowPortfolioStore {
     let summaries = rows.compactMap { try? manifest($0).summary }.sorted { $0.createdAt > $1.createdAt }
     var counts = [UUID: Int]()
     for item in summaries {
-      if let n = item.memberCount { counts[item.id] = n }
+      if let n = item.drawingCount { counts[item.id] = n }
       else if let legacy = try await library.record(.init(kind: Self.reviewKind, id: item.id)),
         let review = try? JSONDecoder().decode(PopulationReview.self, from: legacy.payload),
         review.round == item.id, legacy.photos == [item.photo] {
@@ -236,7 +358,10 @@ extension FlowPortfolioStore {
 
   private func manifest(_ row: DrawingLibraryRecord) throws -> PopulationManifest {
     let m = try JSONDecoder().decode(PopulationManifest.self, from: row.payload)
-    guard row.id == m.summary.id, row.photos == [m.summary.photo], row.assets == [m.pool, m.search],
+    let blocks = m.reserveBlocks ?? []
+    guard blocks.count <= Self.maximumReserveBlocks, Set(blocks).count == blocks.count,
+      m.summary.createdCount.map({ m.summary.previous == nil ? (2...18).contains($0) : $0 == 1 }) ?? true,
+      row.id == m.summary.id, row.photos == [m.summary.photo], row.assets == [m.pool, m.search] + blocks,
       m.summary.memberCount.map({ (2...6).contains($0) }) ?? true, m.summary.depth >= 0, m.summary.depth < 1_000_000, m.summary.previous != row.id
     else { throw PopulationError.invalidHistory }
     return m
@@ -251,12 +376,48 @@ extension FlowPortfolioStore {
 
   package func publishPopulation(_ record: PopulationRecord, newPool: DrawingLibraryClosureAsset?) async throws {
     let summary = record.summary
-    let search = try Self.populationAsset(record.search)
+    var compact = record.search
+    let reserve = compact.lineage?.reserve ?? []
+    let blockCount = reserve.count / Self.reserveBlockSize
+    guard blockCount <= Self.maximumReserveBlocks else { throw DrawingExchangeError.limit("Population reserve count") }
+    var blocks = [DrawingLibraryClosureAsset]()
+    var blockBytes = 0
+    for ordinal in 0..<blockCount {
+      try Task.checkCancellation()
+      let offset = ordinal * Self.reserveBlockSize
+      let block = try Self.populationAsset(PopulationReserveBlock(ordinal: ordinal,
+        members: Array(reserve[offset..<(offset + Self.reserveBlockSize)])))
+      guard block.bytes.count <= Self.maximumReserveBytes - blockBytes else {
+        throw DrawingExchangeError.limit("Population reserve bytes")
+      }
+      blockBytes += block.bytes.count
+      blocks.append(block)
+    }
+    compact.lineage?.reserve = Array(reserve.dropFirst(blockCount * Self.reserveBlockSize))
+    let search = try Self.populationAsset(compact)
     let value = PopulationManifest(summary: summary, pool: record.poolDigest,
-      search: search.descriptor.asset.object, decisionIDs: record.decisionIDs)
+      search: search.descriptor.asset.object, decisionIDs: record.decisionIDs,
+      reserveBlocks: blocks.isEmpty ? nil : blocks.map { $0.descriptor.asset.object })
     let row = DrawingLibraryRecord(kind: Self.populationKind, id: summary.id,
-      payload: try DrawingArtifactCoding.encoder().encode(value), photos: [summary.photo], assets: [value.pool, value.search])
+      payload: try DrawingArtifactCoding.encoder().encode(value), photos: [summary.photo],
+      assets: [value.pool, value.search] + (value.reserveBlocks ?? []))
+    // Asset reuse changes the publication input once the first commit exists.
+    // Replay the immutable generation without replacing a subsequently edited
+    // review or asking the Library to accept a different request for its intent.
+    if let existing = try await library.record(row.key) {
+      guard existing.payload == row.payload, existing.photos == row.photos, existing.assets == row.assets,
+        existing.drawings == row.drawings, existing.inputs == row.inputs else { throw PopulationError.invalidHistory }
+      return
+    }
+    var existing = Set<ExchangeDigest>()
+    // Eight maximum-size blocks fit the Library's verified-reuse byte budget.
+    for offset in stride(from: 0, to: blocks.count, by: 8) {
+      try Task.checkCancellation()
+      let end = min(blocks.count, offset + 8)
+      existing.formUnion(try await library.existingVerifiedAssets(blocks[offset..<end].map(\.descriptor)))
+    }
     let assets = [search] + (newPool.map { [$0] } ?? [])
+      + blocks.filter { !existing.contains($0.descriptor.asset.object) }
     try Task.checkCancellation()
     try await library.commitRecords([row, try reviewRow(record)], assets: assets, intent: .init(id: summary.id))
   }
@@ -267,12 +428,12 @@ extension FlowPortfolioStore {
     }
     return .init(kind: Self.reviewKind, id: record.summary.id,
       payload: try DrawingArtifactCoding.encoder().encode(record.review),
-      drawings: record.review.events.compactMap(\.drawing), photos: [record.summary.photo], assets: [record.poolDigest])
+      drawings: record.review.saves.compactMap(\.drawing), photos: [record.summary.photo], assets: [record.poolDigest])
   }
 
   package func recordDecision(_ event: PopulationDecision, in record: PopulationRecord) async throws -> PopulationReview {
     var next = record
-    try next.review.apply(event)
+    try next.review.apply(event, in: next.search)
     try await library.commitRecords([try reviewRow(next)], intent: .init(id: event.id))
     return next.review
   }
@@ -281,7 +442,7 @@ extension FlowPortfolioStore {
     eventID: UUID, eventDate: Date, in record: PopulationRecord) async throws -> PopulationReview {
     guard prepared.token == id, prepared.drawing.program.id == ProgramID(id),
       prepared.drawing.producer.id == "adaptiveplotter.population",
-      let member = record.search.members.first(where: { $0.id == id }),
+      let member = record.search.population.first(where: { $0.id == id }),
       prepared.drawing.producer.originalJSON == (try record.provenance(member)) else {
       await library.discardPending(prepared.token)
       throw PopulationError.invalidHistory
@@ -289,7 +450,7 @@ extension FlowPortfolioStore {
     do {
       var next = record
       let event = PopulationDecision(.save, [id], drawing: prepared.reference, id: eventID, date: eventDate)
-      try next.review.apply(event)
+      try next.review.apply(event, in: next.search)
       _ = try await library.commitRetentions([prepared], records: [try reviewRow(next)], intent: .init(id: event.id))
       return next.review
     } catch {
@@ -306,19 +467,53 @@ extension FlowPortfolioStore {
     let decoder = JSONDecoder()
     let review = try decoder.decode(PopulationReview.self, from: votes.payload)
     guard m.summary == summary, review.round == summary.id, votes.photos == [summary.photo],
-      votes.assets == [m.pool], votes.drawings == review.events.compactMap(\.drawing)
+      votes.assets == [m.pool], votes.drawings == review.saves.compactMap(\.drawing)
     else { throw PopulationError.invalidHistory }
     let pool = try decoder.decode(PortraitLinePool.self, from: await library.asset(m.pool, maximumBytes: 32 << 20))
     let index = try pool.indexed()
     try Task.checkCancellation()
-    let search = try decoder.decode(PopulationSearch.self, from: await library.asset(m.search, maximumBytes: 32 << 20))
+    var search = try decoder.decode(PopulationSearch.self, from: await library.asset(m.search, maximumBytes: 32 << 20))
+    if let blocks = m.reserveBlocks {
+      guard let lineage = search.lineage, lineage.reserve.count < Self.reserveBlockSize else {
+        throw PopulationError.invalidHistory
+      }
+      var reserve = [PopulationMember]()
+      var bytes = 0
+      for (ordinal, digest) in blocks.enumerated() {
+        try Task.checkCancellation()
+        let data = try await library.asset(digest, maximumBytes: min(32 << 20, Self.maximumReserveBytes - bytes))
+        bytes += data.count
+        let block = try decoder.decode(PopulationReserveBlock.self, from: data)
+        guard block.ordinal == ordinal, block.members.count == Self.reserveBlockSize else {
+          throw PopulationError.invalidHistory
+        }
+        reserve += block.members
+      }
+      reserve += lineage.reserve
+      search.lineage?.reserve = reserve
+    }
+    guard (search.lineage?.reserve.count ?? 0) < (Self.maximumReserveBlocks + 1) * Self.reserveBlockSize else {
+      throw DrawingExchangeError.limit("Population reserve count")
+    }
     guard (1...6).contains(search.steps.count), search.steps.allSatisfy({ step in
       (2...6).contains(step.count) && Set(step.map(\.id)).count == step.count && step.allSatisfy { $0.valid(in: index) }
     }), review.offered == search.members.map(\.id),
       let source = state.sources.first(where: { $0.photo == summary.photo }),
       pool.raster.provenance.hasPrefix("image=\(source.image.sha256)|")
     else { throw PopulationError.invalidHistory }
-    try review.validate()
+    if let extras = search.additionalFounders {
+      guard search.lineage == nil, extras.count <= 12,
+        Set(search.population.map(\.id)).count == search.population.count,
+        extras.allSatisfy({ $0.valid(in: index) }) else { throw PopulationError.invalidHistory }
+    }
+    if let lineage = search.lineage {
+      guard search.members.indices.contains(lineage.slot), Set(search.population.map(\.id)).count == search.population.count,
+        (lineage.reserve + lineage.anchors).allSatisfy({ $0.valid(in: index) }) else { throw PopulationError.invalidHistory }
+    }
+    try review.validate(in: search)
+    if let n = summary.createdCount {
+      guard n == (search.lineage == nil ? search.population.count : 1) else { throw PopulationError.invalidHistory }
+    }
     guard summary.memberCount == nil || summary.memberCount == search.members.count else { throw PopulationError.invalidHistory }
     guard review.features == search.members.map({ $0.metrics.features }) else { throw PopulationError.invalidHistory }
     return .init(summary: summary, pool: pool, index: index, poolDigest: m.pool,

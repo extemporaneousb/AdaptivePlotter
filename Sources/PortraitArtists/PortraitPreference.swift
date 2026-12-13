@@ -15,9 +15,27 @@ package struct PortraitPreference: Codable, Sendable {
 
   package let weights: [String: Double]
   package let count: Int
+  /// Marginal pair-choice counts. The Beta(2,2) prior shrinks early results
+  /// toward a fair draw. This is a proposal bias, never a causal estimate.
+  package struct Direction: Codable, Sendable {
+    var more = 0, less = 0
+    package var observations: Int { more + less }
+    package var mean: Double { Double(more + 2) / Double(observations + 4) }
+  }
+  package let directions: [String: Direction]?
 
   package init(_ observations: [Observation]) throws {
     count = observations.count
+    var trends = [String: Direction]()
+    for row in observations where !row.positive.isEmpty && !row.negative.isEmpty {
+      for key in ["lifts", "coverage", "features", "face", "continuity"] {
+        guard let a = row.positive[key], let b = row.negative[key],
+          abs(a - b) > max(a, b) * 0.05 else { continue }
+        if a > b { trends[key, default: .init()].more += 1 }
+        else { trends[key, default: .init()].less += 1 }
+      }
+    }
+    directions = trends
     let rows = observations.map { sample -> [(String, Double)] in
       Set(sample.positive.keys).union(sample.negative.keys).sorted().map {
         ($0, sample.positive[$0, default: 0] - sample.negative[$0, default: 0])
@@ -50,6 +68,21 @@ package struct PortraitPreference: Codable, Sendable {
   /// The value actually used for survival and shown by search review.
   package func selectionScore(_ metric: PopulationMetrics) -> Double {
     isTrained ? utility(metric) : metric.score
+  }
+
+  /// Stochastic migration preserves exploration even under a strong trend.
+  /// A recorded kill or an automatic selection supplies no direction evidence.
+  package func proposalProbability(_ a: PopulationMetrics, over b: PopulationMetrics) -> Double {
+    guard let directions else { return 0.5 }
+    let x = a.features, y = b.features
+    var support = 0.0, n = 0
+    for key in directions.keys.sorted() {
+      guard let left = x[key], let right = y[key], abs(left - right) > max(left, right) * 0.05,
+        let direction = directions[key] else { continue }
+      support += left > right ? direction.mean : 1 - direction.mean
+      n += 1
+    }
+    return n == 0 ? 0.5 : support / Double(n)
   }
 
   /// Retained for interpreting older searches; new selection uses utility as

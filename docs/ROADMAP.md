@@ -340,12 +340,26 @@ choice for contract review while preserving the drawing/job/attempt identities.
 
 ## Portrait Studio: remaining acceptance
 
-Portrait Studio owns the Flow Edge curation, ranking, pruning and fitting loop. Its current
+Portrait Studio owns population breeding, comparison and the earlier Flow Edge
+curation, ranking, pruning and fitting loop. Its current
 operator/model contract is in [Portrait Studio](PORTRAIT_STUDIO.md), its authority
 boundaries in [Product Contract](PRODUCT_CONTRACT.md), and software receipts in
-[Current Evidence](CURRENT_EVIDENCE.md). Earlier multi-artist, SwiftSketch and
-preprocessing pilot plans are superseded as product direction; their retained
-artifacts and dated evidence remain historical.
+[Current Evidence](CURRENT_EVIDENCE.md). The current artist catalog identifies
+which earlier generators supply admissible geometry to the shared stroke bank.
+
+The next population tests should use the same crop and pen width for every arm.
+
+- Compare unscored, fixed and preference-ranked births at the same proposal
+  budget on unseen photo groups. Record which questions were seen, who answered,
+  repeat agreement, misses on eyes and glasses, keepers, and no-keeper outcomes.
+  Evaluate calibration separately from preference in a blinded output comparison.
+- Measure if image-conditioned eye, rim and contour features can distinguish
+  drawings with similar aggregate ink and coverage. Compare the marginal
+  density trend with an artist-conditioned proposal distribution. Only explicit
+  operator decisions may count as human evidence.
+- Measure preparation, cached births, long-session playback, reopen cost and
+  memory on growing rosters. Recheck model cancellation, inference provenance
+  and geometry after crop changes. Physical plotting requires separate evidence.
 
 The revision-527 artist audit found 50 new rounds and 358 drawings on one new
 photo, 99 weaker choice comparisons, one current completed target (78 removals,

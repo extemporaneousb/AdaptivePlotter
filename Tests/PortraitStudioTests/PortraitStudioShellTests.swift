@@ -127,6 +127,7 @@ struct PortraitStudioShellTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func productionShellControls() async throws {
     _ = NSApplication.shared
+    enableAccessibility()
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
@@ -134,12 +135,26 @@ struct PortraitStudioShellTests {
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(29), title: "Photo 29")
     let photo = try #require(model.currentPhotoRef)
     #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
-    let navigation = StudioShellNavigation(); navigation.route.selectPhoto(photo)
+    // Exercise the window's real AppStorage route. A closure-only Binding in
+    // this host has no view owning its state, so it never invalidates the pane.
+    let scope = library.directoryURL.standardizedFileURL.resolvingSymlinksInPath().path
+    let routeKey = "PortraitStudio.libraryRoute.v1." + scope
+    let destinationKey = "PortraitStudio.destination.v1." + scope
+    var initialRoute = DrawingLibraryRoute()
+    initialRoute.selectPhoto(photo)
+    UserDefaults.standard.set(initialRoute.encoded, forKey: routeKey)
+    defer {
+      UserDefaults.standard.removeObject(forKey: routeKey)
+      UserDefaults.standard.removeObject(forKey: destinationKey)
+    }
+    func selectedDrawing() -> DrawingRef? {
+      DrawingLibraryRoute.restored(UserDefaults.standard.data(forKey: routeKey) ?? Data()).drawing
+    }
     let delegate = PortraitStudioApplicationDelegate(); delegate.destinationRoot = directory.appendingPathComponent("fake-destination")
     var deliveries: [URL] = []
     delegate.openDestination = { deliveries.append($0) }
     let shell = PortraitStudioAuthoringWindow(authoring: model, acquisition: owner, library: library,
-      delegate: delegate, route: Binding(get: { navigation.route }, set: { navigation.route = $0 }))
+      delegate: delegate)
     let host = NSHostingController(rootView: shell.frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
     host.sizingOptions = []
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850),
@@ -147,7 +162,7 @@ struct PortraitStudioShellTests {
     window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua)
     window.contentViewController = host; window.setContentSize(NSSize(width: 1280, height: 850)); window.orderFront(nil)
     defer { window.orderOut(nil); window.contentViewController = nil; window.close() }
-    try #require(await wait { self.button("portraitStudio.destination.photos", in: window) != nil })
+    try #require(await wait { self.button("portraitStudio.destination.photos", in: window) != nil }, "\(diagnostic(window))")
     let actions = tree(window).filter { $0.accessibilityRole() == .button }
     #expect(actions.filter { $0.accessibilityIdentifier() == "portraitStudio.send" }.count == 1)
     for id in ["booth", "photos", "drawing"] { #expect(button("portraitStudio.destination." + id, in: window) != nil) }
@@ -162,37 +177,65 @@ struct PortraitStudioShellTests {
     #expect(model.population.rounds.isEmpty)
     try snapshot(host.view, name: "studio-production-crop.png")
     try press("population.generate", in: window)
-    try #require(await wait { !model.isBusy && self.button("population.parent.0", in: window) != nil })
+    try #require(await wait(timeout: .seconds(60)) {
+      !model.isBusy && self.button("population.reject.0", in: window) != nil
+    }, "\(model.error ?? diagnostic(window))")
     let first = try #require(model.population.selectedID)
     let members = model.population.members
     try #require(members.count == 6)
     #expect(model.population.review?.events.isEmpty == true)
-    #expect(button("population.evolve", in: window)?.isAccessibilityEnabled() == false)
+    #expect(button("population.evolve", in: window)?.isAccessibilityEnabled() == true)
     #expect(button("portraitStudio.send", in: window)?.isAccessibilityEnabled() == false)
     try snapshot(host.view, name: "studio-production-shell.png")
-    try press("population.parent.0", in: window)
-    try #require(await wait { !model.isBusy && model.population.review?.labels[members[0].id] == .parent })
-    try press("population.parent.1", in: window)
-    try #require(await wait { !model.isBusy && model.population.review?.labels[members[1].id] == .parent })
+    try press("population.compare", in: window)
+    try #require(await wait { self.button("population.preferA", in: window)?.isAccessibilityEnabled() == true })
+    try press("population.preferA", in: window)
+    try #require(await wait { !model.isBusy && model.population.review?.events.last?.vote == .preferFirst })
+    #expect(model.population.review?.killed.isEmpty == true)
+    try press("population.allDrawings", in: window)
+    try #require(await wait { self.button("population.reject.2", in: window)?.isAccessibilityEnabled() == true })
     try press("population.reject.2", in: window)
-    try #require(await wait { !model.isBusy && model.population.review?.labels[members[2].id] == .reject })
+    try #require(await wait {
+      !model.isBusy && model.population.review?.labels[members[2].id] == .reject
+        && self.button("population.evolve", in: window)?.isAccessibilityEnabled() == true
+    })
     try snapshot(host.view, name: "studio-production-judged.png")
     try press("population.evolve", in: window)
-    try #require(await wait {
+    let didEvolve = await wait(timeout: .seconds(60)) {
       !model.isBusy && model.population.rounds.first?.previous == first
+        && self.button("population.pause", in: window)?.isAccessibilityEnabled() == true
+        && self.button("population.save.0", in: window)?.isAccessibilityEnabled() == true
+    }
+    try #require(didEvolve, "\(model.error ?? diagnostic(window))")
+    try press("population.pause", in: window)
+    try #require(await wait {
+      self.button("population.evolve", in: window)?.isAccessibilityEnabled() == true
         && self.button("population.save.0", in: window)?.isAccessibilityEnabled() == true
     })
-    let child = try #require(model.population.members.first)
-    #expect(child.parents == [members[0].id])
-    #expect(model.population.review?.events.isEmpty == true)
-    #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
+    let updated = model.population.members
+    let child = try #require(updated.first)
+    #expect(child.id != members[0].id && !child.parents.isEmpty)
+    #expect(!child.parents.contains(members[2].id))
+    #expect(updated.dropFirst().map(\.id) == members.dropFirst().map(\.id))
+    let recorded = model.population.review?.events.count
+    #expect(recorded == 0)
+    let retained = try await library.drawings(in: .photo(photo)).entries.count
+    #expect(retained == 0)
     try snapshot(host.view, name: "studio-production-evolved.png")
     try press("population.save.0", in: window)
-    try #require(await wait {
-      navigation.route.drawing != nil && owner.sketches.selected?.reference == navigation.route.drawing
+    let savedReady = await wait(timeout: .seconds(20)) {
+      selectedDrawing() != nil && owner.sketches.selected?.reference == selectedDrawing()
         && self.button("portraitStudio.send", in: window)?.isAccessibilityEnabled() == true
-    })
-    let expected = try #require(navigation.route.drawing)
+    }
+    if !savedReady {
+      try snapshot(host.view, name: "studio-save-failure.png")
+      let voted = model.population.review?.savedDrawing(for: child.id) != nil
+      let routed = selectedDrawing() != nil
+      let loaded = owner.sketches.selected?.reference == selectedDrawing()
+      Issue.record("Save failed, recorded \(voted), routed \(routed), loaded \(loaded), \(model.error ?? diagnostic(window))")
+      return
+    }
+    let expected = try #require(selectedDrawing())
     let saved = try #require(model.population.review?.events.last)
     #expect(saved.vote == .save && saved.targets == [child.id] && saved.drawing == expected)
     #expect(try await library.drawing(expected).program.strokes.count == child.lines.count)
@@ -212,6 +255,7 @@ struct PortraitStudioShellTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func latestBoothCropTransfersToPopulation() async throws {
     _ = NSApplication.shared
+    enableAccessibility()
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
@@ -255,6 +299,7 @@ struct PortraitStudioShellTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func nativeCameraLifecycle() async throws {
     _ = NSApplication.shared
+    enableAccessibility()
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory), driver = StudioShellCameraDriver()
     let owner = PortraitStudioModel(camera: CameraCapture(driver: driver), library: library, photoAcquirer: StudioShellPhotoAcquirer())
@@ -295,6 +340,7 @@ struct PortraitStudioShellTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func generationDisclosureAndRestoration() async throws {
     _ = NSApplication.shared
+    enableAccessibility()
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
@@ -302,7 +348,7 @@ struct PortraitStudioShellTests {
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(7), title: "Generation tree")
     await model.generatePopulation(seed: 7)
     let parent = try #require(model.population.selectedID)
-    await model.judgePopulation(.parent, targets: [try #require(model.population.members.first?.id)])
+    await model.judgePopulation(.reject, targets: [try #require(model.population.members.first?.id)])
     let review = try #require(model.population.review)
     await model.generatePopulation(evolving: true, seed: 8)
     let child = try #require(model.population.selectedID)
@@ -318,8 +364,10 @@ struct PortraitStudioShellTests {
     let first = "flowAuthoring.population." + parent.uuidString
     let next = "flowAuthoring.population." + child.uuidString
     let disclosure = "flowAuthoring.disclosure.population." + parent.uuidString
-    try #require(await wait { self.button("flowAuthoring.expandAll", in: window) != nil })
+    try #require(await wait { self.button("flowAuthoring.expandAll", in: window) != nil }, "\(diagnostic(window))")
     try sendKey(window, keyCode: 4, characters: "h", modifiers: [.command, .option])
+    // A selected generation must not disclose its closed photo implicitly.
+    try press("flowAuthoring.expandAll", in: window)
     try #require(await wait { self.button(next, in: window) != nil })
     try snapshot(host.view, name: "studio-generation-tree.png")
     try press(disclosure, in: window)
@@ -468,35 +516,72 @@ struct PortraitStudioShellTests {
     view.mouseDragged(with: try event(.leftMouseDragged, end))
     view.mouseUp(with: try event(.leftMouseUp, end))
   }
-  private func tree(_ root: any NSAccessibilityProtocol) -> [any NSAccessibilityProtocol] {
-    var pending: [any NSAccessibilityProtocol] = [root], result: [any NSAccessibilityProtocol] = []
-    if let window = root as? NSWindow, let content = window.contentView {
-      pending.append(content)
-      pending += NSAccessibility.unignoredChildrenForOnlyChild(from: content).compactMap { $0 as? any NSAccessibilityProtocol }
+  // SwiftUI virtual nodes implement the public AX selectors without
+  // necessarily declaring conformance to NSAccessibilityProtocol.
+  @MainActor private struct Control {
+    let object: AnyObject
+    func accessibilityIdentifier() -> String? { object.accessibilityIdentifier?() }
+    func accessibilityRole() -> NSAccessibility.Role? { object.accessibilityRole?() }
+    func isAccessibilityEnabled() -> Bool { object.isAccessibilityEnabled?() == true }
+    func accessibilityPerformPress() -> Bool { object.accessibilityPerformPress?() == true }
+    func children() -> [Any] { object.accessibilityChildren?() ?? [] }
+  }
+
+  private static let initializeHost: Void = {
+    if !NSApp.isRunning {
+      NSApp.setActivationPolicy(.prohibited)
+      NSApp.finishLaunching()
     }
+  }()
+
+  private func enableAccessibility() {
+    // Prime AX for the test process only. A command-line SwiftPM host has
+    // no application run loop to request the SwiftUI accessibility tree.
+    _ = Self.initializeHost
+    let process = AXUIElementCreateApplication(getpid())
+    var role: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(process, kAXRoleAttribute as CFString, &role)
+    if status != .success { print("Local AX role unavailable", status.rawValue) }
+  }
+
+  private func tree(_ window: NSWindow) -> [Control] {
+    guard let content = window.contentView else { return [] }
+    content.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    var pending = [Control(object: content)], result = [Control]()
     var seen = Set<ObjectIdentifier>()
-    while let element = pending.popLast(), result.count < 4096 {
-      guard seen.insert(ObjectIdentifier(element)).inserted else { continue }
-      result.append(element); pending += (element.accessibilityChildren() ?? []).compactMap { $0 as? any NSAccessibilityProtocol }
+    while let node = pending.popLast(), result.count < 4096 {
+      guard seen.insert(ObjectIdentifier(node.object)).inserted else { continue }
+      result.append(node)
+      pending += node.children().map { Control(object: $0 as AnyObject) }
     }
     return result
   }
-  private func button(_ id: String, in window: NSWindow) -> (any NSAccessibilityProtocol)? {
+  private func diagnostic(_ window: NSWindow) -> String {
+    let children = tree(window).prefix(40).map { item in
+      "\(type(of: item.object)) \(item.accessibilityRole()?.rawValue ?? "-") \(item.accessibilityIdentifier() ?? "-")"
+    }
+    return children.joined(separator: ", ")
+  }
+  private func button(_ id: String, in window: NSWindow) -> Control? {
     tree(window).first { $0.accessibilityRole() == .button && $0.accessibilityIdentifier() == id }
   }
   private func press(_ id: String, in window: NSWindow) throws {
-    let action = try #require(button(id, in: window), "Missing native action \(id)")
-    try #require(action.isAccessibilityEnabled()); try #require(action.accessibilityPerformPress())
+    let match = button(id, in: window)
+    let action = try #require(match, "Missing native action \(id). \(diagnostic(window))")
+    let enabled = action.isAccessibilityEnabled()
+    try #require(enabled, "Disabled action \(id)")
+    let pressed = action.accessibilityPerformPress()
+    try #require(pressed, "Failed to press \(id)")
   }
-  private func wait(_ predicate: () -> Bool) async -> Bool {
-    for _ in 0..<500 { if predicate() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
+  private func wait(timeout: Duration = .seconds(8), _ predicate: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now.advanced(by: timeout)
+    while ContinuousClock.now < deadline {
+      if predicate() { return true }
+      try? await Task.sleep(for: .milliseconds(20))
+    }
     return predicate()
   }
-}
-
-@MainActor @Observable
-private final class StudioShellNavigation {
-  var route = DrawingLibraryRoute()
 }
 
 private actor StudioShellRenderGate {

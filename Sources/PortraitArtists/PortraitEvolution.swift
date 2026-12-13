@@ -7,6 +7,7 @@ package struct PortraitEvolution {
   private var random: Seeded
   private let seed: UInt64
   private let count = 6
+  mutating func pickIndex(_ count: Int) -> Int { random.pick(count) }
   private let preference: PortraitPreference?
 
   package init(index: PopulationIndex, seed: UInt64, preference: PortraitPreference? = nil) {
@@ -18,9 +19,12 @@ package struct PortraitEvolution {
 
   package mutating func start(study: PopulationStudy, rounds: Int = 0) throws -> PopulationSearch {
     guard !index.historical else { throw PopulationError.archived }
+    if study == .flowVariants || study == .models {
+      return try scoreFounders(index.studyFounders(study), study: study, rounds: rounds)
+    }
     var panel = [PopulationMember]()
     let scale = random.value(0.90, 1.04)
-    for artist in index.families {
+    for artist in index.families where PopulationArtist.active.contains(artist) {
       let ids = index.lines.indices.filter { i in
         let line = index.lines[i]
         return line.artist == artist && line.mark.rank < artist.fraction(in: line.mark.region) * scale
@@ -39,7 +43,7 @@ package struct PortraitEvolution {
         append(ids, to: &panel, named: artist.title)
       }
     }
-    if study != .styles {
+    if study.paired {
       guard index.featureCells > 0 else { throw PopulationError.noFace }
       let paired = try pairs(study, from: panel)
       return .init(seed: seed, study: study, steps: [paired])
@@ -81,28 +85,348 @@ package struct PortraitEvolution {
     guard !panel.isEmpty else { throw PopulationError.noLines }
     // All current styles fit. Once the catalog grows, sample before limiting
     // the visible panel so late registrations can still be founders.
+    if panel.contains(where: { $0.lines.count >= 3 }) { panel.removeAll { $0.lines.count < 3 } }
     if panel.count > count {
       random.shuffle(&panel)
       panel = Array(panel.prefix(count))
     }
     if panel.count < count {
       let founders = panel
-      try offspring(from: founders, into: &panel, target: count)
+      for founder in founders where panel.count < count {
+        let children = try proposals(sources: [founder], anchors: [founder],
+          excluded: Set(panel.map(\.lines)), limit: count - panel.count)
+        panel.append(contentsOf: children)
+      }
     }
     guard panel.count >= 2 else { throw PopulationError.noLines }
-    return try optimize(panel, fixedRounds: rounds, protected: nil)
+    return try scoreFounders(panel, study: .styles, rounds: rounds)
   }
 
-  package mutating func evolve(parents: [PopulationMember], rounds: Int = 0) throws -> PopulationSearch {
+  package mutating func evolve(parents: [PopulationMember], rounds: Int = 0,
+    incumbents: [PopulationMember], slot: Int = 0, anchors: [PopulationMember] = []) throws -> PopulationSearch {
     guard !index.historical else { throw PopulationError.archived }
     guard !parents.isEmpty else { throw PopulationError.noParent }
     guard parents.allSatisfy({ $0.valid(in: index) }) else { throw PopulationError.invalidHistory }
-    // Keep a reference specimen. Its new occurrence has a distinct judgment ID.
-    var next = [PopulationMember]()
-    append(parents[0].lines, to: &next, named: "Parent", parents: [parents[0].id], reference: true)
-    try offspring(from: parents, into: &next, target: count, coverSelected: true)
-    guard next.count > 1 else { throw PopulationError.noVariation }
-    return try optimize(next, fixedRounds: rounds, protected: next[0].id, crossing: parents.count > 1)
+    return try replace(parents: parents, incumbents: incumbents, slot: slot, anchors: anchors, rounds: rounds)
+  }
+
+  /// Migration explicitly admits a new founder from the frozen crop bank.
+  /// Ordinary reproduction below remains closed to selected founder families.
+  package mutating func migrate(incumbents: [PopulationMember], slot: Int, rounds: Int = 0) throws -> PopulationSearch {
+    try validate(incumbents: incumbents, slot: slot)
+    var founders = try start(study: .styles).members
+    for study in [PopulationStudy.flowVariants, .models] where PopulationArtist.sources(for: study).allSatisfy(index.families.contains) {
+      founders += try index.studyFounders(study)
+    }
+    if founders.contains(where: { $0.lines.count >= 3 }) { founders.removeAll { $0.lines.count < 3 } }
+    let excluded = Set(incumbents.map(\.lines))
+    var choices = founders.filter { !excluded.contains($0.lines) }
+    if choices.isEmpty {
+      for founder in founders {
+        choices += try proposals(sources: [founder], anchors: [founder], excluded: excluded, limit: 2)
+      }
+    }
+    guard !choices.isEmpty else { throw PopulationError.noVariation }
+    random.shuffle(&choices)
+    var chosen = choices[0]
+    if choices.count > 1, let preference {
+      let first = preference.proposalProbability(chosen.metrics, over: choices[1].metrics)
+      if random.value(0, 1) > first { chosen = choices[1] }
+    }
+    // This new source is persisted in the first step, even if later rounds
+    // replace it. Future ticks must retain this fixed root rather than ratchet
+    // structural bounds around each surviving child.
+    chosen = .init(id: chosen.id, name: chosen.name, lines: chosen.lines, parents: [],
+      metrics: chosen.metrics, anchorIDs: [chosen.id])
+    var panel = incumbents
+    panel[slot] = chosen
+    return try optimizeSlot(panel, slot: slot, parents: [chosen], anchors: [chosen], rounds: rounds)
+  }
+
+  private func validate(incumbents: [PopulationMember], slot: Int) throws {
+    guard !index.historical else { throw PopulationError.archived }
+    guard incumbents.indices.contains(slot), incumbents.allSatisfy({ $0.valid(in: index) }) else {
+      throw PopulationError.invalidHistory
+    }
+  }
+
+  private mutating func replace(parents: [PopulationMember], incumbents: [PopulationMember], slot: Int,
+    anchors: [PopulationMember], rounds: Int) throws -> PopulationSearch {
+    try validate(incumbents: incumbents, slot: slot)
+    // A descendant with recorded roots cannot silently use itself as a fresh
+    // root just because a caller omitted the immutable reference specimens.
+    guard !anchors.isEmpty || parents.allSatisfy({ ($0.anchorIDs ?? []).isEmpty }) else {
+      throw PopulationError.invalidHistory
+    }
+    let roots = anchors.isEmpty ? parents : anchors.filter { anchor in
+      parents.contains { $0.id == anchor.id || ($0.anchorIDs ?? []).contains(anchor.id) || $0.parents.contains(anchor.id) }
+    }
+    guard !roots.isEmpty, roots.allSatisfy({ $0.valid(in: index) }) else { throw PopulationError.invalidHistory }
+    for member in parents + roots { _ = try index.checkedPaths(for: member) }
+    let excluded = Set((incumbents + parents).map(\.lines))
+    let options = try proposals(sources: parents, anchors: roots, excluded: excluded, limit: 1)
+    guard let child = options.first else { throw PopulationError.noVariation }
+    var panel = incumbents
+    panel[slot] = child
+    return try optimizeSlot(panel, slot: slot, parents: parents, anchors: roots, rounds: rounds)
+  }
+
+  private func better(_ a: PopulationMember, than b: PopulationMember) -> Bool {
+    let sa = preference?.selectionScore(a.metrics) ?? a.metrics.score
+    let sb = preference?.selectionScore(b.metrics) ?? b.metrics.score
+    return sa == sb ? a.metrics.score > b.metrics.score : sa > sb
+  }
+
+  private mutating func optimizeSlot(_ initial: [PopulationMember], slot: Int, parents: [PopulationMember],
+    anchors: [PopulationMember], rounds: Int) throws -> PopulationSearch {
+    var history = [initial]
+    let excluded = Set(initial.enumerated().filter { $0.offset != slot }.map { $0.element.lines })
+    for _ in 0..<max(0, min(5, rounds)) {
+      var panel = history.last!
+      let current = panel[slot]
+      let sources = [current] + parents.filter { $0.id != current.id }
+      let options = try proposals(sources: sources, anchors: anchors, excluded: excluded.union([current.lines]), limit: 8)
+      // The current candidate competes only with its own permitted descendants.
+      // Unselected incumbents neither breed nor enter this comparison.
+      panel[slot] = options.reduce(current) { better($1, than: $0) ? $1 : $0 }
+      history.append(panel)
+    }
+    return .init(seed: seed, study: .styles, steps: history, preference: rounds > 0 ? preference : nil)
+  }
+
+  /// Starting styles retain a separate search lineage per original slot. A
+  /// learned sparsity preference cannot replace every founder with one style.
+  package mutating func scoreFounders(_ initial: [PopulationMember], study: PopulationStudy, rounds: Int) throws -> PopulationSearch {
+    var history = [initial]
+    for _ in 0..<max(0, min(5, rounds)) {
+      var panel = history.last!
+      for slot in panel.indices {
+        let current = panel[slot], root = initial[slot]
+        let excluded = Set(panel.map(\.lines))
+        let options = try proposals(sources: [current], anchors: [root], excluded: excluded, limit: 6)
+        var chosen = options.reduce(current) { better($1, than: $0) ? $1 : $0 }
+        // This is still the named founder's in-family exploration.
+        if chosen.id != current.id {
+          chosen = .init(id: chosen.id, name: root.name, lines: chosen.lines, parents: chosen.parents,
+            metrics: chosen.metrics, anchorIDs: chosen.anchorIDs)
+        }
+        panel[slot] = chosen
+      }
+      history.append(panel)
+    }
+    return .init(seed: seed, study: study, steps: history, preference: rounds > 0 ? preference : nil)
+  }
+
+  private struct Structure {
+    let count: Int
+    let ink: Double
+    let occupied, features: Set<Int>
+    var minimum: Int { max(1, min(count - 1, Int(ceil(Double(count) * 0.8)))) }
+    var maximum: Int { max(count + 1, Int(ceil(Double(count) * 1.25))) }
+  }
+
+  private func structure(of root: PopulationMember) -> Structure {
+    let occupied = Set(root.lines.flatMap { index.lines[$0].footprint.map(\.cell) })
+    let features = Set(root.lines.filter { index.lines[$0].mark.region == .features }
+      .flatMap { index.lines[$0].footprint.map(\.cell) })
+    return .init(count: root.lines.count, ink: root.metrics.ink, occupied: occupied, features: features)
+  }
+
+  /// Feasibility is measured against ONE fixed contributing source, never a
+  /// ratcheting child or a pooled collection of unrelated fragments.
+  private func retains(_ ids: [Int], root: Structure) -> Bool {
+    guard ids.count >= root.minimum, ids.count <= root.maximum else { return false }
+    var ink = 0.0, occupied = Set<Int>(), features = Set<Int>()
+    for id in ids {
+      let line = index.lines[id]
+      ink += line.length
+      for sample in line.footprint {
+        occupied.insert(sample.cell)
+        if line.mark.region == .features { features.insert(sample.cell) }
+      }
+    }
+    return ink >= root.ink * 0.8 && ink <= root.ink * 1.25
+      && occupied.intersection(root.occupied).count >= Int(ceil(Double(root.occupied.count) * 0.85))
+      && features.intersection(root.features).count >= Int(ceil(Double(root.features.count) * 0.9))
+  }
+
+  /// Recruit only neighboring cached observations of the root's SAME artist
+  /// and anatomical region, touching its existing footprint. No vectorizer or
+  /// unselected style is consulted. The lookup is bounded once per root batch.
+  private func neighbors(of root: PopulationMember, occupied: Set<Int>) -> [Int] {
+    let groups = Dictionary(grouping: root.lines) {
+      index.lines[$0].artist.family.rawValue + "." + index.lines[$0].mark.region.rawValue
+    }.mapValues { Set($0.map { index.lines[$0].tile }) }
+    let existing = Set(root.lines)
+    return index.lines.indices.filter { id in
+      guard !existing.contains(id) else { return false }
+      let line = index.lines[id]
+      guard let tiles = groups[line.artist.family.rawValue + "." + line.mark.region.rawValue],
+        line.footprint.contains(where: { occupied.contains($0.cell) }) else { return false }
+      return tiles.contains { abs($0 % 12 - line.tile % 12) + abs($0 / 12 - line.tile / 12) <= 1 }
+    }
+  }
+
+  private mutating func proposals(sources: [PopulationMember], anchors: [PopulationMember],
+    excluded: Set<[Int]>, limit: Int) throws -> [PopulationMember] {
+    guard !sources.isEmpty, !anchors.isEmpty else { return [] }
+    let structures = anchors.map { structure(of: $0) }
+    let nearby = zip(anchors, structures).map { neighbors(of: $0.0, occupied: $0.1.occupied) }
+    let protected = anchors.map { index.featureAnchors($0.lines) }
+    var result = [PopulationMember]()
+    let budget = max(32, limit * 8)
+    for attempt in 0..<budget {
+      try Task.checkCancellation()
+      guard result.count < limit else { break }
+      let a = attempt % sources.count
+      let b = sources.count > 1 ? (a + 1 + random.pick(sources.count - 1)) % sources.count : a
+      let rootIndex = attempt % anchors.count, root = anchors[rootIndex]
+      let source = sources[a]
+      var origins = Dictionary(uniqueKeysWithValues: source.lines.map { ($0, source.id) })
+      let aSet = Set(source.lines)
+      func gene(_ id: Int) -> Int { index.lines[id].artist == .continuation ? (index.alternatives[id] ?? id) : id }
+      let aGenes = Set(source.lines.map(gene)), bGenes = Set(sources[b].lines.map(gene))
+      let onlyA = aGenes.subtracting(bGenes), onlyB = bGenes.subtracting(aGenes)
+      let crossing = a != b && !onlyA.isEmpty && !onlyB.isEmpty
+      let requireCross = crossing && attempt < budget * 3 / 4
+      // Prefer actual mating: both parents must transmit exclusive observed
+      // geometry, rather than claiming two parents for a shared stroke.
+      if crossing {
+        if attempt % 3 == 0 {
+          let axis = 2 + random.pick(9)
+          for id in source.lines where index.lines[id].tile % 12 >= axis { origins.removeValue(forKey: id) }
+          for id in sources[b].lines where index.lines[id].tile % 12 >= axis && !aSet.contains(id) {
+            origins[id] = sources[b].id
+          }
+        } else {
+          let choices = sources[b].lines.filter { onlyB.contains(gene($0)) }
+          let id = choices[random.pick(choices.count)], line = index.lines[id]
+          // An intentional local replacement may clear a nearby source mark;
+          // all other retained marks have priority when admitting the donor.
+          let replaceable = source.lines.filter { old in
+            let other = index.lines[old]
+            return !protected[rootIndex].contains(old) && other.mark.region == line.mark.region
+              && abs(other.tile % 12 - line.tile % 12) + abs(other.tile / 12 - line.tile / 12) <= 1
+          }
+          if let old = replaceable.first { origins.removeValue(forKey: old) }
+          origins[id] = sources[b].id
+        }
+      }
+      // Recombining the same fixed root with a selected descendant can
+      // escape a local low-count basin without moving the structural baseline.
+      // Retain real source attribution for every shared or continued path.
+      let mode = attempt % 6
+      if !crossing, mode == 4 {
+        origins = Dictionary(uniqueKeysWithValues: root.lines.map { id in
+          let owner = sources.first { member in
+            member.lines.contains(id) || index.alternatives[id].map { member.lines.contains($0) } == true
+          }
+          return (id, owner?.id ?? root.id)
+        })
+      }
+      let selected = sources.flatMap(\.lines) + root.lines
+      let lost = Array(Set(selected).subtracting(origins.keys)).sorted()
+      let donor = nearby[rootIndex].filter { origins[$0] == nil }
+      let free = origins.keys.sorted().filter { id in
+        !protected[rootIndex].contains(id)
+          && !(index.alternatives[id].map { protected[rootIndex].contains($0) } ?? false)
+      }
+      let changes = 1 + random.pick(min(4, max(1, root.lines.count / 8)))
+      func cluster(_ candidates: [Int], around center: Int) -> [Int] {
+        let anchor = index.lines[center]
+        return candidates.filter { id in
+          let line = index.lines[id]
+          return line.mark.region == anchor.mark.region && line.artist.family == anchor.artist.family
+            && abs(line.tile % 12 - anchor.tile % 12) + abs(line.tile / 12 - anchor.tile / 12) <= 1
+        }
+      }
+      if (mode == 0 || mode == 3 || mode == 4), !free.isEmpty {
+        var patch = cluster(free, around: free[random.pick(free.count)])
+        random.shuffle(&patch)
+        for id in patch.prefix(changes) { origins.removeValue(forKey: id) }
+      }
+      var additions = [Int]()
+      if (mode == 1 || mode == 3), !lost.isEmpty {
+        var patch = cluster(lost, around: lost[random.pick(lost.count)])
+        random.shuffle(&patch)
+        for id in patch.prefix(changes) {
+          let owner = sources.first { $0.lines.contains(id) } ?? root
+          origins[id] = owner.id
+        }
+      }
+      if (mode == 2 || mode == 3), !donor.isEmpty {
+        var patch = cluster(donor, around: donor[random.pick(donor.count)])
+        random.shuffle(&patch)
+        additions = Array(patch.prefix(changes))
+        if mode == 3 {
+          // A replacement explicitly clears only the same local patch. All
+          // other reviewed paths keep priority at new-mark admission.
+          let replaced = cluster(free, around: additions[0])
+          for id in replaced.prefix(changes) { origins.removeValue(forKey: id) }
+        }
+      }
+      // Repair from the fixed root when crossover or previous selection lost
+      // too much structure. This also allows lost root marks to reappear.
+      let retained = source.lines.filter { origins[$0] != nil }
+      let retainedSet = Set(retained)
+      var ids = index.compatible(retained + origins.keys.filter { !retainedSet.contains($0) }.sorted())
+      let bounds = structures[rootIndex]
+      guard ids.count <= bounds.maximum,
+        ids.reduce(0, { $0 + index.lines[$1].length }) <= bounds.ink * 1.25 else { continue }
+      if !retains(ids, root: bounds) {
+        let retainedSet = Set(ids)
+        let missing = root.lines.filter { !retainedSet.contains($0) }
+        // One admission pass; retained paths have priority. Root restoration
+        // is separately recorded as anchor provenance, never an invented
+        // direct mating parent (the root may have been killed).
+        ids = index.compatible(ids + missing)
+        let admitted = Set(ids)
+        for id in missing where admitted.contains(id) {
+          if let owner = sources.first(where: { $0.lines.contains(id) }) { origins[id] = owner.id }
+        }
+      }
+      if !additions.isEmpty {
+        // Existing geometry has priority during admission.
+        ids = index.compatible(ids + additions)
+      }
+      // Independent, bounded continuation toggles create genuine geometric
+      // combinations rather than cycling through one deletion at a time.
+      // Each variant preserves the observed source centerline and is admitted
+      // last so no unrelated retained geometry can be displaced.
+      if !index.alternatives.isEmpty {
+        var replaceable = ids.filter { index.alternatives[$0] != nil && origins[$0] != nil }
+        random.shuffle(&replaceable)
+        let toggles = mode == 5 ? min(4, replaceable.count) : min(1 + random.pick(3), replaceable.count)
+        for old in replaceable.prefix(toggles) {
+          guard let replacement = index.alternatives[old] else { continue }
+          let trial = index.compatible(ids.filter { $0 != old } + [replacement])
+          if trial.count == ids.count, trial.contains(replacement) {
+            ids = trial
+            origins[replacement] = origins[old]
+          }
+        }
+      }
+      guard retains(ids, root: bounds), !excluded.contains(ids), !sources.contains(where: { $0.lines == ids }),
+        !result.contains(where: { $0.lines == ids }) else { continue }
+      let childGenes = Set(ids.map(gene))
+      if requireCross && (onlyA.isDisjoint(with: childGenes) || onlyB.isDisjoint(with: childGenes)) { continue }
+      let used = Set(ids.compactMap { origins[$0] })
+      let known = sources
+      let parentIDs = known.map(\.id).filter { used.contains($0) }
+        .reduce(into: [UUID]()) { if !$0.contains($1) { $0.append($1) } }
+      guard !parentIDs.isEmpty else { continue }
+      let ancestry = known.filter { used.contains($0.id) }.flatMap { member in
+        anchors.contains(where: { $0.id == member.id }) ? [member.id] : (member.anchorIDs ?? [])
+      }
+      let genuineCross = crossing && !onlyA.isDisjoint(with: childGenes) && !onlyB.isDisjoint(with: childGenes)
+      var child = PopulationMember(id: UUID(), name: genuineCross ? "Cross" : "Variation", lines: ids,
+        parents: parentIDs, metrics: index.evaluate(ids))
+      let usedRoots = Set(ancestry + [root.id])
+      child.anchorIDs = anchors.map(\.id).filter(usedRoots.contains)
+      _ = try index.checkedPaths(for: child)
+      result.append(child)
+    }
+    return result
   }
 
   private mutating func pairs(_ study: PopulationStudy, from bases: [PopulationMember]) throws -> [PopulationMember] {
@@ -134,118 +458,6 @@ package struct PortraitEvolution {
       isReference: reference ? true : nil))
   }
 
-  /// Reproduction is closed over selected geometry. A spatial crossover chooses
-  /// one actual source for each line; mutation removes a small coherent patch.
-  /// Neither operation recruits a mark from the unselected pool.
-  private mutating func offspring(from parents: [PopulationMember], into output: inout [PopulationMember],
-    target: Int, coverSelected: Bool = false, crossing: Bool = true) throws {
-    guard !parents.isEmpty else { return }
-    let masks = parents.map { Set($0.lines) }
-    var attempts = 0
-    while output.count < target, attempts < 12 * target {
-      try Task.checkCancellation()
-      let covered = Set(output.flatMap(\.parents))
-      let missing = parents.indices.filter { coverSelected && !covered.contains(parents[$0].id) }
-      let a = missing.first ?? attempts % parents.count
-      let b = crossing ? (missing.dropFirst().first
-        ?? (parents.count == 1 ? a : (a + 1 + random.pick(parents.count - 1)) % parents.count)) : a
-      let mode = attempts % 4
-      let axis = 2 + random.pick(9)
-      let support = masks[a].union(masks[b]).sorted()
-      var origins = [Int: UUID]()
-      for id in support {
-        let line = index.lines[id]
-        let useA: Bool
-        switch mode {
-        case 0: useA = line.mark.region == .features
-        case 1: useA = line.mark.region != .face
-        case 2: useA = line.tile % 12 < axis
-        default: useA = line.tile / 12 < axis
-        }
-        let origin = useA ? a : b
-        if masks[origin].contains(id) { origins[id] = parents[origin].id }
-      }
-      var ids = origins.keys.sorted()
-      // A genuine cross can be evaluated intact. A single-parent child always
-      // changes its phenotype, and most crosses also explore local restraint.
-      if a == b || attempts % 3 != 0 { ids = thin(ids) }
-      if a != b { ids = index.compatible(ids) }
-      attempts += 1
-      guard !ids.isEmpty, !parents.contains(where: { $0.lines == ids }) else { continue }
-      let used = Set(ids.compactMap { origins[$0] })
-      guard missing.isEmpty || missing.contains(where: { used.contains(parents[$0].id) }) else { continue }
-      let ancestry = parents.map(\.id).filter(used.contains)
-      append(ids, to: &output, named: ancestry.count > 1 ? "Cross" : "Variation", parents: ancestry)
-    }
-    // Sparse support has few distinct nonempty subsets. Enumerate that bounded
-    // space instead of depending on lucky random removals or inventing marks.
-    for parent in parents where output.count < target && parent.lines.count <= 8 {
-      for bits in 1..<(1 << parent.lines.count) where output.count < target {
-        try Task.checkCancellation()
-        let ids = parent.lines.enumerated().compactMap { offset, id in bits & (1 << offset) != 0 ? id : nil }
-        if ids != parent.lines { append(ids, to: &output, named: "Variation", parents: [parent.id]) }
-      }
-    }
-    if coverSelected {
-      // If spatial masks cannot transmit a distinct contribution, retain the
-      // actual selected specimen. A claimed parent must supply real geometry.
-      let covered = Set(output.flatMap(\.parents))
-      for parent in parents where !covered.contains(parent.id) && output.count < target {
-        append(parent.lines, to: &output, named: "Parent", parents: [parent.id], reference: true)
-      }
-    }
-  }
-
-  private mutating func thin(_ ids: [Int]) -> [Int] {
-    guard ids.count > 1 else { return ids }
-    // Preserve a measured stroke in each occupied feature tile. Without this,
-    // a local mutation can erase an entire eye or the center of the mouth.
-    // Only choose from the parent's lines, even in a sparse region.
-    let anchors = index.featureAnchors(ids)
-    let free = ids.filter { !anchors.contains($0) }
-    let choices = free.isEmpty ? ids : free
-    let anchor = index.lines[choices[random.pick(choices.count)]]
-    let budget = min(ids.count - 1, max(1, Int(Double(ids.count) * random.value(0.025, 0.10))))
-    let local = choices.filter { index.lines[$0].mark.region == anchor.mark.region }.sorted { lhs, rhs in
-      let a = index.lines[lhs], b = index.lines[rhs]
-      let da = abs(a.tile % 12 - anchor.tile % 12) + abs(a.tile / 12 - anchor.tile / 12)
-      let db = abs(b.tile % 12 - anchor.tile % 12) + abs(b.tile / 12 - anchor.tile / 12)
-      if da != db { return da < db }
-      if a.mark.rank != b.mark.rank { return a.mark.rank > b.mark.rank }
-      return lhs < rhs
-    }
-    let removed = Set(local.prefix(budget))
-    return ids.filter { !removed.contains($0) }
-  }
-
-  /// The opted-in learned utility owns ranking. The fixed proxy breaks exact
-  /// utility ties, or supplies the ranking when no informative model is fitted.
-  /// No family quota can restore a style excluded by the human selection.
-  private mutating func optimize(_ initial: [PopulationMember], fixedRounds: Int, protected: UUID?, crossing: Bool = true) throws -> PopulationSearch {
-    var history = [initial]
-    for _ in 0..<max(0, min(5, fixedRounds)) {
-      let parents = history.last!
-      var evaluated = parents
-      try offspring(from: parents, into: &evaluated, target: 3 * count, crossing: crossing)
-      let ordered = evaluated.enumerated().sorted { lhs, rhs in
-        let a = preference?.selectionScore(lhs.element.metrics) ?? lhs.element.metrics.score
-        let b = preference?.selectionScore(rhs.element.metrics) ?? rhs.element.metrics.score
-        if a != b { return a > b }
-        if lhs.element.metrics.score != rhs.element.metrics.score {
-          return lhs.element.metrics.score > rhs.element.metrics.score
-        }
-        return lhs.offset < rhs.offset
-      }.map(\.element)
-      var selected = ordered.filter { $0.id == protected }
-      for member in ordered where selected.count < count {
-        if !selected.contains(where: { $0.id == member.id }) { selected.append(member) }
-      }
-      // Every child references only parents in the previous persisted step.
-      history.append(selected)
-    }
-    return .init(seed: seed, study: .styles, steps: history, preference: fixedRounds > 0 ? preference : nil)
-  }
-
   private struct Seeded {
     var state: UInt64
     mutating func next() -> UInt64 {
@@ -265,4 +477,11 @@ package struct PortraitEvolution {
       low + Double(next() >> 11) / 9007199254740992 * (high - low)
     }
   }
+}
+
+
+extension PopulationArtist {
+  /// Evidence-traced endpoint continuations belong to their original Flow
+  /// vocabulary; they are not an independently selected or foreign artist.
+  package var family: PopulationArtist { self == .continuation ? .flow : self }
 }

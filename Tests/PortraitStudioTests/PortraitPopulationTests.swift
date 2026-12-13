@@ -34,23 +34,29 @@ struct PortraitPopulationTests {
     #expect(try b.start(study: .styles).members.map(\.lines) == panel.members.map(\.lines))
     #expect(Set(panel.members.map(\.metrics.family)).isSubset(of: Set(PopulationArtist.active)))
     #expect(Set(panel.members.map(\.metrics.family)).count >= 3)
-    #expect(throws: PopulationError.self) { try a.evolve(parents: []) }
-    let parents = Array(panel.members.prefix(2))
-    let evolved = try a.evolve(parents: parents, rounds: 9)
+    #expect(throws: PopulationError.self) { try a.evolve(parents: [], incumbents: panel.members) }
+    let parents = Array(panel.members.prefix(2)), slot = panel.members.count - 1
+    let evolved = try a.evolve(parents: parents, rounds: 9, incumbents: panel.members, slot: slot, anchors: parents)
     #expect(evolved.steps.count == 6)
-    #expect(evolved.members.first?.lines == parents[0].lines)
-    let crossed = try #require(evolved.steps[0].first { $0.parents.count == 2 })
-    for parent in parents {
-      #expect(crossed.parents.contains(parent.id))
-      #expect(!Set(crossed.lines).isDisjoint(with: parent.lines))
+    #expect(evolved.steps[0][slot].lines != panel.members[slot].lines)
+    let crossed = evolved.steps[0][slot]
+    #expect(!crossed.parents.isEmpty)
+    #expect(Set(crossed.parents).isSubset(of: Set(parents.map(\.id))))
+    for id in crossed.parents {
+      let parent = try #require(parents.first { $0.id == id })
+      let inherited = Set(parent.lines + parent.lines.compactMap { index.alternatives[$0] })
+      #expect(!Set(crossed.lines).isDisjoint(with: inherited))
     }
     for step in evolved.steps {
       #expect(Set(step.map(\.lines)).count == step.count)
       #expect(step.allSatisfy { $0.valid(in: index) && $0.metrics.score.isFinite })
+      for i in step.indices where i != slot { #expect(step[i] == panel.members[i]) }
+      _ = try index.checkedPaths(for: step[slot])
     }
-    let single = try a.evolve(parents: [parents[0]])
-    #expect(single.members.allSatisfy { $0.parents == [parents[0].id] })
-    #expect(single.members.dropFirst().allSatisfy { $0.lines != parents[0].lines })
+    let single = try a.evolve(parents: [parents[0]], incumbents: panel.members, slot: slot, anchors: [parents[0]])
+    #expect(single.members[slot].parents == [parents[0].id])
+    #expect(single.members[slot].lines != parents[0].lines)
+
   }
 
   @Test("Paired controls change only the specified stroke class and never run hidden machine rounds")
@@ -95,7 +101,12 @@ struct PortraitPopulationTests {
     #expect(review.labels.values.allSatisfy { $0 == .reject })
     try review.apply(.init(.both, pair))
     #expect(try review.observations().count == 2)
-    #expect(review.labels.values.allSatisfy { $0 == .parent })
+    #expect(review.killed == Set(pair))
+    try review.apply(.init(.preferFirst, pair))
+    var restored = try JSONDecoder().decode(PopulationReview.self, from: JSONEncoder().encode(review))
+    #expect(restored.killed == Set(pair))
+    try restored.apply(.init(.clear, [pair[0]]))
+    #expect(restored.killed == Set([pair[1]]))
     #expect(throws: PopulationError.self) { try review.apply(.init(.parent, [UUID()])) }
     #expect(throws: PopulationError.self) { try review.apply(.init(.preferFirst, [pair[0], pair[0]])) }
   }
@@ -160,7 +171,7 @@ struct PortraitPopulationTests {
 }
 
 extension PortraitPopulationTests {
-  @Test("The clock breeds actual children, keeps one-parent support and never invents a vote")
+  @Test("Clock ticks replace one slot, preserve unpicked drawings and never invent votes")
   @MainActor func playback() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -171,21 +182,25 @@ extension PortraitPopulationTests {
     state.options = .init(cropToFace: false, removeBackground: false)
     await model.generatePopulation(seed: 47)
     let start = try #require(state.current)
-    let selected = try #require(state.members.max { $0.lines.count < $1.lines.count })
-    try #require(selected.lines.count > 3)
-    model.startEvolution()
-    #expect(state.clock == nil)
-    await model.judgePopulation(.parent, targets: [selected.id])
+    let store = try #require(model.store)
     state.seconds = 0
     model.startEvolution()
     await state.clock?.value
     let first = try #require(state.current)
     try #require(first.summary.previous == start.summary.id)
-    #expect(first.summary.breeders == [selected.id])
     #expect(first.summary.automatic == false)
-    #expect(first.search.members.first?.lines == selected.lines)
-    #expect(state.canContinue && !state.playing && state.runStep == 1)
+    #expect(first.summary.selectionModel == "Random mates")
+    #expect(first.search.lineage?.slot == 0)
+    #expect(first.search.lineage?.reserve == [start.search.members[0]])
+    #expect(first.search.lineage?.eligibleIDs.count == start.search.members.count + 1)
+    #expect(first.search.members[0].id != start.search.members[0].id)
+    #expect(Array(first.search.members.dropFirst()) == Array(start.search.members.dropFirst()))
+    #expect(first.search.members[0].lines.count > 1)
+    #expect(first.summary.breeders?.count == 2)
+    #expect(Set(first.summary.breeders ?? []).isSubset(of: Set(start.search.members.map(\.id))))
     #expect(first.review.events.isEmpty)
+    #expect(state.canContinue && !state.playing && state.runStep == 1)
+
     state.seconds = 1
     state.usePreference = true
     model.startEvolution { _ in try await Task.sleep(for: .seconds(60)) }
@@ -197,24 +212,313 @@ extension PortraitPopulationTests {
     state.pause()
     await clock.value
     let second = try #require(state.current)
-    #expect(second.summary.previous == first.summary.id)
+    try #require(second.summary.previous == first.summary.id)
     #expect(second.summary.automatic == true)
-    #expect(second.summary.breeders?.count == 1)
-    #expect(second.summary.selectionModel == "Local preference")
-    #expect(second.search.breederPreference?.count == 1)
-    #expect(second.search.members.allSatisfy { Set($0.lines).isStrictSubset(of: Set(selected.lines)) })
+    #expect(second.summary.selectionModel == "Random mates")
+    #expect(second.search.lineage?.slot == 1)
+    #expect(second.search.members[0] == first.search.members[0])
+    #expect(second.search.members[1].id != first.search.members[1].id)
+    #expect(Array(second.search.members.dropFirst(2)) == Array(first.search.members.dropFirst(2)))
+    #expect(second.search.members[1].lines.count > 1)
+    #expect(Set(second.summary.breeders ?? []).isSubset(of: Set(first.search.lineage?.eligibleIDs ?? [])))
+    #expect(second.search.lineage?.reserve == Array(start.search.members.prefix(2)))
+    #expect(second.search.lineage?.eligibleIDs.count == start.search.members.count + 2)
     #expect(second.review.events.isEmpty)
     #expect(state.canContinue && !state.playing && state.runStep == 2)
-    await model.judgePopulation(.reject, targets: [second.search.members[0].id])
-    #expect(!state.canContinue)
-    #expect(await model.openPopulation(start.summary.id, photo: start.summary.photo))
-    #expect(state.parentIDs == [selected.id])
+    #expect(try await store.populationPreference().count == 0)
+
+    let killed = second.search.members[4].id
+    await model.judgePopulation(.reject, targets: [killed])
+    #expect(!state.playing)
+    #expect(state.current?.search.lineage?.slot == 1)
+    state.seconds = 0
     model.startEvolution()
-    let pending = state.clock
-    model.stage = .fit
-    await pending?.value
-    #expect(!state.playing && !state.canContinue && state.selectedID == start.summary.id)
+    await state.clock?.value
+    let third = try #require(state.current)
+    #expect(third.search.lineage?.slot == 2)
+    #expect(third.search.members[2].id != second.search.members[2].id)
+    #expect(third.search.members.enumerated().allSatisfy { slot, member in
+      slot == 2 || member == second.search.members[slot]
+    })
+    #expect(!(third.summary.breeders ?? []).contains(killed))
+    #expect(third.review.events.isEmpty)
+    #expect(try await store.populationPreference().count == 1)
+    await model.judgePopulation(.clear, targets: [killed])
+    #expect(state.review?.labels[killed] == nil)
+    #expect(state.current?.search.lineage?.slot == 2)
     #expect(await model.shutdown())
+  }
+
+  @Test("Restored three-drawing history wraps in order and keeps untouched saved links")
+  @MainActor func restoredPlayback() async throws {
+    let directory = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    await model.open()
+    await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Three slots")
+    model.population.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 47)
+    let source = try #require(model.population.current)
+    let store = try #require(model.store)
+    let fixture = try await threeMemberHistory(source, store: store)
+    model.population.remember(fixture.summary)
+    try #require(await model.openPopulation(fixture.summary.id, photo: fixture.summary.photo))
+    let savedID = fixture.search.members[2].id
+    let saved = try #require(await model.savePopulationMember(savedID))
+    model.population.seconds = 0
+    model.startEvolution()
+    await model.population.clock?.value
+    let first = try #require(model.population.current)
+    #expect(first.search.lineage?.slot == 0)
+    #expect(first.review.events.isEmpty)
+    #expect(await model.savePopulationMember(savedID) == saved)
+    #expect(try await store.populationPreference().count == 0)
+    #expect(await model.shutdown())
+
+    let reopened = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    await reopened.open()
+    try #require(await reopened.openPopulation(first.summary.id, photo: first.summary.photo))
+    #expect(reopened.population.members == first.search.members)
+    #expect(reopened.population.current?.search.lineage?.slot == 0)
+    #expect(reopened.population.current?.search.lineage?.reserve == [fixture.search.members[0]])
+    #expect(await reopened.savePopulationMember(savedID) == saved)
+    reopened.population.seconds = 0
+    var previous = first
+    for (turn, slot) in [1, 2, 0].enumerated() {
+      reopened.startEvolution()
+      await reopened.population.clock?.value
+      let next = try #require(reopened.population.current)
+      try #require(next.summary.previous == previous.summary.id)
+      #expect(next.search.members.count == 3)
+      #expect(next.search.lineage?.slot == slot)
+      #expect(next.search.lineage?.reserve.count == turn + 2)
+      #expect(next.search.lineage?.eligibleIDs.count == turn + 5)
+      #expect(Set(next.summary.breeders ?? []).isSubset(of: Set(previous.search.lineage?.eligibleIDs ?? [])))
+      #expect(next.search.members[slot].id != previous.search.members[slot].id)
+      #expect(next.search.members[slot].lines.count > 1)
+      #expect(next.search.members.enumerated().allSatisfy { offset, member in
+        offset == slot || member == previous.search.members[offset]
+      })
+      #expect(next.review.events.isEmpty)
+      if slot == 1 { #expect(await reopened.savePopulationMember(savedID) == saved) }
+      previous = next
+    }
+    let restoredStore = try #require(reopened.store)
+    #expect(try await restoredStore.populationPreference().count == 0)
+    #expect(try await restoredStore.library.drawings(in: .photo(source.summary.photo)).entries.count == 1)
+    #expect(await reopened.shutdown())
+  }
+
+  @Test("One survivor breeds alone and remains comparable after its slot is replaced")
+  @MainActor func loneSurvivorComparison() async throws {
+    let directory = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    await model.open()
+    await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Survivor")
+    model.population.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 47)
+    let initial = try #require(model.population.current)
+    let anchor = initial.search.members[0]
+    for member in initial.search.members.dropFirst() {
+      await model.judgePopulation(.reject, targets: [member.id])
+    }
+    model.population.seconds = 0
+    model.startEvolution()
+    await model.population.clock?.value
+    let child = try #require(model.population.current)
+    #expect(child.summary.selectionModel == "Single survivor")
+    #expect(child.summary.breeders == [anchor.id])
+    #expect(child.search.lineage?.anchors.first == anchor)
+    #expect(!child.search.members.contains { $0.id == anchor.id })
+    #expect(child.search.members[0].parents == [anchor.id])
+    #expect(child.search.members[0].lines.count > 1)
+    #expect(child.review.events.isEmpty)
+    #expect(child.search.lineage?.reserve == [anchor])
+    await model.judgePopulation(.reject, targets: [child.search.members[0].id])
+    #expect(model.population.selectedID == child.summary.id)
+    #expect(await model.shutdown())
+    model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    await model.open()
+    try #require(await model.openPopulation(child.summary.id, photo: child.summary.photo))
+    model.population.seconds = 0
+    model.startEvolution()
+    await model.population.clock?.value
+    let next = try #require(model.population.current)
+    #expect(next.search.lineage?.slot == 1)
+    #expect(next.summary.selectionModel == "Single survivor")
+    #expect(next.summary.breeders == [anchor.id])
+    #expect(next.search.members[1].parents == [anchor.id])
+    #expect(next.search.lineage?.reserve == [anchor])
+    #expect(next.review.events.isEmpty)
+    await model.judgePopulation(.preferFirst, targets: [anchor.id, next.search.members[1].id])
+    #expect(model.population.review?.events.last?.targets == [anchor.id, next.search.members[1].id])
+    #expect(model.population.review?.events.last?.vote == .preferFirst)
+    let store = try #require(model.store)
+    #expect(try await store.populationPreference().count == initial.search.members.count + 1)
+    #expect(await model.shutdown())
+  }
+
+  @Test("Exhausted saved history migrates one slot and killing the last migrant immediately restarts it")
+  @MainActor func migration() async throws {
+    let directory = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    await model.open()
+    await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Migration")
+    model.population.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 47)
+    let source = try #require(model.population.current)
+    let store = try #require(model.store)
+    let fixture = try await threeMemberHistory(source, store: store, rejectingAll: true)
+    model.population.remember(fixture.summary)
+    try #require(await model.openPopulation(fixture.summary.id, photo: fixture.summary.photo))
+    model.population.seconds = 0
+    model.startEvolution()
+    await model.population.clock?.value
+    let first = try #require(model.population.current)
+    try #require(first.summary.id != fixture.summary.id)
+    #expect(first.search.lineage?.slot == 0)
+    #expect(first.search.lineage?.migrated == true)
+    #expect(first.summary.selectionModel == "Migration")
+    #expect(first.search.members[0].parents.isEmpty)
+    #expect(first.search.members[0].lines.count > 1)
+    #expect(Array(first.search.members.dropFirst()) == Array(fixture.search.members.dropFirst()))
+    #expect(first.search.lineage?.eligibleIDs == [first.search.members[0].id])
+    #expect(first.review.events.isEmpty)
+    #expect(try await store.populationPreference().count == 3)
+
+    await model.judgePopulation(.reject, targets: [first.search.members[0].id])
+    let migrant = try #require(model.population.current)
+    try #require(migrant.summary.previous == first.summary.id)
+    #expect(migrant.search.lineage?.slot == 1)
+    #expect(migrant.search.lineage?.migrated == true)
+    #expect(migrant.search.lineage?.eligibleIDs == [migrant.search.members[1].id])
+    #expect(migrant.search.members[0] == first.search.members[0])
+    #expect(migrant.search.members[2] == first.search.members[2])
+    #expect(migrant.review.events.isEmpty)
+    #expect(!model.population.playing)
+    #expect(try await store.populationPreference().count == 4)
+    model.startEvolution()
+    await model.population.clock?.value
+    let next = try #require(model.population.current)
+    #expect(next.search.lineage?.slot == 2)
+    #expect(next.summary.selectionModel == "Single survivor")
+    #expect(next.summary.breeders == [migrant.search.members[1].id])
+    #expect(next.search.members[2].lines.count > 1)
+    #expect(next.review.events.isEmpty)
+    #expect(try await store.populationPreference().count == 4)
+    #expect(await model.shutdown())
+  }
+
+  @Test("Growing history shares full reserve blocks and restores the exact ordered roster")
+  @MainActor func sharedReserveHistory() async throws {
+    let directory = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    await model.open()
+    await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Shared roster")
+    model.population.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 47)
+    let source = try #require(model.population.current)
+    let store = try #require(model.store)
+    let members = Array(source.search.members.prefix(3))
+    var reserve = (0..<65).map { ordinal in
+      let template = members[ordinal % members.count]
+      return PopulationMember(id: UUID(), name: "Reserve \(ordinal)", lines: template.lines,
+        parents: [template.id], metrics: template.metrics)
+    }
+    func rosterRecord(_ roster: [PopulationMember], previous: PopulationRecord) -> PopulationRecord {
+      let id = UUID()
+      let summary = PopulationSummary(id: id, photo: source.summary.photo, title: "Growing roster",
+        previous: previous.summary.id, createdAt: Date(), options: source.summary.options,
+        depth: previous.summary.depth + 1, root: source.summary.root, memberCount: members.count)
+      var search = PopulationSearch(seed: 47, study: source.search.study, steps: [members])
+      search.lineage = .init(slot: 0, anchors: [members[0]], eligibleIDs: (members + roster).map(\.id),
+        migrated: false, sparseChoices: 0, reserve: roster)
+      return PopulationRecord(summary: summary, pool: source.pool, index: source.index,
+        poolDigest: source.poolDigest, search: search, decisionIDs: [],
+        review: PopulationReview(round: id, search: search, previous: nil))
+    }
+    let first = rosterRecord(reserve, previous: source)
+    try await store.publishPopulation(first, newPool: nil)
+    // Replaying a completed publication must survive verified-asset reuse.
+    try await store.publishPopulation(first, newPool: nil)
+    let firstRow = try #require(try await store.library.record(
+      .init(kind: "adaptiveplotter.portrait-population/1", id: first.summary.id)))
+    #expect(firstRow.assets.count == 4)
+    let firstCompact = try JSONDecoder().decode(PopulationSearch.self,
+      from: await store.library.asset(firstRow.assets[1]))
+    #expect(firstCompact.lineage?.reserve == Array(reserve.suffix(1)))
+    #expect(try await store.population(first.summary).search.lineage?.reserve == reserve)
+
+    reserve.append(PopulationMember(id: UUID(), name: "Reserve 65", lines: members[0].lines,
+      parents: [members[0].id], metrics: members[0].metrics))
+    let second = rosterRecord(reserve, previous: first)
+    let beforeReuse = await store.library.assetReuseStatistics()
+    try await store.publishPopulation(second, newPool: nil)
+    let afterReuse = await store.library.assetReuseStatistics()
+    #expect(afterReuse.cacheHits + afterReuse.verificationPasses
+      >= beforeReuse.cacheHits + beforeReuse.verificationPasses + 2)
+    let secondRow = try #require(try await store.library.record(
+      .init(kind: "adaptiveplotter.portrait-population/1", id: second.summary.id)))
+    #expect(Array(secondRow.assets.dropFirst(2)) == Array(firstRow.assets.dropFirst(2)))
+    #expect(try await store.population(second.summary).search.lineage?.reserve == reserve)
+
+    // Exercise the storage boundary with a malformed block ordinal, keeping
+    // the content digest and Library references valid for the altered bytes.
+    struct Block: Codable { let ordinal: Int; let members: [PopulationMember] }
+    struct Manifest: Codable {
+      let summary: PopulationSummary
+      let pool: ExchangeDigest
+      let search: ExchangeDigest
+      let decisionIDs: [UUID]
+      let reserveBlocks: [ExchangeDigest]
+    }
+    let manifest = try JSONDecoder().decode(Manifest.self, from: secondRow.payload)
+    let badBlock = try FlowPortfolioStore.populationAsset(Block(ordinal: 1, members: Array(reserve.prefix(32))))
+    let badDigests = [badBlock.descriptor.asset.object] + Array(manifest.reserveBlocks.dropFirst())
+    let badManifest = Manifest(summary: manifest.summary, pool: manifest.pool, search: manifest.search,
+      decisionIDs: manifest.decisionIDs, reserveBlocks: badDigests)
+    let badRow = DrawingLibraryRecord(kind: secondRow.kind, id: secondRow.id,
+      payload: try JSONEncoder().encode(badManifest), photos: secondRow.photos,
+      assets: [manifest.pool, manifest.search] + badDigests)
+    try await store.library.commitRecords([badRow], assets: [badBlock])
+    await #expect(throws: PopulationError.self) { try await store.population(second.summary) }
+    try await store.library.commitRecords([secondRow])
+
+    var duplicate = reserve
+    duplicate[64] = duplicate[0]
+    let invalid = rosterRecord(duplicate, previous: second)
+    try await store.publishPopulation(invalid, newPool: nil)
+    await #expect(throws: PopulationError.self) { try await store.population(invalid.summary) }
+    #expect(await model.shutdown())
+
+    let reopened = FlowAuthoringModel(directory: directory, purpose: .validationFixture)
+    await reopened.open()
+    try #require(await reopened.openPopulation(second.summary.id, photo: second.summary.photo))
+    #expect(reopened.population.current?.search.lineage?.reserve == reserve)
+    #expect(reopened.population.current?.search.population == members + reserve)
+    #expect(reopened.population.review?.events.isEmpty == true)
+    #expect(await reopened.shutdown())
+  }
+
+  @MainActor private func threeMemberHistory(_ source: PopulationRecord, store: FlowPortfolioStore,
+    rejectingAll: Bool = false) async throws -> PopulationRecord {
+    let members = Array(source.search.members.prefix(3))
+    let id = UUID()
+    let summary = PopulationSummary(id: id, photo: source.summary.photo, title: "Three-slot history",
+      previous: source.summary.id, createdAt: Date(), options: source.summary.options,
+      depth: source.summary.depth + 1, root: source.summary.root, memberCount: members.count)
+    var review = PopulationReview(round: id, members: members)
+    if rejectingAll {
+      for member in members { try review.apply(.init(.reject, [member.id])) }
+    }
+    let search = PopulationSearch(seed: source.search.seed, study: source.search.study, steps: [members])
+    let record = PopulationRecord(summary: summary, pool: source.pool, index: source.index,
+      poolDigest: source.poolDigest, search: search, decisionIDs: [], review: review)
+    try await store.publishPopulation(record, newPool: nil)
+    return record
   }
 
   @Test("Independent comparisons survive, corrected pairs and direct reversals supersede stale labels")

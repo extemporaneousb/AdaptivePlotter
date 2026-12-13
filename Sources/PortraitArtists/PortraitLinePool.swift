@@ -11,12 +11,15 @@ package struct PortraitLinePool: Codable, Sendable {
   package let fieldWidth: Double?
   package var isHistorical: Bool { fieldWidth == nil }
 
-  package init(raster: PortraitRaster, width: Double = 0.4) throws {
+  package init(raster: PortraitRaster, width: Double = 0.4, study: PopulationStudy = .styles,
+    extending existing: PopulationMarkBank? = nil, model: [[CGPoint]]? = nil) throws {
     guard width.isFinite, width > 0 else { throw PopulationError.invalidHistory }
     fieldWidth = width
     self.raster = raster
-    bank = try PopulationMarkBank(raster: raster, width: width)
-    order = PopulationArtist.active
+    bank = try PopulationMarkBank(raster: raster, width: width, study: study, extending: existing,
+      model: model, includeContinuations: true)
+    let available = bank.layers.keys
+    order = PopulationArtist.allCases.filter { available.contains($0) }
   }
 
   package func indexed() throws -> PopulationIndex {
@@ -32,11 +35,11 @@ package enum PopulationError: LocalizedError {
   case noLines, invalidHistory, noParent, noFace, noVariation, archived
   package var errorDescription: String? {
     switch self {
-    case .noVariation: "These strokes can't produce two distinct variations. Pick a drawing with more lines or add another parent."
+    case .noVariation: "No distinct drawing passed the stroke and structure checks. Retry Step, undo a kill, or start a different study or crop."
     case .archived: "This earlier study is available for review. Start a new population from its crop to use checked strokes."
     case .noLines: "Too few distinct marks for a population. Try a larger crop or include the background."
     case .invalidHistory: "The saved population does not match its line pool or source photo."
-    case .noParent: "Choose at least one parent to evolve this generation."
+    case .noParent: "No surviving source was available. Retry Step to check for migration."
     case .noFace: "This crop has no usable face regions. Try a wider crop or choose Mark styles."
     }
   }
@@ -64,6 +67,7 @@ package struct PopulationIndex: Sendable {
   let penWidth: Double
   let historical: Bool
   private let conflicts: [[Int]]?
+  let alternatives: [Int: Int]
 
   init(pool: PortraitLinePool) throws {
     aspect = pool.raster.sourceCropExtent?.aspectRatio ?? Double(pool.raster.width) / Double(pool.raster.height)
@@ -100,6 +104,15 @@ package struct PopulationIndex: Sendable {
     }
     guard all.count >= 2 else { throw PopulationError.noLines }
     lines = all
+    var alternatives = [Int: Int]()
+    for id in all.indices where all[id].artist == .continuation {
+      guard pool.order.first == .flow, let source = all[id].mark.continuationOf,
+        all.indices.contains(source), all[source].artist == .flow, alternatives[source] == nil
+      else { throw PopulationError.invalidHistory }
+      alternatives[source] = id
+      alternatives[id] = source
+    }
+    self.alternatives = alternatives
     occupied = Set(all.flatMap { $0.footprint.map(\.cell) }).count
     featureCells = Set(all.filter { $0.mark.region == .features }.flatMap { $0.footprint.map(\.cell) }).count
     conflicts = historical ? nil : try? PopulationGeometry.conflicts(all.map { $0.mark.points },
@@ -170,8 +183,9 @@ package struct PopulationIndex: Sendable {
       let weight = line.length
       straight += line.straightness * weight
       vertical += line.vertical * weight
-      weights[line.artist, default: 0] += weight
-      parts[line.artist.rawValue + "." + m.region.rawValue, default: 0] += weight
+      let artist: PopulationArtist = line.artist == .continuation ? .flow : line.artist
+      weights[artist, default: 0] += weight
+      parts[artist.rawValue + "." + m.region.rawValue, default: 0] += weight
       ink += weight
       salience += m.salience * weight
       for (cell, length) in line.footprint {
@@ -225,6 +239,8 @@ package struct PopulationMember: Codable, Identifiable, Equatable, Sendable {
   package let parents: [UUID]
   package let metrics: PopulationMetrics
   package var isReference: Bool? = nil
+  /// Founder identities survive a slot replacement, including across app restarts.
+  package var anchorIDs: [UUID]? = nil
   package func valid(in index: PopulationIndex) -> Bool {
     !lines.isEmpty && lines.count == metrics.lifts && lines.first! >= 0
       && lines.last! < index.lines.count && zip(lines, lines.dropFirst()).allSatisfy(<)
@@ -232,10 +248,13 @@ package struct PopulationMember: Codable, Identifiable, Equatable, Sendable {
 }
 
 package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
-  case styles, restraint, accents
+  case styles, flowVariants, models, restraint, accents
+  package var paired: Bool { self == .restraint || self == .accents }
   package var title: String {
     switch self {
     case .styles: "Mark styles"
+    case .flowVariants: "Flow variants"
+    case .models: "Model studies"
     case .restraint: "Facial detail"
     case .accents: "Feature lines"
     }
@@ -243,6 +262,8 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
   package var question: String {
     switch self {
     case .styles: "Which marks carry the likeness?"
+    case .flowVariants: "Compare structural Flow, alternate tracing, feature accents and independent scene detail."
+    case .models: "Compare local SwiftSketch curves with observed outlines, structural Flow and combined drawings. First inference can take minutes."
     case .restraint: "Can we leave the cheeks quiet? Compare fewer and more strokes classified as facial shading."
     case .accents: "Do observed Flow lines help? Swap only the strokes tagged as facial features."
     }
@@ -257,5 +278,30 @@ package struct PopulationSearch: Codable, Sendable {
   package let steps: [[PopulationMember]]
   package var preference: PortraitPreference? = nil
   package var breederPreference: PortraitPreference? = nil
+  package var lineage: PopulationLineage? = nil
+  package var additionalFounders: [PopulationMember]? = nil
   package var members: [PopulationMember] { steps.last ?? [] }
+  package var reserve: [PopulationMember] { lineage?.reserve ?? additionalFounders ?? [] }
+  package var population: [PopulationMember] { members + reserve }
+}
+
+/// A single stable grid position changes per turn. The roots are frozen,
+/// so automatic selection cannot quietly lower its own structural baseline.
+package struct PopulationLineage: Codable, Sendable {
+  package let slot: Int
+  package let anchors: [PopulationMember]
+  package let eligibleIDs: [UUID]
+  package let migrated: Bool
+  package let sparseChoices: Int
+  package var reserve: [PopulationMember]
+
+  package init(slot: Int, anchors: [PopulationMember], eligibleIDs: [UUID], migrated: Bool, sparseChoices: Int,
+    reserve: [PopulationMember] = []) {
+    self.slot = slot
+    self.anchors = anchors
+    self.eligibleIDs = eligibleIDs
+    self.migrated = migrated
+    self.sparseChoices = sparseChoices
+    self.reserve = reserve
+  }
 }
