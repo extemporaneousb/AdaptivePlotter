@@ -77,7 +77,8 @@ class TraceTests(unittest.TestCase):
 
     def test_panel_events_distinguish_resampling_from_votes_and_births(self):
         initial = event("panel", ROOT, distinctStrokes=22, resampled=False)
-        rotated = dict(initial, resampled=True, targets=[RIGHT, LEFT])
+        rotated = dict(initial, resampled=True, targets=[RIGHT, LEFT], drawings=[
+            dict(id=RIGHT, strokes=19, family="A"), dict(id=LEFT, strokes=9, family="B")])
         result = self.summarize([generation(ROOT), initial, rotated,
                                  dict(rotated, targets=[LEFT, LEFT])], status=1)
         self.assertEqual(len(result["issues"]), 1)
@@ -86,6 +87,9 @@ class TraceTests(unittest.TestCase):
         row, = run["trajectory"]
         self.assertEqual(row["distinctStrokes"], 28)
         self.assertEqual([panel["distinctStrokes"] for panel in row["panels"]], [22, 22])
+        self.assertNotIn("maxStrokes", row["panels"][0])
+        latest = row["panels"][1]
+        self.assertEqual((latest["meanStrokes"], latest["maxStrokes"], latest["families"]), (14, 19, 2))
         self.assertEqual(row["panels"][0]["drawingIDs"], row["panels"][1]["drawingIDs"][::-1])
 
     def test_partial_runs_do_not_invent_associations(self):

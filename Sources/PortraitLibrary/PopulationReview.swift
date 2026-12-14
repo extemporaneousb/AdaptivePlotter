@@ -227,6 +227,17 @@ package struct PopulationReview: Codable, Sendable {
     return result
   }
 
+  /// A bulk confirmation may only add fresh evidence. A comparison loser
+  /// can still be on screen with no direct label. Marking it positive would
+  /// silently supersede the explicit preference.
+  package var judged: Set<UUID> {
+    var result = Set(labels.keys)
+    for vote in Self.effectiveVotes(events) {
+      if case let .preference(winner, loser) = vote { result.formUnion([winner, loser]) }
+    }
+    return result
+  }
+
   package var killed: Set<UUID> { Set(labels.compactMap { $0.value == .reject ? $0.key : nil }) }
 
   /// At most one vote toward a lower structural baseline per human-reviewed

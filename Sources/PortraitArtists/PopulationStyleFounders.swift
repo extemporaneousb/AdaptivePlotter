@@ -5,6 +5,7 @@ extension PortraitEvolution {
 
   package mutating func start(study: PopulationStudy, rounds: Int = 0) throws -> PopulationSearch {
     guard !index.historical else { throw PopulationError.archived }
+    if study == .audition { return try audition() }
     if !study.supportingStudies.isEmpty {
       return try scoreFounders(index.studyFounders(study), study: study, rounds: rounds)
     }

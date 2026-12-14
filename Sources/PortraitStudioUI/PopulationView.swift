@@ -156,7 +156,10 @@ struct PopulationView: View {
               .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
           }.padding(2)
         }
-        if workspace.study.paired {
+        if workspace.study == .audition {
+          Label("Starts unscored. Review several panels before you press Evolve.", systemImage: "square.grid.3x2")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if workspace.study.paired {
           Label("Matched pairs keep the other strokes fixed. Automatic selection is off.", systemImage: "rectangle.split.2x1")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else {
@@ -218,7 +221,7 @@ struct PopulationView: View {
           let model = search.preference ?? search.breederPreference
           let score = model?.selectionScore(member.metrics) ?? member.metrics.score
           Text((model?.isTrained == true ? "Learned score " : "Fixed score ") + score.formatted(.number.precision(.fractionLength(3))))
-            .help("A diagnostic score; used to rank variations when scored rounds are enabled. Sources are sampled randomly from survivors.")
+            .help("Score at creation. Open Fitness to see how the current model ranks survivors.")
         }
       }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
       specimen(sheet, member: member, large: true)
@@ -237,7 +240,8 @@ struct PopulationView: View {
         }
         Spacer()
         if !sheet.record.pool.isHistorical && (workspace.playing || workspace.canContinue) {
-          Text("Step \(workspace.runStep) / \(workspace.runLimit)").font(.callout.monospacedDigit())
+          Text(workspace.playing ? "Step \(workspace.runStep) / \(workspace.runLimit)" : "Paused at step \(workspace.runStep)")
+            .font(.callout.monospacedDigit())
         }
       }
       if sheet.record.summary.options.removeBackground, sheet.record.pool.raster.personMask?.status != .applied {
@@ -352,7 +356,7 @@ struct PopulationView: View {
         Button("Kill", systemImage: "xmark") {
           judge(.reject, member.id, in: sheet.record.summary.id)
         }.help("Remove this drawing from the gallery and breeding. Undo in Removed.")
-          .disabled(model.isBusy || sheet.record.pool.isHistorical)
+          .disabled(!model.canRejectPopulationMember(member.id))
           .accessibilityIdentifier("population.reject.\(identifier)")
         Spacer()
         Button(saved ? "Open" : "Save", systemImage: saved ? "arrow.up.right" : "square.and.arrow.down") {
@@ -395,9 +399,19 @@ struct PopulationView: View {
   }
 
   private func judge(_ vote: PopulationVote, _ id: UUID, in round: UUID) {
-    performIfCurrent(round: round) {
-      guard (workspace.review?.killed.contains(id) == true) == (vote == .clear) else { return }
-      await model.judgePopulation(vote, targets: [id])
+    if vote == .reject, let run = workspace.liveRun {
+      // An admitted birth may displace a clicked card before this task
+      // starts. Follow the immutable ID for one tick of this run only.
+      Task {
+        guard workspace.liveRun === run, workspace.selectedID == round ||
+          workspace.current?.summary.previous == round else { return }
+        await model.judgePopulation(.reject, targets: [id])
+      }
+    } else {
+      performIfCurrent(round: round) {
+        guard (workspace.review?.killed.contains(id) == true) == (vote == .clear) else { return }
+        await model.judgePopulation(vote, targets: [id])
+      }
     }
   }
 

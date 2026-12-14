@@ -115,7 +115,8 @@ struct PopulationPairReview<Preview: View>: View {
     if pair.controlled { kind = "Controlled pair" }
     else if sheet.record.search.study.paired { kind = "Free comparison" }
     else if PopulationComparison.matched(pair.a, pair.b) { kind = "Similar style and stroke count" }
-    else { kind = "Free comparison" }
+    else if pair.a.metrics.family == pair.b.metrics.family { kind = "Same style · different detail" }
+    else { kind = "Different styles" }
     return kind + (model.population.trainingExcluded
       ? " · Saved choices are excluded from training" : " · A / B to choose, Space to skip, H to hold")
   }
@@ -160,6 +161,8 @@ struct PopulationPairReview<Preview: View>: View {
           .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.secondary.opacity(0.25)) }
         HStack {
           Text(side).font(.title3.weight(.semibold))
+          Text(member.parents.isEmpty ? member.name : member.metrics.family.title).lineLimit(1)
+          Spacer()
           Text("\(member.lines.count) strokes").monospacedDigit().foregroundStyle(.secondary)
         }
       }

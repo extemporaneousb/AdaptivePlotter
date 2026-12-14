@@ -63,16 +63,21 @@ package final class PopulationWorkspace {
   package var memberCounts: [UUID: Int] = [:]
   var seconds = 3
   var runStep = 0
-  var runLimit: Int { 12 * (adaptive ? max(1, displayedRounds) : 1) }
+  // Killing a previous winner can retire several comparisons. Use the revised
+  // fit for the next birth, but honor the budget set when playback started.
+  var runLimit: Int { playback?.limit ?? (12 * (adaptive ? max(1, displayedRounds) : 1)) }
   var clock: Task<Void, Never>?
-  var clockID: UUID?
-  var playing: Bool { clockID != nil }
+  var playback: PopulationPlayback?
+  var clockID: UUID? { playback?.id }
+  var playing: Bool { playback != nil }
+  var liveRun: PopulationPlayback? { playback?.singleStep == false ? playback : nil }
   var canContinue: Bool { sheet?.record.search.lineage != nil && !playing }
 
   func pause() {
     if playing { working?.cancel() }
-    clockID = nil
     clock?.cancel()
+    playback?.cancel()
+    playback = nil
     clock = nil
   }
 
@@ -86,6 +91,16 @@ package final class PopulationWorkspace {
   func refreshTraining(from store: FlowPortfolioStore, photo: PhotoRef?) async {
     let request = UUID()
     trainingRequest = request
+    // Never show a previous portrait's fit or use its playback budget
+    // while the selected Photo's review records are still loading.
+    if trainingPhoto != photo || photo == nil {
+      trainingPhoto = nil
+      trainingExcluded = false
+      training = nil
+      reviewedPairs = []
+      trainingIssue = nil
+    }
+    guard let photo else { return }
     do {
       let snapshot = try await store.populationTraining(for: photo)
       guard request == trainingRequest, !Task.isCancelled else { return }
@@ -156,7 +171,7 @@ package final class PopulationWorkspace {
     sheet = next
     review = next.record.review
     gallery.display(next.record.search, killed: next.record.pool.isHistorical ? [] : next.record.review.killed,
-      continuing: continuing)
+      continuing: continuing, vacancy: continuing ? liveRun?.nextVacancy() : nil)
     options = next.record.summary.options
     study = next.record.search.study
     remember(next.record.summary)
@@ -187,10 +202,11 @@ extension PortraitAuthoringModel {
     if evolving && parent == nil { return }
     let width = strokeStyle.nominalLineWidth
     let options = population.options, study = population.study, rounds = population.requestedRounds
+    let visible = population.gallery.panel.map(\.id)
     let worker = population.worker, learn = population.adaptive || population.usePreference
     await runPopulation(photo: photo, clockID: clockID, followingBirth: evolving, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
       try await worker.population(photo: photo, data: data, options: options, study: study,
-        rounds: rounds, learn: learn, parent: parent, store: store, seed: seed, width: width, automatic: automatic)
+        rounds: rounds, learn: learn, parent: parent, store: store, seed: seed, width: width, automatic: automatic, visibleIDs: visible)
     }
   }
 
@@ -242,27 +258,64 @@ extension PortraitAuthoringModel {
     return published && current()
   }
 
+  func canRejectPopulationMember(_ id: UUID) -> Bool {
+    guard acceptsChanges, !needsRecovery, stage == .explore, let sheet = population.sheet,
+      sheet.record.summary.photo == currentPhotoRef, !sheet.record.pool.isHistorical,
+      population.review?.killed.contains(id) == false else { return false }
+    if let live = population.liveRun { return !live.pending.contains(id) }
+    return !isBusy
+  }
+
   package func judgePopulation(_ vote: PopulationVote, targets: [UUID]) async {
-    guard acceptsChanges, !needsRecovery, !isBusy, let store, let record = population.current,
+    let live = vote == .reject ? population.liveRun : nil
+    guard acceptsChanges, !needsRecovery, !isBusy || live != nil, let store, let record = population.current,
       stage == .explore, record.summary.photo == currentPhotoRef, !record.pool.isHistorical, vote != .save,
       targets.count == vote.targetCount,
       Set(targets).count == targets.count,
       targets.allSatisfy({ id in record.search.reviewable.contains { $0.id == id } }) else { return }
-    population.pause()
     let killed = record.review.killed
     if vote == .reject || vote == .neither {
       guard targets.allSatisfy({ id in record.search.population.contains { $0.id == id } }) else { return }
     }
     guard vote == .clear || Set(targets).isDisjoint(with: killed) else { return }
+    if let live {
+      guard live.beginKill(targets[0]) else { return }
+    } else { population.pause() }
+
     let event = PopulationDecision(vote, targets, undoKill: vote == .clear && killed.contains(targets[0]))
+    let opening = population.openRevision
+    var destination: PopulationRecord?
+    var vacancy: Int?
     await perform("Saving your judgment…", replayAfterPartialCommit: true) {
-      let next = try await store.recordDecision(event, in: record)
-      if self.population.selectedID == next.round { self.population.review = next }
+      // The previous operation may have completed a birth while this exact
+      // drawing was clicked. Follow its ID into that child, including the
+      // reserve. Freeze the chosen record for any autosave retry.
+      if destination == nil {
+        if live != nil, self.population.openRevision == opening, let child = self.population.current,
+          child.summary.previous == record.summary.id, child.summary.photo == record.summary.photo,
+          child.search.population.contains(where: { $0.id == targets[0] }) {
+          destination = child
+        } else { destination = record }
+      }
+      guard let destination else { return }
+      let next = try await store.recordDecision(event, in: destination)
+      if self.population.selectedID == next.round {
+        let before = self.population.gallery.panel
+        self.population.review = next
+        if self.population.gallery.panel.count < before.count {
+          vacancy = before.firstIndex { $0.id == targets[0] }
+        }
+      }
       await self.population.refreshTraining(from: store, photo: self.currentPhotoRef)
-      await PopulationTrace.shared.vote(event, round: record.summary.id, fit: self.population.training)
-      if self.population.selectedID == next.round, killed != next.killed {
+      await PopulationTrace.shared.vote(event, round: next.round, fit: self.population.training)
+      if self.population.selectedID == next.round, destination.review.killed != next.killed {
         await PopulationTrace.shared.panel(self.population.gallery.panel, round: next.round)
       }
+    }
+    if let live {
+      if population.playback === live, error != nil || needsRecovery { population.pause() }
+      live.finishKill(targets[0], vacancy: vacancy)
+      return
     }
     if error == nil, population.selectedID == record.summary.id,
        vote == .reject || vote == .neither, let review = population.review,

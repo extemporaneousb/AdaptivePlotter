@@ -749,7 +749,7 @@ package enum PortraitVectorizer {
   }
 
   /// Iterative Douglas-Peucker avoids recursive stack growth on noisy contours.
-  private static func simplify(_ points: [CGPoint], tolerance: Double) throws -> [CGPoint] {
+  static func simplify(_ points: [CGPoint], tolerance: Double) throws -> [CGPoint] {
     try Task.checkCancellation()
     guard points.count > 2, tolerance > 0 else { return points }
     var retained = Set([0, points.count - 1])

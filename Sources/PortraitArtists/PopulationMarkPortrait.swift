@@ -17,7 +17,7 @@ extension PopulationMarkField {
     let pixels = paths.map { path in
       path.map { CGPoint(x: $0.x * w - offset, y: $0.y * h - offset) }
     }
-    return try finish(describe(pixels, tonal: artist == .tone), limit: artist.limit)
+    return try finish(describe(pixels, tonal: artist == .tone || artist == .sweep), limit: artist.limit)
   }
 
   /// Sample the whole path at bounded spacing, independently of vertex density.

@@ -8,6 +8,61 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Style auditions and simulated selection, 2026-12-13
+
+The native shell exercise used a disposable Library and the existing P106
+crop. It confirmed a panel, answered one pair, started evolution, killed a
+visible card and observed the next birth under the same clock with six live
+cards. The trace recorded two births, six direct approvals, one comparison,
+one rejection and one rotation. Separate tests cover a kill overlapping a
+birth and a kill that lowers the current Adaptive recommendation.
+
+The [steering replay](PORTRAIT_STUDIO.md#replaying-preference-steering)
+used the December 1 face and scene study crops P104, P106 and P201. Each
+produced 36 distinct starting stroke sets with six initially visible. The
+engine analyzed each crop once per replay at 320 pixels maximum dimension
+and a nominal width of 0.4 per 100 field units. Seeds were 414 for founders,
+2047 plus attempt for questions and 732 plus step for births. The trained
+arms saw 16 synthetic pair decisions each. The denser and sparser arms
+reversed the same answers. The favorite arm picked reserve founder 1 against
+16 distinct opponents. Each favorite was a Connected contours drawing at
+Natural detail. It remained eligible to breed. No exact duplicate could earn
+credit. We froze the questions and model before breeding, used no kills or
+structural resets and varied the scoring policy on identical starting panels.
+The fixed arm had no judgments. Each arm used three scoring rounds per birth
+and 36 births, matching the budget at 16 informative pairs.
+
+| Crop | Start | Fixed | Prefer more | Prefer fewer | Favorite overlap, start → final | Final ink diversity, more / favorite |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| P104 | 168.0 / 257 | 275.2 / 534 | 424.2 / 637 | 95.7 / 387 | 0.556 → 0.806 | 0.564 / 0.341 |
+| P106 | 118.2 / 209 | 178.2 / 330 | 292.5 / 427 | 50.8 / 193 | 0.584 → 0.822 | 0.587 / 0.296 |
+| P201 | 142.2 / 219 | 208.5 / 288 | 341.3 / 501 | 71.7 / 268 | 0.620 → 0.784 | 0.528 / 0.364 |
+
+The first four numeric columns give mean / maximum visible strokes. Average
+and maximum under the higher-count policy also exceeded fixed scoring on
+each photo in the separate 12-birth, one-round run. The count can decrease
+during either run. The sixth position deliberately samples for contrast.
+Mean occupied-cell Dice against the favorite rose, while average pairwise
+one minus Dice fell under repeated preference for that one drawing. Distinct
+stroke IDs overstate variety when several tracers follow the same edges.
+
+These were development inputs. An intermediate linear ranker drove P106
+away from the favorite (mean Dice 0.488 after 12 births). Adding similarity
+features and an exploratory position increased that to 0.882 on the same
+input. This is a tuning result. The runs do not establish generalization,
+human preference, better likeness, monotonic convergence or print quality.
+This experiment evolves vector paths from a frozen bank. The separate
+SwiftSketch adapter uses a pretrained model and received no new training.
+
+Two medium-effort model studies produced 12 additional vector drawings from
+the same three crops. GPT-6.3 Astra specified lyrical and faceted paths by
+eye. GPT-6.2 Sol combined manually placed landmarks with luminance bands
+and level contours. Re-executing the scripts reproduced all 12 raw path
+lists. Native geometry resolution retained 47–482 strokes per drawing.
+Export to Drawing packages and import into another disposable Library
+preserved all 12 program hashes. These photo-specific studies remain outside
+the app and its training history. No hardware was operated.
+
 ## Portrait Studio gallery and photo opening, 2026-12-13
 
 The following regressions are separate from the artist and evolution work below.

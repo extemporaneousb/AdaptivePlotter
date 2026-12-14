@@ -37,15 +37,16 @@ extension PortraitAuthoringRenderer {
 
   func population(photo: PhotoRef, data: Data, options: PortraitAnalysisOptions,
     study: PopulationStudy, rounds requestedRounds: Int?, learn: Bool, parent: PopulationRecord?, store: FlowPortfolioStore,
-    seed: UInt64, width: Double, automatic: Bool = false) async throws -> PopulationSheet {
+    seed: UInt64, width: Double, automatic: Bool = false, visibleIDs: [UUID]? = nil) async throws -> PopulationSheet {
     try Task.checkCancellation()
     let migration = parent.map { record in
       let killed = record.review.killed
       return record.search.population.allSatisfy { killed.contains($0.id) }
     } ?? false
-    let preference = learn && (requestedRounds != 0 || migration) && (parent != nil || !study.paired)
-      ? try await store.populationPreference() : nil
-    let rounds = requestedRounds ?? preference?.recommendedRounds ?? 0
+    let coldStart = parent == nil && (study.paired || study == .audition)
+    let preference = learn && (requestedRounds != 0 || migration) && !coldStart
+      ? try await store.populationTraining(for: photo).fit : nil
+    let rounds = coldStart ? 0 : requestedRounds ?? preference?.recommendedRounds ?? 0
     let pool: PortraitLinePool, index: PopulationIndex, digest: ExchangeDigest
     var search: PopulationSearch
     var selected: [UUID] = []
@@ -60,7 +61,7 @@ extension PortraitAuthoringRenderer {
       guard !pool.isHistorical, pool.fieldWidth == width else { throw PopulationError.archived }
       var engine = PortraitEvolution(index: index, seed: seed, preference: preference)
       (search, selected) = try engine.birth(after: parent.search, killed: parent.review.killed,
-        rounds: rounds, sparseChoices: parent.review.sparseChoices(in: parent.search))
+        rounds: rounds, sparseChoices: parent.review.sparseChoices(in: parent.search), visibleIDs: visibleIDs)
       if migration { search.breederPreference = preference }
     } else {
       let key = PopulationCropCache.Key(photo: photo, source: .init(data: data, sourcePixelExtent: nil),
@@ -92,11 +93,12 @@ extension PortraitAuthoringRenderer {
       search = try engine.initialPopulation(study: study, rounds: rounds)
     }
     let title = depth == 0 ? study.title : "Birth \(depth)"
+    let policy = preference?.isTrained == true ? "Fitness + variety" : study == .audition ? "Style rotation" : "Random mates"
     let summary = PopulationSummary(id: id, photo: photo, title: title, previous: parent?.summary.id,
       createdAt: Date(), options: options, depth: depth, root: parent?.summary.root,
       memberCount: search.members.count, createdCount: parent == nil ? search.population.count : 1,
       breeders: selected, automatic: automatic,
-      selectionModel: parent == nil ? nil : selected.isEmpty ? "Migration" : selected.count == 1 ? "Single survivor" : "Random mates")
+      selectionModel: parent == nil ? nil : selected.isEmpty ? "Migration" : selected.count == 1 ? "Single survivor" : policy)
     let record = PopulationRecord(summary: summary, pool: pool, index: index, poolDigest: digest, search: search,
       decisionIDs: parent?.review.events.map(\.id) ?? [],
       review: PopulationReview(round: id, search: search, previous: parent?.review))

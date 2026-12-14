@@ -60,7 +60,11 @@ extension FlowPortfolioStore {
   // exclusions. No search assets, line pools or image data enter this path.
   private static func trainingRows(in library: isolated DrawingLibrary, including photo: PhotoRef?) throws
     -> ([DrawingLibraryRecord], [PhotoRef: DrawingLibraryPhotoMetadata]) {
-    let rows = try library.records(kind: reviewKind)
+    // The same feature tile can be an eye in one portrait and a wall in
+    // another. Keep on-screen fits photo-local. Nil remains the offline report.
+    let rows = try library.records(kind: reviewKind).filter { row in
+      photo.map { row.photos.contains($0) } ?? true
+    }
     var requested = Set(rows.flatMap(\.photos))
     if let photo { requested.insert(photo) }
     let photos = Array(requested)

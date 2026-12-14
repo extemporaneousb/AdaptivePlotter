@@ -26,7 +26,7 @@ package enum PopulationComparison {
   }
 
   package static func question(from candidates: [PopulationMember], controls: [PopulationMember],
-    excluding seen: Set<Set<UUID>>, preference: PortraitPreference?, seed: UInt64, seekMatch: Bool) -> Question? {
+    excluding seen: Set<Set<UUID>>, preference: PortraitPreference?, seed: UInt64, seekMatch: Bool, seekDensity: Bool = false) -> Question? {
     var members = [PopulationMember](), representative = [[Int]: Int](), occurrence = [UUID: Int]()
     for member in candidates where !member.lines.isEmpty && occurrence[member.id] == nil {
       if let existing = representative[member.lines] { occurrence[member.id] = existing }
@@ -89,6 +89,14 @@ package enum PopulationComparison {
       }
       let pair = Pair(a, b)
       if !used.contains(pair), sampled.insert(pair).inserted { questions.append(pair) }
+    }
+    if seekDensity {
+      let contrast = questions.filter { pair in
+        let a = members[pair.a], b = members[pair.b]
+        return a.metrics.family == b.metrics.family &&
+          min(a.lines.count, b.lines.count) * 5 <= max(a.lines.count, b.lines.count) * 4
+      }
+      if !contrast.isEmpty { questions = contrast }
     }
     if seekMatch {
       // Broad contrasts alone can teach the model to separate style families

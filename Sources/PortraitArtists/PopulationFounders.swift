@@ -5,9 +5,9 @@ extension PortraitEvolution {
     var founders = [PopulationMember]()
     for study in PopulationStudy.allCases where !study.paired {
       do {
-        if study == .styles {
+        if study == .styles || (study == .audition && index.families.contains(.sweep)) {
           founders += try start(study: study).members
-        } else if index.families.contains(where: { $0.studies.first == study }) {
+        } else if study != .audition, index.families.contains(where: { $0.studies.first == study }) {
           founders += try index.studyFounders(study)
         }
       } catch PopulationError.noLines { continue }

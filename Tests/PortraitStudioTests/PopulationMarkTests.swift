@@ -142,7 +142,12 @@ struct PopulationMarkTests {
     var engine = PortraitEvolution(index: index, seed: 17)
     let start = try engine.initialPopulation(study: .linework, rounds: 1)
     #expect(start.members.count >= 2)
-    #expect(start.members.contains { member in member.lines.contains { index.lines[$0].artist.studies == [.linework] } })
+    // Transformed artists also participate in Style auditions. Check that
+    // actual linework geometry survived, independent of other study listings.
+    #expect(start.members.contains { member in member.lines.contains { id in
+      let artist = index.lines[id].artist
+      return artist.studies.contains(.linework) && artist.sourceFamily == .flow && artist.family != .flow
+    } })
     let next = try engine.birth(after: start, killed: [], rounds: 1, sparseChoices: 0).search
     #expect(next.study == .linework)
     for member in next.population {

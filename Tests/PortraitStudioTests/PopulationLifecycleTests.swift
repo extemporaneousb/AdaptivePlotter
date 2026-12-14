@@ -54,6 +54,19 @@ struct PopulationLifecycleTests {
       && cells(child, index: index, features: true).intersection(features).count >= Int(ceil(Double(features.count) * 0.9))
   }
 
+  /// A stroke with a supported endpoint extension has a different bank ID.
+  /// Verify the complete original centerline before counting it as inherited.
+  private func inheritedMarks(_ member: PopulationMember, index: PopulationIndex) throws -> Set<Int> {
+    try Set(member.lines.map { id in
+      guard index.lines[id].artist == .continuation else { return id }
+      let base = try #require(index.alternatives[id])
+      let original = index.lines[base].mark.points, extended = index.lines[id].mark.points
+      try #require(extended.count > original.count)
+      try #require(extended.starts(with: original) || extended.suffix(original.count).elementsEqual(original))
+      return base
+    })
+  }
+
   @Test("108 births grow a stable multi-generation population under a sparsity model", arguments: [173, 809])
   func repeatedBirths(seed: Int) throws {
     let index = try fixture()
@@ -105,14 +118,16 @@ struct PopulationLifecycleTests {
           #expect(anchorIDs.compactMap { fixed[$0] }.contains { withinFixedBounds(child, root: $0, index: index) })
           let sources = try child.parents.map { try #require(known[$0]) }
           #expect(!sources.isEmpty)
-          for source in sources { #expect(!Set(child.lines).isDisjoint(with: source.lines)) }
+          let ink = try inheritedMarks(child, index: index)
+          let marks = try sources.map { try inheritedMarks($0, index: index) }
+          for source in marks { #expect(!ink.isDisjoint(with: source)) }
           if sources.count == 2 {
-            let a = Set(sources[0].lines), b = Set(sources[1].lines), ink = Set(child.lines)
-            if !ink.isDisjoint(with: a.subtracting(b)), !ink.isDisjoint(with: b.subtracting(a)) {
-              genuineCrosses += 1
-              let artists = Set(child.lines.map { index.lines[$0].artist })
-              if sources[0].metrics.family != sources[1].metrics.family && artists.count > 1 { styleCrosses += 1 }
-            }
+            let a = marks[0], b = marks[1]
+            try #require(!ink.isDisjoint(with: a.subtracting(b)))
+            try #require(!ink.isDisjoint(with: b.subtracting(a)))
+            genuineCrosses += 1
+            let artists = Set(child.lines.map { index.lines[$0].artist })
+            if sources[0].metrics.family != sources[1].metrics.family && artists.count > 1 { styleCrosses += 1 }
           }
           depth[child.id] = 1 + (child.parents.compactMap { depth[$0] }.max() ?? 0)
           known[child.id] = child

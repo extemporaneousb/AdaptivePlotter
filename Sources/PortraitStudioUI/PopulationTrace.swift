@@ -90,6 +90,7 @@ actor PopulationTrace {
     var event = Event("panel", round: round)
     event.targets = members.map(\.id)
     event.resampled = resampled
+    event.drawings = members.map { Specimen($0, fit: nil) }
     event.distinctStrokes = Set(members.flatMap(\.lines)).count
     append(event)
   }

@@ -44,7 +44,9 @@ struct PortraitStudioApp: App {
     }
     let owner = DrawingLibrary(directoryURL: location, payloadValidators: DrawingDestinationResult.payloadValidators)
     library = owner
-    _authoring = State(initialValue: PortraitAuthoringModel(directory: location, library: owner))
+    let model = PortraitAuthoringModel(directory: location, library: owner)
+    model.population.study = .audition
+    _authoring = State(initialValue: model)
     _acquisition = State(initialValue: PortraitStudioModel(library: owner))
     launchError = error
   }

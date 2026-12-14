@@ -74,9 +74,21 @@ extension PortraitEvolution {
     excluded: Set<[Int]>, limit: Int) throws -> [PopulationMember] {
     guard !sources.isEmpty, !anchors.isEmpty else { return [] }
     let supports = anchors.map { support(for: $0) }
+    // Archive order can differ from mating order. Use the closest contributing
+    // root of each source, even when the caller swaps the two parents.
+    let boundsForSource = try sources.map { member -> Int in
+      if let own = anchors.firstIndex(where: { $0.id == member.id }) { return own }
+      let inherited = Set(member.anchorIDs ?? [])
+      let permitted = anchors.indices.filter { inherited.contains(anchors[$0].id) }
+      guard let nearest = permitted.min(by: {
+        member.inkDistance(to: anchors[$0]) < member.inkDistance(to: anchors[$1])
+      }) else { throw PopulationError.invalidHistory }
+      return nearest
+    }
     func gene(_ id: Int) -> Int { index.lines[id].mark.continuationOf == nil ? id : (index.alternatives[id] ?? id) }
     let genes = sources.map { Set($0.lines.map(gene)) }
     let supplied = sources.flatMap(\.lines)
+    let countDirection = preference?.countDirection ?? 0
     var result = [PopulationMember]()
     let budget = max(32, limit * 8)
     for attempt in 0..<budget {
@@ -84,7 +96,7 @@ extension PortraitEvolution {
       guard result.count < limit else { break }
       let a = attempt % sources.count
       let b = sources.count > 1 ? (a + 1 + random.pick(sources.count - 1)) % sources.count : a
-      let rootIndex = attempt % anchors.count, root = anchors[rootIndex]
+      let rootIndex = boundsForSource[a], root = anchors[rootIndex]
       let source = sources[a]
       var origins = Dictionary(uniqueKeysWithValues: source.lines.map { ($0, source.id) })
       let aSet = Set(source.lines)
@@ -126,7 +138,11 @@ extension PortraitEvolution {
       // Recombining the same fixed root with a selected descendant can
       // escape a local low-count basin without moving the structural baseline.
       // Retain real source attribution for every shared or continued path.
-      let mode = attempt % 6
+      // Unbiased proposals used to begin with a deletion on every birth.
+      // Offer a larger patch in the learned direction, then keep exploring.
+      // Five is coprime to the two/three-source and spatial-cut cycles.
+      let directed = countDirection != 0 && attempt % 5 == 1
+      let mode = directed ? (countDirection > 0 ? 2 : 0) : attempt % 6
       if !crossing, mode == 4 {
         origins = Dictionary(uniqueKeysWithValues: root.lines.map { id in
           let owner = sources.first { member in
@@ -139,7 +155,8 @@ extension PortraitEvolution {
       let lost = Array(Set(selected).subtracting(origins.keys)).sorted()
       let donor = support.nearby.filter { origins[$0] == nil }
       let free = origins.keys.sorted().filter { !protected($0) }
-      let changes = 1 + random.pick(min(4, max(1, root.lines.count / 8)))
+      let changes = directed ? max(2, min(32, root.lines.count / 10))
+        : 1 + random.pick(min(4, max(1, root.lines.count / 8)))
       func cluster(_ candidates: [Int], around center: Int) -> [Int] {
         let anchor = index.lines[center]
         return candidates.filter { id in
@@ -165,6 +182,13 @@ extension PortraitEvolution {
       if (mode == 2 || mode == 3), !donor.isEmpty {
         var patch = cluster(donor, around: donor[random.pick(donor.count)])
         random.shuffle(&patch)
+        if directed {
+          // Draw multiple local patches from the frozen bank. Existing marks
+          // retain priority and the original root still caps total geometry.
+          var nearby = donor
+          random.shuffle(&nearby)
+          patch = nearby
+        }
         additions = Array(patch.prefix(changes))
         if mode == 3 {
           // A replacement explicitly clears only the same local patch. All

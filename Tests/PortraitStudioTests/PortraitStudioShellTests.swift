@@ -311,6 +311,70 @@ struct PortraitStudioShellTests {
     _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
   }
 
+  @Test("AX-capable host: confirm style trials, compare, then kill a card without stopping the next birth",
+    .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
+  func auditionPlayback() async throws {
+    _ = NSApplication.shared
+    HostedAccessibility.enable()
+    let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
+    let library = DrawingLibrary(directoryURL: directory)
+    let owner = PortraitStudioModel(library: library)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    await model.open()
+    let photo = try ProcessInfo.processInfo.environment["PORTRAIT_AUDITION_PHOTO"].map {
+      try Data(contentsOf: URL(fileURLWithPath: $0))
+    } ?? PopulationAuditionTests.source()
+    await model.addPhoto(data: photo, title: "Audition")
+    let state = model.population
+    state.study = .audition
+    state.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 414)
+    let start = try #require(state.current, "\(model.error ?? "Missing start")")
+    let host = NSHostingController(rootView: PortraitAuthoringView(model: model, camera: owner, embedded: true)
+      .frame(width: 1440, height: 940).environment(\.scenePhase, .active)
+      .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
+    let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1440, height: 940),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua)
+    window.contentViewController = host; window.orderFront(nil)
+    defer { state.pause(); window.orderOut(nil); window.contentViewController = nil; window.close() }
+    try #require(await wait { self.button("population.keepPanel", in: window)?.isAccessibilityEnabled() == true })
+    try snapshot(host.view, name: "studio-production-audition.png")
+    let count = state.gallery.panel.count
+    try press("population.keepPanel", in: window)
+    try #require(await wait(timeout: .seconds(25)) { !model.isBusy && state.training?.count == count })
+    #expect(state.selectedID == start.summary.id && !state.playing)
+    try press("population.compare", in: window)
+    try #require(await wait { self.button("population.preferB", in: window)?.isAccessibilityEnabled() == true })
+    try press("population.preferB", in: window)
+    try #require(await wait { !model.isBusy && state.training?.comparisonCount == 1 })
+    try press("population.allDrawings", in: window)
+    try #require(await wait { self.button("population.fitness", in: window)?.isAccessibilityEnabled() == true })
+    #expect(state.selectedID == start.summary.id && !state.playing)
+    let plot = NSHostingView(rootView: PopulationFitnessPlot(fit: try #require(state.training),
+      members: state.gallery.panel, active: true).background(Color(nsColor: .windowBackgroundColor)))
+    plot.setFrameSize(plot.fittingSize)
+    try snapshot(plot, name: "studio-production-fitness.png")
+    state.seconds = 6
+    try press("population.evolve", in: window)
+    try #require(await wait(timeout: .seconds(90)) { state.runStep == 1 && state.playing && !model.isBusy },
+      "\(model.error ?? diagnostic(window))")
+    let clock = state.clockID
+    let victim = try #require(state.gallery.panel.first)
+    let ref = state.members.firstIndex { $0.id == victim.id }.map(String.init) ?? victim.id.uuidString
+    try press("population.reject." + ref, in: window)
+    try #require(await wait(timeout: .seconds(25)) { state.review?.killed.contains(victim.id) == true && !model.isBusy })
+    #expect(state.playing && clock == state.clockID && !state.gallery.panel.contains(victim))
+    #expect(state.gallery.panel.count == count)
+    try #require(await wait(timeout: .seconds(90)) { state.runStep >= 2 && state.playing && !model.isBusy },
+      "\(model.error ?? diagnostic(window))")
+    try snapshot(host.view, name: "studio-production-running.png")
+    try press("population.pause", in: window)
+    #expect(state.review?.killed.contains(victim.id) == true)
+    window.contentViewController = nil
+    _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
+  }
+
   @Test("AX-capable host: the latest Booth crop transfers without rendering and survives generation and restoration",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func latestBoothCropTransfersToPopulation() async throws {

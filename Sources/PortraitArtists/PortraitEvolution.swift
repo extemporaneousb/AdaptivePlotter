@@ -6,7 +6,7 @@ package struct PortraitEvolution {
   let index: PopulationIndex
   var random: PopulationRandom
   let seed: UInt64
-  private let preference: PortraitPreference?
+  let preference: PortraitPreference?
   // A scoring run often revisits the same root over several rounds. Reuse
   // its crop-local footprint and neighborhood instead of scanning the bank.
   var support = [UUID: MutationSupport]()
@@ -40,8 +40,10 @@ package struct PortraitEvolution {
     }
     for member in parents + roots { _ = try index.checkedPaths(for: member) }
     let excluded = reserve.union((incumbents + parents).map(\.lines))
-    let options = try proposals(sources: parents, anchors: roots, excluded: excluded, limit: 1)
-    guard let child = options.first else { throw PopulationError.noVariation }
+    let guided = rounds > 0 && preference?.isTrained == true
+    let options = try proposals(sources: parents, anchors: roots, excluded: excluded, limit: guided ? 5 : 1)
+    guard let first = options.first else { throw PopulationError.noVariation }
+    let child = options.dropFirst().reduce(first) { better($1, than: $0) ? $1 : $0 }
     var panel = incumbents
     panel[slot] = child
     return try optimizeSlot(panel, slot: slot, parents: parents, anchors: roots,

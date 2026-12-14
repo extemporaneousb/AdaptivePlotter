@@ -15,6 +15,38 @@ package struct PortraitPreference: Codable, Sendable {
 
   package let weights: [String: Double]
   package let count: Int
+  // Optional for searches archived before exemplar features. The linear
+  // score alone cannot prefer an intermediate style over both extremes.
+  private let exemplars: [[String: Double]]?
+  package var exemplarCount: Int { exemplars?.count ?? 0 }
+
+  /// Fit at most eight radial basis functions, centered on drawings that
+  /// won against at least three distinct feature vectors. No stroke IDs or
+  /// photo pixels enter the model. Counts have a separate interpretable term.
+  private static func centers(_ observations: [Observation]) throws -> [[String: Double]] {
+    typealias Vector = [String: Double]
+    var wins = [Vector: Set<Vector>](), order = [Vector]()
+    for row in observations where !row.positive.isEmpty && !row.negative.isEmpty {
+      try Task.checkCancellation()
+      let a = row.positive.filter { $0.value != 0 }
+      let b = row.negative.filter { $0.value != 0 }
+      guard a != b else { continue }
+      if wins[a] == nil { order.append(a) }
+      wins[a, default: []].insert(b)
+    }
+    return order.filter { wins[$0, default: []].count >= 3 }
+      .sorted { wins[$0, default: []].count > wins[$1, default: []].count }
+      .prefix(8).map { $0.filter { $0.key != "strokeLog" && $0.key != "lifts" } }
+  }
+
+  private static func similarity(_ vector: [String: Double], _ center: [String: Double]) -> Double {
+    var distance = 0.0
+    for key in Set(vector.keys).union(center.keys).sorted() where key != "strokeLog" && key != "lifts" {
+      let difference = vector[key, default: 0] - center[key, default: 0]
+      distance += difference * difference
+    }
+    return 2 * exp(-2 * distance)
+  }
   // Searches saved before adaptive scoring only recorded the total, which
   // also includes direct labels. Never infer a pair count from that total.
   private let informativePairs: Int?
@@ -33,7 +65,7 @@ package struct PortraitPreference: Codable, Sendable {
   /// Marginal pair-choice counts. The Beta(2,2) prior shrinks early results
   /// toward a fair draw. This is a proposal bias, never a causal estimate.
   package struct Direction: Codable, Sendable {
-    var more = 0, less = 0
+    package fileprivate(set) var more = 0, less = 0
     package var observations: Int { more + less }
     package var mean: Double { Double(more + 2) / Double(observations + 4) }
   }
@@ -41,14 +73,27 @@ package struct PortraitPreference: Codable, Sendable {
 
   package init(_ observations: [Observation]) throws {
     count = observations.count
+    let centers = try Self.centers(observations)
+    exemplars = centers.isEmpty ? nil : centers
     var pairs = 0
     var rows = [[(String, Double)]]()
     var trends = [String: Direction]()
     for row in observations {
       try Task.checkCancellation()
-      let difference = Set(row.positive.keys).union(row.negative.keys).sorted().compactMap { key -> (String, Double)? in
+      var difference = Set(row.positive.keys).union(row.negative.keys).sorted().compactMap { key -> (String, Double)? in
+        if key == "strokeLog" { return nil }
         let value = row.positive[key, default: 0] - row.negative[key, default: 0]
         return value == 0 ? nil : (key, value)
+      }
+      // Counts in saved reviews were scaled by 4,000. For a pair use
+      // log ratios: 40 vs 80 has the same leverage as 200 vs 400. A kill
+      // alone cannot tell us that adding or removing strokes caused it.
+      if let a = Self.logCount(row.positive), let b = Self.logCount(row.negative), a != b {
+        difference.append(("countRatio", 2 * (a - b)))
+      }
+      for (i, center) in centers.enumerated() where !row.positive.isEmpty && !row.negative.isEmpty {
+        let delta = Self.similarity(row.positive, center) - Self.similarity(row.negative, center)
+        if delta != 0 { difference.append(("exemplar.\(i)", delta)) }
       }
       // Zero-contrast rows have zero gradient. Including them only in the
       // denominator would dilute every earlier vote and amplify weight decay.
@@ -57,8 +102,9 @@ package struct PortraitPreference: Codable, Sendable {
       guard !row.positive.isEmpty, !row.negative.isEmpty else { continue }
       pairs += 1
       for key in ["lifts", "coverage", "features", "face", "continuity"] {
-        guard let a = row.positive[key], let b = row.negative[key],
-          abs(a - b) > max(a, b) * 0.05 else { continue }
+        let a = key == "lifts" ? Self.logCount(row.positive).map(expm1) : row.positive[key]
+        let b = key == "lifts" ? Self.logCount(row.negative).map(expm1) : row.negative[key]
+        guard let a, let b, abs(a - b) > max(a, b) * 0.05 else { continue }
         if a > b { trends[key, default: .init()].more += 1 }
         else { trends[key, default: .init()].less += 1 }
       }
@@ -88,8 +134,39 @@ package struct PortraitPreference: Codable, Sendable {
     utility(features: metric.features)
   }
 
+  private static func logCount(_ features: [String: Double]) -> Double? {
+    if let encoded = features["strokeLog"] { return encoded * log(100_001.0) }
+    return features["lifts"].map { log1p(4_000 * $0) }
+  }
+
+  /// The intercept cancels in a comparison. Center the plot at 100 strokes.
+  private func countTerm(_ value: Double) -> Double {
+    2 * (value - log(101.0)) * weights["countRatio", default: 0]
+  }
+
   func utility(features f: [String: Double]) -> Double {
-    return f.keys.sorted().reduce(0.0) { $0 + weights[$1, default: 0] * f[$1, default: 0] }
+    var term = Self.logCount(f).map(countTerm) ?? 0
+    for (i, center) in (exemplars ?? []).enumerated() {
+      term += Self.similarity(f, center) * weights["exemplar.\(i)", default: 0]
+    }
+    return f.keys.sorted().reduce(term) { $0 + weights[$1, default: 0] * f[$1, default: 0] }
+  }
+
+  /// Exact change in utility as count alone varies, holding all other inputs
+  /// at the reference values. This is a model slice, not a feasible drawing.
+  package func strokeEffect(_ count: Int, relativeTo reference: Int) -> Double {
+    func value(_ n: Int) -> Double {
+      countTerm(log1p(Double(n))) + weights["lifts", default: 0] * min(1, Double(n) / 4000)
+    }
+    return value(count) - value(reference)
+  }
+
+  /// Require repeated, consistent contrasts before changing proposal shape.
+  var countDirection: Int {
+    guard let votes = directions?["lifts"], votes.observations >= 3 else { return 0 }
+    if votes.mean >= 0.7 && weights["countRatio", default: 0] > 0 { return 1 }
+    if votes.mean <= 0.3 && weights["countRatio", default: 0] < 0 { return -1 }
+    return 0
   }
 
   /// The value actually used for survival and shown by search review.

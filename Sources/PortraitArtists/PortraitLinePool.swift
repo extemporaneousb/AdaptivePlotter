@@ -210,6 +210,8 @@ package struct PopulationIndex: Sendable {
     for (i, value) in local.enumerated() where value > 0 {
       features["ink.\(i)"] = min(1, value / max(0.1, ink) * 6)
     }
+    // Preserve count resolution above the legacy 4,000-lift saturation.
+    features["strokeLog"] = log1p(Double(ids.count)) / log(100_001.0)
     features["straightness"] = straight / ink
     features["vertical"] = vertical / ink
     features["continuity"] = min(1, ink / (Double(ids.count) * 0.12))

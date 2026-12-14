@@ -148,6 +148,8 @@ process/log/XML/refusal artifacts and scope are in
    detected face, automatic framing uses the whole image. **Draw background** off
    uses the person mask when available. Check the warning if segmentation fails.
 2. Open **Artists** to see each method’s inputs, implementation and runtime needs.
+   The app starts with **Style auditions**. This study varies line style and
+   detail before the first birth. It uses native artists on a single crop.
    **Mark styles** compares native marks and coverage. **Flow variants** adds fine
    and broad tracing. **Line variations** changes the geometry of existing strokes.
    **Model studies** runs the installed SwiftSketch CPU worker. If the worker is
@@ -156,11 +158,18 @@ process/log/XML/refusal artifacts and scope are in
    strokes classified in one region. Whole strokes may cross its boundary.
 3. **Generate population** saves the exact crop and shared line bank. The gallery
    shows up to six survivors. **Kill** removes a drawing from the gallery, future
-   comparisons and breeding. Another survivor takes its place if one is available.
-   Otherwise the gallery shrinks. **Removed** lists the rejected drawings.
+   comparisons and breeding. During playback, **Kill** keeps the clock running.
+   A replacement favors missing styles and strokes unlike the remaining cards
+   and the rejected drawing. With no reserve, the next birth advances immediately
+   within the run limit. In a paused gallery an empty slot waits for a birth.
+   **Removed** lists the rejected drawings.
    **Undo kill** puts a drawing back in view and restores any earlier preference.
    A saved copy in the Library survives a kill. Killing the last survivor requests
    one new drawing from the same crop bank. If that fails, undo a kill or try **Step**.
+   In Style auditions, **Keep & next** explicitly approves unjudged survivors
+   in view and rotates the gallery. This preserves prior A/B choices. Repeat as
+   often as useful before starting evolution. Use **Resample** to see more cards
+   without voting.
 4. **More drawings** shows the other survivors. **Resample** rotates them into
    the gallery without creating a generation or recording feedback. Both actions
    pause playback. **Evolve** adds one drawing immediately and then one per tick.
@@ -181,16 +190,24 @@ process/log/XML/refusal artifacts and scope are in
    rotation. Skipping a recalled question leaves its earlier answer intact.
    **Evolve on timeout** also breeds one drawing per timeout up to the run limit.
    Entering review during playback enables this option. Answering or skipping
-   the last distinct pair can request a birth to continue. Reopening a fully
-   reviewed generation alone never triggers a birth.
+   the last distinct pair can request a birth to continue. In the initial
+   audition this requires opting in to evolution. Reopening a fully reviewed
+   generation alone never triggers a birth.
    **Compare source** lets you judge a scored drawing against its fixed original.
 6. The training row shows eligible examples, informative comparisons, the
    smoothed preference for denser drawings when available, and the scoring policy
-   for the next step. Excluded photos keep their judgments outside the fit.
+   for the next step. Studio learns separately for each exact Photo. Different
+   crops of the same Photo share its votes. Excluded photos retain their judgments
+   outside the fit. **Fitness** plots current scores against stroke count for
+   the gallery. The line varies only the first card’s stroke count and holds its
+   other features fixed. A drawing with different geometry can fall far from it.
+   During A/B these dots continue to describe the gallery. The card detail view
+   retains the historical score at creation.
    **Adaptive** starts unscored, then uses one round when a preference signal
    exists. It adds a round at 4, 12, 24 and 48 comparisons with different measured
    features. The playback limit is 12 replacements per round, with a minimum of
-   12 and a maximum of 60. These are effort settings. They do not estimate
+   12 and a maximum of 60. The limit is fixed at playback start so a correction
+   that changes the fit cannot shorten a running session. These are effort settings. They do not estimate
    predictive accuracy. To set 0–5 rounds yourself, turn off **Adaptive**.
    **Learn** then chooses between learned and fixed scoring. With no usable
    signal, scored rounds use fixed scoring. Matched starting pairs stay unscored.
@@ -485,6 +502,13 @@ Unknown physical width remains valid.
 
 ### Selection and scoring
 
+Style auditions makes three passes over the available native artists, cycling
+Light, Natural and Rich. Regional rank cutoffs vary around 21%, 50% and 91%
+with additional protection for features. Swept ink draws curved tracks spaced
+by tone. Cut planes simplifies brightness contours to angular chords. Per-photo
+geometry checks, missing marks and deduplication can reduce the number of
+available founders. The first pass is unscored even with prior votes.
+
 The initial gallery contains up to six distinct specimens. Flow variants,
 Line variations and Model studies keep additional founders from the available native studies outside
 the grid, accessible through More drawings and eligible for mating and A/B review.
@@ -499,8 +523,17 @@ The live population includes current positions and displaced individuals not kil
 by the operator. The viewport remains bounded while the roster grows. Birth chooses
 live sources without replacement, with a preference for unlike mark vocabularies
 when choosing a second source, and bounded retries when no valid variation is found.
-Two claimed mating sources must contribute distinct observed geometry; otherwise a
-child records only its actual contributors. One survivor can mutate. Zero survivors
+With a fit, two positions out of six favor utility. Four favor a dominant
+family missing from the visible cards and combine utility with minimum
+Jaccard distance on stroke IDs. In Style auditions the sixth position ranks
+potential sources by visual contrast within that family policy. Its proposals
+still compete on fitness. Contrast also guides the replacement after a kill.
+It combines weighted Jaccard distance on the 6 × 6 ink map (50%), relative
+ink length difference (30%) and stroke ID distance (20%). The candidate
+sample includes the strongest member of each family. The second parent can come from outside this shortlist.
+An untrained audition uses family rotation and novelty. Other untrained studies
+use random mating. A child records both parents only if each contributes
+distinct observed geometry. One survivor can mutate. Zero survivors
 triggers migration from the frozen crop bank. Migration omits founders with fewer
 than three strokes when richer founders are available. A sparse bank can exhaust
 admissible variation and produce an explicit refusal; the engine does not manufacture a new
@@ -518,10 +551,12 @@ lighter survivors. Waiting, Skip and automatic selection never qualify. These
 bounds measure geometry, not anatomical correctness. A feature-classification
 error can still lose a pupil.
 
-Each optional scored round compares alternatives for the changed slot, leaving
-other positions untouched. The learned utility supplies ranking when informative;
-the fixed score supplies the fallback and breaks exact learned-utility ties. Sources
-for future mating remain sampled survivors rather than a highest-score-only roster.
+A trained birth starts by comparing up to five admissible proposals. Each
+optional scored round compares up to eight more for the changed slot. Other
+positions stay untouched. The learned utility supplies ranking when informative.
+The fixed score supplies the fallback and breaks exact learned-utility ties.
+For mutation the closest contributing root supplies the structural bounds,
+independent of archive order.
 
 A 12 × 12 grid integrates sampled length along each polyline. The fixed score is
 
@@ -536,7 +571,9 @@ length per tile. The weights have no calibration against judgment or plot time.
 
 A/B questions sample the complete live roster, deduplicate identical geometry and
 avoid already judged pairs. A bounded candidate sample balances feature contrast,
-question coverage and exploration. Every third question seeks an unseen pair
+question coverage and exploration. In initial auditions the second question
+in each group of three seeks a within-style contrast in detail. Every third
+question seeks an unseen pair
 with the same dominant artist and stroke counts within 10% of each other.
 If none is found, sampling continues across styles. With a fitted model, nearby
 utilities receive an ambiguity preference. This is a query heuristic, not a
@@ -548,6 +585,17 @@ The optional local ranker uses direct positive and negative votes and pairwise
 feature differences under a regularized logistic loss. Features include ink
 share by family and region, a 6 × 6 density map, straightness, vertical travel,
 coverage, salience and lift burden. A relative win produces one difference row.
+For a pair with counts a and b, a separate coefficient acts on
+`2 × log((a + 1) / (b + 1))`. This gives doubling similar leverage across
+drawing sizes. Direct labels supply no gradients on that coefficient. Older
+records reconstruct the count from the capped lift feature up to 4,000.
+
+A drawing that beats at least three distinct feature vectors can contribute
+a similarity feature. Up to eight of the most repeated winners supply radial
+basis functions `2 × exp(−2 × squared feature distance)`. These omit count
+features so the count plot stays exact. The model fits their coefficients
+on pairs. This lets a preference peak at a particular combination of style
+and ink features instead of extrapolating toward an extreme.
 Historical Both and Neither events remain interpretable as direct labels.
 Current Train A/B exposes A, B and Skip, while Kill provides a direct rejection.
 Skip, automatic steps and saves give none.
@@ -565,9 +613,12 @@ uses a Beta(2,2) smoothing prior. The displayed **Denser preference** percentage
 smoothed marginal frequency of higher-count wins, not a causal effect or calibrated
 prediction for the next pair. Correlated drawing differences can explain the vote.
 With Learn enabled, these summaries bias the stochastic choice between migration
-proposals. They do not alter ordinary random mate selection, replace logistic ranking or supply a
-Gaussian-process posterior. Direct kills and automatic selections supply no
-pair-direction observations.
+proposals. After at least three material comparisons, a smoothed denser win
+rate of at least 70% or at most 30% can bias mutations in the corresponding
+direction if the learned log-count coefficient agrees. One in five attempts
+then tries larger additions or removals within the original geometric bounds.
+No direction guarantees a monotonic count. Direct kills and automatic
+selections supply no pair-direction observations.
 
 ### Durability and evaluation
 
@@ -617,7 +668,9 @@ round, previous round, root, seed, stored slot IDs, parents, family, ink,
 coverage, stroke counts, distinct stroke IDs, selected sources, scored rounds
 and available scores. Positions are zero-based. The original generation metrics
 describe the frozen slots. Separate **panel** events give the ordered live IDs,
-distinct stroke count and whether the operator resampled. The summary records
+distinct stroke count and whether the operator resampled. New traces include
+each visible card’s metrics so the report can track mean and maximum stroke
+count and the number of dominant families through kills and resamples. The summary records
 these under each round’s **panels** and counts resamples separately from births
 and judgments. Questions log ordered IDs. Timeouts
 are separate from decisions. Decisions include the resulting fit when available.
@@ -633,6 +686,27 @@ effective evidence. A score increase alone is insufficient evidence of better
 drawing. The summarizer reports unlinked rounds separately and returns a nonzero
 status for malformed rows. Run `python3 -B Scripts/test_summarize_population_trace.py`
 for its fixture checks.
+
+### Replaying preference steering
+
+Place three authorized crops named `p104.png`, `p106.png` and `p201.png` in a
+private scratch directory. The opt-in experiment writes `steering.json` there,
+including reconstructible vector paths. It does not read or change Library
+judgments. Keep these outputs private.
+
+```sh
+PORTRAIT_STEERING_DIRECTORY="/absolute/path/to/trial" swift test --no-parallel --filter PopulationSteeringExperiment
+```
+
+Compare fixed scoring, more strokes, fewer strokes and repeated preference
+for the first reserve founder on identical starting populations. Each arm
+uses 12 births and one scoring round per birth. Set
+`PORTRAIT_STEERING_EXTENDED=1` in a second directory to use 36 births and
+three rounds per birth in every arm, matching the Adaptive budget after
+16 informative pairs. Questions are frozen before training. The result isolates steering at a fixed budget. Studio can adjust
+its next question and scoring budget after each choice. Mean Dice against
+the reference uses occupied centerline cells on a 96-high grid. Pairwise
+one minus Dice estimates spatial variety. Neither metric measures likeness.
 
 ### Local performance checks
 

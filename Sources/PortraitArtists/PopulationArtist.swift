@@ -75,12 +75,12 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
     })
   package static let fineFlow = Self("fineFlow", "Fine Flow",
     "Sharpens local contrast before tracing. Picks up faint edges and can preserve skin texture.",
-    studies: [.flowVariants, .models], fractions: (1, 0.18, 0.35), renderer: .native(.crop) { field, artist in
+    studies: [.flowVariants, .models, .audition], fractions: (1, 0.18, 0.35), renderer: .native(.crop) { field, artist in
       try field.alternateFlow(fine: true, limit: artist.limit)
     })
   package static let broadFlow = Self("broadFlow", "Broad Flow",
     "Smooths the crop and lifts shadows to favor longer outlines over small changes in tone.",
-    studies: [.flowVariants, .models], fractions: (0.87, 0.45, 0.70), renderer: .native(.crop) { field, artist in
+    studies: [.flowVariants, .models, .audition], fractions: (0.87, 0.45, 0.70), renderer: .native(.crop) { field, artist in
       try field.alternateFlow(fine: false, limit: artist.limit)
     })
   package static let swiftSketch = Self("swiftSketch", "SwiftSketch",
@@ -93,7 +93,7 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
 
   private static func variation(_ id: String, _ name: String, _ method: String,
     _ operation: PopulationMarkField.Variation) -> Self {
-    Self(id, name, method, studies: [.linework], renderer: .derived(.flow) { field, marks, aspect, width in
+    Self(id, name, method, studies: [.linework, .audition], renderer: .derived(.flow) { field, marks, aspect, width in
       try field.variedPaths(marks, variation: operation, aspect: aspect, width: width)
     })
   }
@@ -107,6 +107,22 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
   static let joined = variation("joined", "Connected contours",
     "Joins nearby aligned strokes only where the image supports the gap.", .joined)
 
+  static let sweep = Self("sweep", "Swept ink",
+    "Draws curved bands through observed shadows. Darker areas admit progressively closer lines.",
+    studies: [.audition], limit: 850, renderer: .native(.crop) { field, artist in
+      try field.sweptInk(limit: artist.limit)
+    })
+  static let planes = Self("planes", "Cut planes",
+    "Reduces brightness contours to long chords and sharp turns. Uses a finer tolerance for facial features.",
+    studies: [.audition], renderer: .derived(.contour) { _, marks, aspect, width in
+      try marks.map { mark in
+        let scale = mark.region == .features ? 0.9 : 2.2
+        let points = mark.points.map { CGPoint(x: $0.x * aspect, y: $0.y) }
+        return try PortraitVectorizer.simplify(points, tolerance: width * scale / 100)
+          .map { CGPoint(x: $0.x / aspect, y: $0.y) }
+      }
+    })
+
   package static let stipple = Self("stipple", "Stipple", "", studies: [], limit: 5_100, renderer: .archived)
   package static let hatch = Self("hatch", "Engraving", "", studies: [], limit: 1_150, renderer: .archived)
   package static let ribbon = Self("ribbon", "Wave print", "", studies: [], limit: 760, renderer: .archived)
@@ -115,7 +131,8 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
   // The order of existing keys is part of the line pool format.
   package static let allCases: [Self] = [
     .flow, .stipple, .hatch, .ribbon, .facets, .tone, .contour, .sketch,
-    .fineFlow, .broadFlow, .swiftSketch, .continuation, .smooth, .angular, .shifted, .joined
+    .fineFlow, .broadFlow, .swiftSketch, .continuation, .smooth, .angular, .shifted, .joined,
+    .sweep, .planes
   ]
   package static let active = sources(for: .styles)
   package static let catalog = allCases.filter {

@@ -123,6 +123,20 @@ struct PopulationFitnessRegressionTests {
     #expect(children.allSatisfy { $0.parents.count == 1 })
   }
 
+  @Test("Archive order cannot swap incompatible structural bounds between parents")
+  func reversedRoots() throws {
+    let bank = try index()
+    let a = member(Array(0..<16), in: bank)
+    let b = member(Array(0..<6), in: bank)
+    func proposals(_ roots: [PopulationMember]) throws -> [[Int]] {
+      var engine = PortraitEvolution(index: bank, seed: 37)
+      return try engine.proposals(sources: [a, b], anchors: roots, excluded: [], limit: 8).map(\.lines)
+    }
+    let forward = try proposals([a, b])
+    #expect(!forward.isEmpty)
+    #expect(try proposals([b, a]) == forward)
+  }
+
   @Test("An absent required root cannot be replaced by the remaining parent")
   func missingReference() throws {
     let bank = try index()

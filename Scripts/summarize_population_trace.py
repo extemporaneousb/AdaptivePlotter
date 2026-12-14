@@ -27,7 +27,7 @@ def identifier(value):
 
 
 def snapshot(event):
-    """Summarize only the visible cards. The reserve has no per-card telemetry."""
+    """Summarize the frozen slots. Panel events reflect the operator’s sample."""
     drawings = event["drawings"]
     require(isinstance(drawings, list) and drawings)
     for key in ("depth", "distinctStrokes", "rounds", "eligible"):
@@ -98,7 +98,17 @@ def summarize(paths):
             require(len(set(ids)) == len(ids) and type(event["resampled"]) is bool)
             strokes = event["distinctStrokes"]
             require(type(strokes) is int and strokes >= 0)
-            panels[current].append(dict(drawingIDs=ids, distinctStrokes=strokes, resampled=event["resampled"]))
+            panel = dict(drawingIDs=ids, distinctStrokes=strokes, resampled=event["resampled"])
+            if "drawings" in event:
+                cards = event["drawings"]
+                require(isinstance(cards, list) and [identifier(d["id"]) for d in cards] == ids)
+                counts = [d["strokes"] for d in cards]
+                require(all(type(n) is int and n > 0 for n in counts))
+                require(max(counts, default=0) <= strokes <= sum(counts))
+                require(all(isinstance(d["family"], str) and d["family"] for d in cards))
+                panel.update(meanStrokes=fmean(counts) if counts else None,
+                             maxStrokes=max(counts, default=None), families=len({d["family"] for d in cards}))
+            panels[current].append(panel)
             activity[current]["resample"] += int(event["resampled"])
             return
         if kind in ("question", "timeout"):

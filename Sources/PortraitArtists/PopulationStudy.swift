@@ -1,11 +1,12 @@
 import Foundation
 
 package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
-  case styles, flowVariants, linework, models, restraint, accents
+  case styles, audition, flowVariants, linework, models, restraint, accents
   package var paired: Bool { self == .restraint || self == .accents }
   package var title: String {
     switch self {
     case .styles: "Mark styles"
+    case .audition: "Style auditions"
     case .flowVariants: "Flow variants"
     case .linework: "Line variations"
     case .models: "Model studies"
@@ -16,6 +17,7 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
   package var question: String {
     switch self {
     case .styles: "Which marks carry the likeness?"
+    case .audition: "Kill weak drawings, then keep the panel or compare pairs before evolving."
     case .flowVariants: "Compare structural Flow, alternate tracing, feature accents and independent scene detail."
     case .linework: "Compare softer bends, sharper corners, shifted lines and supported joins with the original strokes."
     case .models: "Compare local SwiftSketch curves with observed outlines, structural Flow and combined drawings. First inference can take minutes."
@@ -26,6 +28,9 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
   package static let panelSize = 6
 
   package var setupDescription: String {
+    if self == .audition {
+      return "Start with different line styles and levels of detail. Kill weak drawings, keep the rest or pick favorites in Train A/B. Start evolution when ready."
+    }
     if paired { return "\(question) Requires a visible face." }
     guard self == .styles else { return question }
     let names = PopulationArtist.active.map(\.title).formatted(.list(type: .and))

@@ -12,7 +12,7 @@ struct PopulationGallery {
 
   /// A visit to history starts from its stored order. A birth only inserts
   /// the new child, preserving the operator's sample and the other cards.
-  mutating func display(_ search: PopulationSearch, killed: Set<UUID>, continuing: Bool) {
+  mutating func display(_ search: PopulationSearch, killed: Set<UUID>, continuing: Bool, vacancy: Int? = nil) {
     let roster = search.population
     let live = roster.filter { !killed.contains($0.id) }
     removed = roster.filter { killed.contains($0.id) }
@@ -33,7 +33,7 @@ struct PopulationGallery {
       order.append(order[slot])
       order[slot] = child
     } else {
-      order.insert(child, at: min(slot, order.count))
+      order.insert(child, at: min(vacancy ?? slot, order.count))
     }
     show(order)
   }
@@ -45,14 +45,46 @@ struct PopulationGallery {
     let newlyRemoved = (panel + more).filter { killed.contains($0.id) }
     guard !newlyRemoved.isEmpty || !restored.isEmpty else { return }
     removed = newlyRemoved + removed.filter { killed.contains($0.id) }
-    var replacements = (restored + more.filter { !killed.contains($0.id) })[...]
-    var cards = panel.compactMap { killed.contains($0.id) ? replacements.popFirst() : $0 }
-    let pending = Set(restored.map(\.id))
-    while let member = replacements.first, pending.contains(member.id) {
-      cards.insert(member, at: 0)
-      replacements.removeFirst()
+    var replacements = more.filter { !killed.contains($0.id) }
+    var cards = [PopulationMember]()
+    var revivals = restored[...]
+    var visible = panel.filter { !killed.contains($0.id) }
+    for member in panel {
+      if !killed.contains(member.id) { cards.append(member); continue }
+      if let revived = revivals.popFirst() {
+        cards.append(revived)
+        visible.append(revived)
+      } else if !replacements.isEmpty {
+        let index = Self.refill(in: replacements, beside: visible, replacing: member)
+        let choice = replacements.remove(at: index)
+        cards.append(choice)
+        visible.append(choice)
+      }
     }
-    show(cards + Array(replacements))
+    show(Array(revivals) + cards + replacements)
+  }
+
+  /// Prefer an unrepresented mark family, then maximize the smallest
+  /// difference from any visible drawing, including the rejected original.
+  /// Bound the work per click rather than sorting a growing reserve.
+  private static func refill(in candidates: [PopulationMember], beside cards: [PopulationMember],
+    replacing removed: PopulationMember) -> Int {
+    guard candidates.count > 1 else { return 0 }
+    let families = Set(cards.map(\.metrics.family))
+    let references = cards + [removed]
+    var best = 0, bestScore = -1.0
+    let samples = min(32, candidates.count)
+    for i in 0..<samples {
+      let index = i * (candidates.count - 1) / (samples - 1)
+      let candidate = candidates[index]
+      let distance = references.map { candidate.visualDistance(to: $0) }.min() ?? 0
+      let score = (families.contains(candidate.metrics.family) ? 0.0 : 1.0) + distance
+      if score > bestScore {
+        best = index
+        bestScore = score
+      }
+    }
+    return best
   }
 
   /// A round-robin queue reaches every survivor without replacement, even

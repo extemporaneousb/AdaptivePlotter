@@ -1,4 +1,5 @@
 import SwiftUI
+import PortraitArtists
 import PortraitLibrary
 
 struct PopulationPlaybackControls: View {
@@ -35,12 +36,24 @@ struct PopulationPlaybackControls: View {
       HStack(spacing: 10) {
         Button("Train A/B", systemImage: "rectangle.split.2x1", action: train)
           .disabled(model.isBusy || survivors < 2).accessibilityIdentifier("population.compare")
+        if workspace.sheet?.record.search.study == .audition, workspace.sheet?.record.summary.previous == nil {
+          let accepted = workspace.unconfirmedPanel
+          Button(gallery.more.isEmpty ? "Keep panel" : "Keep & next", systemImage: "checkmark") {
+            Task { await model.keepAudition(accepted) }
+          }.disabled(model.isBusy || workspace.playing || accepted.isEmpty)
+            .help("Keep only unjudged cards and advance. Existing A/B choices stand. No breeding.")
+            .accessibilityIdentifier("population.keepPanel")
+        }
         if model.isBusy && workspace.playing { ProgressView().controlSize(.small) }
         Spacer(minLength: 0)
         PopulationScoring(workspace: workspace).disabled(model.isBusy || workspace.playing)
       }
       HStack(spacing: 10) {
-        Text("One new drawing per step").font(.caption).foregroundStyle(.secondary)
+        if let maximum = gallery.panel.map(\.lines.count).max() {
+          let average = gallery.panel.reduce(0) { $0 + $1.lines.count } / gallery.panel.count
+          Text("Strokes · avg \(average) · max \(maximum)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            .help("Stroke counts of the drawings in view")
+        }
         Spacer(minLength: 0)
         Picker("Interval", selection: $workspace.seconds) {
           Text("Manual").tag(0)
@@ -65,7 +78,7 @@ struct PopulationPlaybackControls: View {
           .disabled(!workspace.playing && (model.isBusy || workspace.seconds == 0))
           .accessibilityIdentifier(workspace.playing ? "population.pause" : "population.evolve")
           .help(workspace.seconds == 0 ? "Choose an interval to start playback, or use Step." :
-            "Replace one drawing per tick using random survivors. Pause after \(workspace.runLimit) replacements.")
+            "Breed one drawing per tick. This run pauses at step \(workspace.runLimit). Killing a drawing updates scoring without changing that limit.")
       }
     }
   }

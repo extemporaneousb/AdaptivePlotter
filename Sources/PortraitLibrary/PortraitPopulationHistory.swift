@@ -207,6 +207,16 @@ extension FlowPortfolioStore {
     return try await Self.append(event, to: record, in: library)
   }
 
+  /// One explicit confirmation of the currently displayed survivors. Use
+  /// a single record transaction and a stable intent for autosave replay.
+  package func keepPanel(_ events: [PopulationDecision], in record: PopulationRecord) async throws -> PopulationReview {
+    guard !events.isEmpty, events.count <= PopulationStudy.panelSize,
+      events.allSatisfy({ $0.vote == .parent && $0.targets.count == 1 }),
+      record.review.judged.isDisjoint(with: events.flatMap(\.targets)),
+      Set(events.flatMap(\.targets)).count == events.count else { throw PopulationError.invalidHistory }
+    return try await Self.append(events[0], to: record, keeping: Array(events.dropFirst()), in: library)
+  }
+
   /// A saved member may also appear in an ancestor or an already-created
   /// sibling. The original Drawing has immutable birth context. Reusing its
   /// candidate intent with a different round's provenance would conflict.
@@ -251,7 +261,8 @@ extension FlowPortfolioStore {
   /// The caller's snapshot may predate another judgment or a save. Read and
   /// append in one Library actor turn so concurrent edits cannot lose events.
   private static func append(_ event: PopulationDecision, to record: PopulationRecord,
-    prepared: DrawingLibraryPreparedRetention? = nil, in library: isolated DrawingLibrary) throws -> PopulationReview {
+    prepared: DrawingLibraryPreparedRetention? = nil, keeping others: [PopulationDecision] = [],
+    in library: isolated DrawingLibrary) throws -> PopulationReview {
     guard let row = try library.record(.init(kind: reviewKind, id: record.summary.id)),
       row.photos == [record.summary.photo], row.assets == [record.poolDigest] else {
       throw PopulationError.invalidHistory
@@ -260,7 +271,7 @@ extension FlowPortfolioStore {
     next.review = try decodeReview(row)
     try next.review.validate(in: record.search)
     if let prior = next.review.events.first(where: { $0.id == event.id }) {
-      guard prior == event else { throw PopulationError.invalidHistory }
+      guard prior == event, others.allSatisfy(next.review.events.contains) else { throw PopulationError.invalidHistory }
       if let prepared { library.discardPending(prepared.token) }
       return next.review
     }
@@ -269,7 +280,13 @@ extension FlowPortfolioStore {
       if let prepared { library.discardPending(prepared.token) }
       return next.review
     }
-    try next.review.apply(event, in: next.search)
+    if event.vote == .parent {
+      let eligible = Set(next.search.population.map(\.id)).subtracting(next.review.killed)
+      guard ([event] + others).flatMap(\.targets).allSatisfy(eligible.contains) else {
+        throw PopulationError.invalidHistory
+      }
+    }
+    for item in [event] + others { try next.review.apply(item, in: next.search) }
     let records = [try reviewRow(next)]
     if let prepared {
       _ = try library.commitRetentions([prepared], records: records, intent: .init(id: event.id))

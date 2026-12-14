@@ -93,16 +93,18 @@ final class PopulationPairSession {
     let killed = current.review.killed
     let survivors = current.search.population.filter { !killed.contains($0.id) }
     let history = state.reviewedPairs
+    let audition = current.search.study == .audition && current.summary.previous == nil
     let controls = current.search.study.paired ? current.search.members : []
     let skipped = deferred
     let last = previous.map { Set($0.targets) }
     // Count presentations, not excluded pairs. The latter changes when
     // survivors die, on history reload and when unanswered questions cycle.
     let seekMatch = seeksMatch
+    let seekDensity = audition && presented % 3 == 1
     let sample = await Task.detached(priority: .userInitiated) {
       let live = Set(survivors.map(\.id))
       let committed = history.filter { $0.isSubset(of: live) }
-      let choices = PopulationPairSampler(survivors: survivors, controls: controls, preference: fit, seekMatch: seekMatch)
+      let choices = PopulationPairSampler(survivors: survivors, controls: controls, preference: fit, seekMatch: seekMatch, seekDensity: seekDensity)
       if let next = choices.next(excluding: committed.union(skipped)) { return Selection.fresh(next) }
       if !skipped.isEmpty {
         // Timeout is not Skip. Revisit unanswered questions only after all
@@ -128,7 +130,7 @@ final class PopulationPairSession {
       shown = nil
       // Only a fully judged roster can request a birth by itself. A failed
       // birth, a time limit or an explicit Hold always takes precedence.
-      if action == .submission, !held, state.runStep < state.runLimit,
+      if action == .submission, !audition || evolve, !held, state.runStep < state.runLimit,
         survivors.count >= 2, reviewed, !model.isBusy {
         await breed(model)
       }
@@ -225,9 +227,10 @@ struct PopulationPairSampler: Sendable {
   let controls: [PopulationMember]
   let preference: PortraitPreference?
   var seekMatch = false
+  var seekDensity = false
 
   func next(excluding seen: Set<Set<UUID>>) -> Pair? {
     PopulationComparison.question(from: survivors, controls: controls, excluding: seen,
-      preference: preference, seed: .random(in: 1...UInt64.max), seekMatch: seekMatch)
+      preference: preference, seed: .random(in: 1...UInt64.max), seekMatch: seekMatch, seekDensity: seekDensity)
   }
 }
