@@ -16,6 +16,7 @@ let package = Package(
     .executable(name: "AdaptivePlotter", targets: ["PlotterApp"]),
     .executable(name: "PortraitStudio", targets: ["PortraitStudio"]),
     .executable(name: "DrawingDestinationHarness", targets: ["DrawingDestinationHarness"]),
+    .executable(name: "StrokeCorpusVerifier", targets: ["StrokeCorpusVerifier"]),
   ],
   targets: [
     .executableTarget(name: "WorkshopDenseGuides", dependencies: ["Drawing", "PlotterModel", "PortraitArtists", "PortraitCore"],
@@ -31,6 +32,7 @@ let package = Package(
     .executableTarget(name: "FlowProductionProfile", dependencies: ["PortraitArtists", "PortraitCore", "PortraitLibrary", "PortraitStudioUI", "PlotterModel", "DrawingLibrary"]),
     .executableTarget(name: "HistoricalDrawingImport", dependencies: ["DrawingLibrary", "PortraitCore", "PortraitArtists", "PortraitLibrary", "PlotterModel"]),
     .executableTarget(name: "DrawingDestinationHarness", dependencies: ["DrawingLibrary", "PortraitCore", "PortraitLibrary", "PlotterModel"]),
+    .executableTarget(name: "StrokeCorpusVerifier", dependencies: ["DrawingLibrary", "PortraitCore"]),
     .target(name: "EpisodeCore"),
     .target(
       name: "EpisodeRuntime",

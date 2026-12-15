@@ -8,6 +8,45 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Private Studio corpus and clean-directory verification, 2026-12-15
+
+[Studio workflow tests](../Tests/PortraitStudioTests/StudioCorpusWorkflowTests.swift)
+used disposable Libraries to capture exact ordered Population A/B paths and
+reference bitmaps, unanswered exposure, Skip, Human Kill and Undo, a saved
+Drawing correction and a freshly reopened Flow comparison. Explicit new
+feedback was linked to its exact Drawing Exchange ranking after an injected
+post-commit response failure. Historical feedback kept its original owner.
+A second series captured Flow pruning, restore, Undo and Redo against the
+original retained stroke set and verified sibling Drawing masks offline.
+Author Stroke reopened an exact zero-byte parser refusal, and a re-pinned
+syntactically valid substitution failed. A queued cancellation preserved its
+earlier successful compiler evaluation with an empty diagnostic list.
+
+The enabled [local model fixture](../Tests/PortraitStudioTests/PopulationPreferenceExperiment.swift)
+ran actual pinned CPU SwiftSketch inference at seed 42 on a synthetic photo.
+Studio saved an inherited Model member from an evolved round. Its corpus
+entry pointed to the exact founding bank and matched its admitted receipt.
+The checks replayed the cold analyzed crop and typed curve conversion, verified
+the saved program and reproduced the preview with the production renderer.
+Two independent readers admitted a 20-record mixed export with 7 training
+and 13 held-out entries. The export included an actual Studio compiler
+refusal, corrected authoring, synthetic human and agent assessment exercises,
+and a separately classified native result fixture with two controller
+observations and one ink observation. The last three use software fixture
+ports and preserve their raw declared environment.
+
+[Private Library checks](../Tests/DrawingLibraryTests/CorpusTests.swift)
+covered default-off admission, stale consent, retries, interrupted staging,
+cold recovery, and erasure of managed snapshots even with an indexed payload
+missing. Ordinary Photos and Drawings retained their own custody. The
+independent reader verified a companion with two inspection-only records and a
+deliberately excluded bridge with no payload. Pooling the bridge with older
+opposing split reservations failed. Re-pinned substitutions of linked attempts,
+source lineage and missing-state decisions failed. The original v1 Drawing
+Exchange sample opened and yielded a typed private baseline preserving its
+exact selected Drawing and program; original invocation fields stayed marked
+unavailable. Corpus snapshots use their versioned format from this introduction.
+
 ## Hosted Stroke artists and retained Flow redraw, 2026-12-15
 
 [Host tests](../Tests/PortraitStudioTests/ArtistHostTests.swift) observed one

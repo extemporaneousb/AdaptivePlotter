@@ -12,6 +12,7 @@ struct PopulationView: View {
   @State private var comparing: UUID?
   @State private var evolveDuringReview = false
   @State private var parentComparison: UUID?
+  @State private var parentExposure: StudioPopulationExposure?
   @State private var cropPreview = PopulationCropPreview()
   private enum Collection { case more, removed }
   @State private var collection: Collection?
@@ -106,7 +107,7 @@ struct PopulationView: View {
     .onChange(of: workspace.openRevision) { _, _ in comparing = nil; resetInspection() }
     .onChange(of: workspace.selectedID) { _, _ in resetInspection() }
     .onChange(of: workspace.review?.killed) { _, killed in
-      if let detail, killed?.contains(detail) == true { self.detail = nil; parentComparison = nil }
+      if let detail, killed?.contains(detail) == true { self.detail = nil; parentComparison = nil; parentExposure = nil }
       if collection == .more && workspace.gallery.more.isEmpty { collection = nil }
       if collection == .removed && workspace.gallery.removed.isEmpty { collection = nil }
     }
@@ -120,6 +121,7 @@ struct PopulationView: View {
   private func resetInspection() {
     detail = nil
     parentComparison = nil
+    parentExposure = nil
     collection = nil
   }
 
@@ -224,6 +226,8 @@ struct PopulationView: View {
         if !sheet.isReviewOnly, let source = sheet.record.search.reference(for: member), source.id != member.id,
           !killed.contains(source.id) {
           Button("Compare source", systemImage: "rectangle.split.2x1") {
+            parentExposure = model.populationExposure(for: [source, member], sheet: sheet,
+              prompt: search.study.question, conditions: ["surface": "Population compare source", "sides": "source, variant"])
             parentComparison = member.id
           }.disabled(model.isBusy).accessibilityIdentifier("population.compareParent")
         }
@@ -317,7 +321,7 @@ struct PopulationView: View {
                 Text(member.name).font(.headline).lineLimit(1)
                 if !sheet.isReviewOnly {
                   Button("Undo kill", systemImage: "arrow.uturn.backward") {
-                    judge(.clear, member.id, in: sheet.record.summary.id)
+                    judge(.clear, member, in: sheet, surface: "Removed")
                   }.disabled(model.isBusy).accessibilityIdentifier("population.undo.\(member.id.uuidString)")
                 }
               }.frame(height: 260)
@@ -376,7 +380,7 @@ struct PopulationView: View {
       HStack(spacing: 8) {
         if !sheet.isReviewOnly {
           Button("Kill", systemImage: "xmark") {
-            judge(.reject, member.id, in: sheet.record.summary.id)
+            judge(.reject, member, in: sheet, surface: large ? "Inspect" : collection == .more ? "More drawings" : "Gallery")
           }.help("Remove this drawing from the gallery and breeding. Undo in Removed.")
             .disabled(!model.canRejectPopulationMember(member.id))
             .accessibilityIdentifier("population.reject.\(identifier)")
@@ -396,13 +400,8 @@ struct PopulationView: View {
   }
 
   private func printView(_ sheet: PopulationSheet, member: PopulationMember) -> some View {
-    let geometry = sheet.geometry(for: member)
-    return Canvas { context, size in
-      let area = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8)
-      guard let geometry, let transform = DrawingViewportTransform(source: sheet.field, in: area,
-        verticalAxis: .up) else { return }
-      DrawingViewportPaint(transform.project(geometry)).draw(in: context)
-    }.background(.white).clipShape(RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
+    StudioPopulationCanvas(geometry: sheet.geometry(for: member), field: sheet.field)
+      .clipShape(RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
       .accessibilityValue(sheet.appearance.source.label)
   }
 
@@ -417,19 +416,27 @@ struct PopulationView: View {
     }
   }
 
-  private func judge(_ vote: PopulationVote, _ id: UUID, in round: UUID) {
+  private func judge(_ vote: PopulationVote, _ member: PopulationMember, in sheet: PopulationSheet, surface: String) {
+    let id = member.id, round = sheet.record.summary.id
+    let admission = model.store?.library.corpusAdmissionSnapshot()
+    var conditions = ["surface": surface]
+    if let slot = workspace.gallery.panel.firstIndex(where: { $0.id == id }) {
+      conditions["slot"] = String(slot + 1)
+    }
     if vote == .reject, let run = workspace.liveRun {
-      // An admitted birth may displace a clicked card before this task
-      // starts. Follow the immutable ID for one tick of this run only.
+      // A birth can promote the action to its child. Its exposure keeps the earlier canvas.
       Task {
         guard workspace.liveRun === run, workspace.selectedID == round ||
           workspace.current?.summary.previous == round else { return }
-        await model.judgePopulation(.reject, targets: [id])
+        let exposure = model.populationExposure(for: [member], sheet: sheet, prompt: "Kill", conditions: conditions, admission: admission)
+        await model.judgePopulation(.reject, targets: [id], exposure: exposure)
       }
     } else {
       performIfCurrent(round: round) {
         guard (workspace.review?.killed.contains(id) == true) == (vote == .clear) else { return }
-        await model.judgePopulation(vote, targets: [id])
+        let exposure = model.populationExposure(for: [member], sheet: sheet,
+          prompt: vote == .clear ? "Undo kill" : "Kill", conditions: conditions, admission: admission)
+        await model.judgePopulation(vote, targets: [id], exposure: exposure)
       }
     }
   }
@@ -439,15 +446,15 @@ struct PopulationView: View {
     func answer(_ vote: PopulationVote) {
       let opening = sheet.record.summary.id
       performIfCurrent(round: opening) {
-        await model.judgePopulation(vote, targets: shown.map(\.id))
-        guard opening == workspace.selectedID, model.error == nil else { return }
-        parentComparison = nil; detail = nil
+        guard let recorded = await model.judgePopulation(vote, targets: shown.map(\.id), exposure: parentExposure),
+          recorded.vote == vote, opening == workspace.selectedID, model.error == nil else { return }
+        parentComparison = nil; parentExposure = nil; detail = nil
       }
     }
     return VStack(spacing: 14) {
       HStack {
         Button(collection == .more ? "More drawings" : "All drawings", systemImage: "chevron.left") {
-          parentComparison = nil; detail = nil
+          parentComparison = nil; parentExposure = nil; detail = nil
         }
         Spacer()
         Text("Source / " + change(sheet, member: target)).monospacedDigit()

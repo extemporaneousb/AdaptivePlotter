@@ -14,6 +14,90 @@ import Testing
 @Suite("Portrait Studio Redraw at Size", .serialized)
 @MainActor
 struct StudioRedrawWorkflowTests {
+  @Test("Studio redraw opts in to exact private capture and distinguishes revocation from default off")
+  func privateCorpusRedraw() async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let base = try await fixture.retainBase()
+    let baseRef = try #require(base.reference)
+    try await fixture.select(baseRef)
+    let sizing = try await fixture.browser.redrawSizing(for: base)
+    let status = fixture.browser.corpusCaptureStatus
+
+    #expect(try await fixture.library.corpusConsent() == nil)
+    try await fixture.redraw(try #require(sizing.size(atHeight: 55)))
+    #expect(try await fixture.library.corpusHistory().isEmpty)
+    #expect(status.issue == nil)
+    #expect(!FileManager.default.fileExists(atPath: fixture.directory.appendingPathComponent("private-corpus").path))
+
+    _ = try await fixture.library.setCorpusRetentionEnabled(true)
+    try await fixture.select(baseRef)
+    try await fixture.redraw(try #require(sizing.size(atHeight: 45)))
+    let drawing = try #require(fixture.sketches.selected)
+    let reference = try #require(drawing.reference)
+    let captured = try await fixture.library.corpusHistory()
+    let attempts: [CorpusAttempt] = captured.compactMap { if case .attempt(let entry) = $0 { return entry }; return nil }
+    let attempt = try #require(attempts.first)
+    #expect(attempts.count == 1)
+    #expect(attempt.drawing == reference && attempt.program == drawing.program)
+    #expect(attempt.document?.document == StrokeCompiler.decompile(drawing.program))
+    #expect(attempt.preview?.bytes == (try PortraitDrawingPreview.png(drawing)))
+    #expect(attempt.provenance?.requestedSize?.height == 45)
+    #expect(attempt.provenance?.identity.artist == PortraitFlowProducerClaim.producerID)
+    #expect(attempt.provenance?.target == nil && attempt.missing.contains { $0.fact == .target })
+    #expect(attempt.evidence.contains { $0.role == .analysis })
+    #expect(attempt.rawOutput == nil && attempt.missing.contains { $0.fact == .rawOutput })
+    #expect(captured.contains {
+      if case .assessment(let value) = $0, case .compiler = value.author { return value.target == .attempt(attempt.id) }
+      return false
+    })
+    #expect(status.issue == nil)
+
+    let stale = try #require(await PortraitCorpusCapture.begin(fixture.library, status: status))
+    try await fixture.library.eraseCorpus()
+    _ = try await fixture.library.setCorpusRetentionEnabled(true)
+    await stale.finish(rejecting: CancellationError())
+    #expect(status.issue == .consentChanged)
+    #expect(try await fixture.library.corpusHistory().isEmpty)
+    #expect(try await fixture.library.drawing(reference).program == drawing.program)
+    await fixture.close()
+
+    let deniedRoot = fixture.root.appendingPathComponent("Denied", isDirectory: true)
+    let denied = DrawingLibrary(directoryURL: deniedRoot)
+    try await denied.open()
+    try FileManager.default.createDirectory(at: deniedRoot.appendingPathComponent("private-corpus", isDirectory: true),
+      withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+    status.clear()
+    #expect(await PortraitCorpusCapture.begin(denied, status: status) == nil)
+    #expect(status.issue == .consentUnavailable)
+    await denied.closeLibrary()
+  }
+
+  @Test("A redraw admitted while off does not capture after consent changes during retained input retrieval")
+  func redrawConsentBeforeInput() async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let base = try await fixture.retainBase()
+    let reference = try #require(base.reference)
+    try await fixture.select(reference)
+    let size = try #require(try await fixture.browser.redrawSizing(for: base).size(atHeight: 58))
+    let loading = DrawingEditCommitGate()
+    defer { loading.release() }
+    fixture.browser.redrawInputWillLoad = {
+      await Task.detached { try? loading.hold(); return () }.value
+    }
+    #expect(try await fixture.library.corpusConsent() == nil)
+    let request = try #require(fixture.browser.redrawSelected(reference, at: size, route: fixture.navigation))
+    try #require(await loading.waitUntilHeld())
+    _ = try await fixture.library.setCorpusRetentionEnabled(true)
+    loading.release()
+    await request.value
+    #expect(fixture.browser.error == nil && fixture.browser.corpusCaptureStatus.issue == nil)
+    #expect(fixture.route.drawing != reference && fixture.route.drawing != nil)
+    #expect(try await fixture.library.corpusHistory().isEmpty)
+    await fixture.close()
+  }
+
   @Test("The Studio action redraws the exact EXIF crop behind an edit and preserves its comparison")
   func editedRedrawRoundTrip() async throws {
     let fixture = RedrawFixture()

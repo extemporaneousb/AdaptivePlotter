@@ -101,34 +101,8 @@ package enum PortraitDrawingImages {
   private static func imageGeometry(width: Int, height: Int, orientation exif: Int,
     raster: PortraitRaster, geometry: PortraitAnalysisGeometry, field: Size2<FieldSpace>)
     throws -> ArtistImageGeometry {
-    let w = Double(width), h = Double(height)
-    let orientation: [Double]
-    switch exif {
-    case 1: orientation = [1,0,0,0,1,0,0,0,1]
-    case 2: orientation = [-1,0,w,0,1,0,0,0,1]
-    case 3: orientation = [-1,0,w,0,-1,h,0,0,1]
-    case 4: orientation = [1,0,0,0,-1,h,0,0,1]
-    case 5: orientation = [0,1,0,1,0,0,0,0,1]
-    case 6: orientation = [0,-1,h,1,0,0,0,0,1]
-    case 7: orientation = [0,-1,h,-1,0,w,0,0,1]
-    default: orientation = [0,1,0,-1,0,w,0,0,1]
-    }
-    let orientedWidth = exif >= 5 ? h : w, orientedHeight = exif >= 5 ? w : h
-    let sx = Double(geometry.decodedWidth) / orientedWidth * Double(raster.width) / geometry.crop.width
-    let sy = Double(geometry.decodedHeight) / orientedHeight * Double(raster.height) / geometry.crop.height
-    let tx = -geometry.crop.x * Double(raster.width) / geometry.crop.width
-    let ty = -geometry.crop.y * Double(raster.height) / geometry.crop.height
-    let sourceToInput = try ExchangeTransform([sx*orientation[0],sx*orientation[1],sx*orientation[2]+tx,sy*orientation[3],sy*orientation[4],sy*orientation[5]+ty,0,0,1])
-    let inputToField = try ExchangeTransform([field.width / Double(raster.width),0,0,0,-field.height / Double(raster.height),field.height,0,0,1])
-
-    let left = geometry.crop.x / Double(geometry.decodedWidth) * orientedWidth
-    let top = geometry.crop.y / Double(geometry.decodedHeight) * orientedHeight
-    let right = (geometry.crop.x + geometry.crop.width) / Double(geometry.decodedWidth) * orientedWidth
-    let bottom = (geometry.crop.y + geometry.crop.height) / Double(geometry.decodedHeight) * orientedHeight
-    return try ArtistImageGeometry(sourceWidth: orientedWidth, sourceHeight: orientedHeight,
-      cropX: left, cropY: top, cropWidth: min(orientedWidth - left, right - left),
-      cropHeight: min(orientedHeight - top, bottom - top),
-      orientedSourceToInput: ExchangeTransform([sx,0,tx,0,sy,ty,0,0,1]),
-      encodedSourceToInput: sourceToInput, encodedEXIFOrientation: exif, inputToField: inputToField)
+    try ArtistImageGeometry.sampledCrop(width: width, height: height, orientation: exif,
+      decoded: (geometry.decodedWidth, geometry.decodedHeight), raster: (raster.width, raster.height),
+      crop: (geometry.crop.x, geometry.crop.y, geometry.crop.width, geometry.crop.height), field: field)
   }
 }

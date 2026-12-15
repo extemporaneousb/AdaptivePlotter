@@ -1,5 +1,6 @@
 import Foundation
 import PortraitCore
+import os
 
 public enum DrawingLibraryError: Error, Sendable {
   case unavailable(String), staleSelection, invalidIdentity, invalidQuery, closed
@@ -50,6 +51,8 @@ public actor DrawingLibrary {
   package var cachedExchangeCatalog: LibraryExchangeCatalog?
   package let payloadValidators: ExchangePayloadValidators
   package let producerValidators: DrawingProducerValidators
+  let corpusResultProvenance: CorpusResultProvenance
+  nonisolated let corpusAdmission = OSAllocatedUnfairLock<CorpusAdmission?>(initialState: nil)
   package static let selectedDrawingCacheLimit = 8
   package var selectedDrawingCache: [DrawingRef: (indexDigest: ExchangeDigest, files: VerifiedExchangeFiles, value: Drawing)] = [:]
   // Least recently used first. Eviction releases only this owner's cached value;
@@ -66,10 +69,14 @@ public actor DrawingLibrary {
   private var resultWork = 0
   private var closeWaiters: [CheckedContinuation<Void, Never>] = []
   package var closed = false
+  package var corpusFault: (@Sendable (CorpusWriteBoundary) throws -> Void)?
+
+  package func setCorpusFault(_ fault: (@Sendable (CorpusWriteBoundary) throws -> Void)?) { corpusFault = fault }
   public init(directoryURL: URL, validators: DrawingProducerValidators = .init(),
-    payloadValidators: ExchangePayloadValidators = .init()) {
+    payloadValidators: ExchangePayloadValidators = .init(), corpusResultProvenance: CorpusResultProvenance = .admittedExchange) {
     self.directoryURL = directoryURL; producerValidators = validators
     self.payloadValidators = payloadValidators
+    self.corpusResultProvenance = corpusResultProvenance
   }
   public nonisolated static var defaultDirectoryURL: URL {
     FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -77,8 +84,14 @@ public actor DrawingLibrary {
   }
   /// Actual app owners call this once before domain reload or preparing values.
   /// Readonly inspectors deliberately omit it and never acquire a writer lease.
-  public func open() throws { _ = try commonCatalog() }
-  public func recover() throws { _ = try commonCatalog(includingFailedResults: true) }
+  public func open() throws {
+    let catalog = try commonCatalog()
+    if corpusAdmission.withLock({ $0 == nil }) { refreshCorpusAdmission(using: catalog.storage) }
+  }
+  public func recover() throws {
+    let catalog = try commonCatalog(includingFailedResults: true)
+    refreshCorpusAdmission(using: catalog.storage)
+  }
   package var commonDatabaseURL: URL { directoryURL.appendingPathComponent("drawing-library.sqlite") }
   package func libraryDatabase() throws -> DrawingLibraryDatabase {
     guard !closed else { throw DrawingLibraryError.closed }
@@ -131,6 +144,7 @@ public actor DrawingLibrary {
   }
   public func closeLibrary() async {
     closed = true
+    corpusAdmission.withLock { $0 = .unavailable }
     if resultWork > 0 {
       await withCheckedContinuation { closeWaiters.append($0) }
     }

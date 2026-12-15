@@ -8,10 +8,15 @@ public actor ArtistContext {
   private let strokeLimit: Int
   private let pointLimit: Int
   private var remainingFeedback: Int
+  private let provenance: ArtistProvenance
+  private let capture: ArtistCapture?
   private var lastEvaluation: (StrokeDocument, ArtistHost.Compilation)?
 
-  fileprivate init(host: ArtistHost, budget: ArtistBudget, target: DrawingTarget?) {
+  fileprivate init(host: ArtistHost, provenance: ArtistProvenance, capture: ArtistCapture?) {
     self.host = host
+    self.provenance = provenance
+    self.capture = capture
+    let budget = provenance.budget, target = provenance.target
     (strokeLimit, pointLimit) = ArtistHost.limits(budget, target: target)
     remainingFeedback = max(0, budget.maximumFeedbackCalls)
   }
@@ -21,12 +26,16 @@ public actor ArtistContext {
     guard remainingFeedback > 0 else { throw ArtistHostError.feedbackBudget }
     remainingFeedback -= 1
     let value = try await evaluate(candidate)
+    if let capture {
+      await capture.record(.feedback(.init(document: candidate, program: value.program,
+        diagnostics: value.diagnostics, provenance: provenance)))
+    }
     return value.diagnostics
   }
 
   fileprivate func evaluate(_ candidate: StrokeDocument) async throws -> ArtistHost.Compilation {
     try Task.checkCancellation()
-    if let lastEvaluation, lastEvaluation.0 == candidate { return lastEvaluation.1 }
+    if let lastEvaluation, lastEvaluation.0 == candidate { return lastEvaluation.1.replayed }
     let value = try await host.evaluate(candidate, strokeLimit: strokeLimit, pointLimit: pointLimit)
     try Task.checkCancellation()
     // An over-budget document can be larger than the host's hard ceiling.
@@ -76,6 +85,8 @@ public actor ArtistHost {
   fileprivate struct Compilation: Sendable {
     let program: DrawingProgram?
     let diagnostics: [ArtistDiagnostic]
+    var use: ArtistCapture.Use = .executed
+    var replayed: Self { .init(program: program, diagnostics: diagnostics, use: .compilerReplay) }
   }
 
   private struct Waiter {
@@ -116,52 +127,79 @@ public actor ArtistHost {
   /// can use its strokes as material and compile the selected document later.
   public nonisolated func prepare<A: Artist>(_ artist: A,
     request: ArtistRequest<A.Settings>) async throws -> StrokeDocument {
-    try Task.checkCancellation()
     let provenance = try ArtistProvenance(request)
-    let context = ArtistContext(host: self, budget: request.budget, target: request.target)
-    let document = try await invoke(artist, request: request, context: context, provenance: provenance)
-    let (strokes, points) = Self.limits(request.budget, target: request.target)
+    let capture = request.capture
+    let context = ArtistContext(host: self, provenance: provenance, capture: capture)
+    await capture?.record(.started(provenance, request.input))
     do {
+      try Task.checkCancellation()
+      let document = try await artist.draw(request, using: context)
+      await capture?.record(.candidate(document))
+      let (strokes, points) = Self.limits(request.budget, target: request.target)
       _ = try Self.pointCount(document, strokeLimit: strokes, pointLimit: points)
-    } catch let diagnostic as ArtistDiagnostic {
-      throw ArtistInvocationFailure(provenance: provenance, underlyingError: diagnostic)
+      try Task.checkCancellation()
+      await capture?.record(.prepared(document))
+      return document
+    } catch {
+      throw await Self.invocationError(error, provenance: provenance, capture: capture)
     }
-    try Task.checkCancellation()
-    return document
   }
 
   public nonisolated func draw<A: Artist>(_ artist: A,
     request: ArtistRequest<A.Settings>) async throws -> ArtistResult {
-    try Task.checkCancellation()
     let provenance = try ArtistProvenance(request)
-    let context = ArtistContext(host: self, budget: request.budget, target: request.target)
-    let candidate = try await invoke(artist, request: request, context: context, provenance: provenance)
-    let value = try await context.evaluate(candidate)
-    try Task.checkCancellation()
-    return ArtistResult(document: candidate, program: value.program, diagnostics: value.diagnostics, provenance: provenance)
-  }
-
-  private nonisolated func invoke<A: Artist>(_ artist: A, request: ArtistRequest<A.Settings>,
-    context: ArtistContext, provenance: ArtistProvenance) async throws -> StrokeDocument {
+    let capture = request.capture
+    let context = ArtistContext(host: self, provenance: provenance, capture: capture)
+    await capture?.record(.started(provenance, request.input))
+    let candidate: StrokeDocument
     do {
-      let candidate = try await artist.draw(request, using: context)
       try Task.checkCancellation()
-      return candidate
-    } catch is CancellationError {
-      throw CancellationError()
+      candidate = try await artist.draw(request, using: context)
+      await capture?.record(.candidate(candidate))
+      try Task.checkCancellation()
     } catch {
+      throw await Self.invocationError(error, provenance: provenance, capture: capture)
+    }
+    do {
+      let value = try await context.evaluate(candidate)
       try Task.checkCancellation()
-      throw ArtistInvocationFailure(provenance: provenance, underlyingError: error)
+      let result = ArtistResult(document: candidate, program: value.program, diagnostics: value.diagnostics, provenance: provenance)
+      await capture?.record(.evaluated(result, use: value.use))
+      return result
+    } catch {
+      _ = await Self.invocationError(error, provenance: provenance, capture: capture)
+      throw error
     }
   }
 
+  private nonisolated static func invocationError(_ error: any Error, provenance: ArtistProvenance,
+    capture: ArtistCapture?) async -> any Error {
+    if Task.isCancelled || error is CancellationError {
+      await capture?.record(.cancelled)
+      return CancellationError()
+    }
+    let failure = ArtistInvocationFailure(provenance: provenance, underlyingError: error)
+    await capture?.record(.failed(failure))
+    return failure
+  }
+
   public nonisolated func compile<S>(_ candidate: StrokeDocument, for request: ArtistRequest<S>) async throws -> ArtistResult {
-    try Task.checkCancellation()
-    let (strokes, points) = Self.limits(request.budget, target: request.target)
-    let value = try await evaluate(candidate, strokeLimit: strokes, pointLimit: points)
     let provenance = try ArtistProvenance(request)
-    try Task.checkCancellation()
-    return ArtistResult(document: candidate, program: value.program, diagnostics: value.diagnostics, provenance: provenance)
+    let capture = request.capture
+    await capture?.record(.started(provenance, request.input))
+    await capture?.record(.candidate(candidate))
+    do {
+      try Task.checkCancellation()
+      let (strokes, points) = Self.limits(request.budget, target: request.target)
+      let value = try await evaluate(candidate, strokeLimit: strokes, pointLimit: points)
+      try Task.checkCancellation()
+      let result = ArtistResult(document: candidate, program: value.program, diagnostics: value.diagnostics, provenance: provenance)
+      await capture?.record(.evaluated(result, use: value.use))
+      return result
+    } catch {
+      _ = await Self.invocationError(error, provenance: provenance, capture: capture)
+      throw error
+    }
   }
 
   fileprivate static func limits(_ budget: ArtistBudget, target: DrawingTarget?) -> (Int, Int) {
@@ -196,7 +234,7 @@ public actor ArtistHost {
       counts.cacheHits += 1
       let hit = completed.remove(at: index)
       completed.append(hit)
-      return hit.1
+      return hit.1.replayed
     }
     let waiterID = UUID()
     let claim = ArtistWorkClaim()

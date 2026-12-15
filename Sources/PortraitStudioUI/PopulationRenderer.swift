@@ -38,7 +38,26 @@ extension PortraitAuthoringRenderer {
   func population(photo: PhotoRef, data: Data, options: PortraitAnalysisOptions,
     study: PopulationStudy, rounds requestedRounds: Int?, learn: Bool, parent: PopulationRecord?, store: FlowPortfolioStore,
     seed: UInt64, width: Double, automatic: Bool = false, visibleIDs: [UUID]? = nil,
-    retainedCrop: PortraitRaster? = nil, inference: SwiftSketchInference = .shared
+    retainedCrop: PortraitRaster? = nil, inference: SwiftSketchInference = .shared,
+    id: UUID = UUID(), corpus: PortraitCorpusCapture? = nil
+  ) async throws -> PopulationSheet {
+    do {
+      let output = try await makePopulation(photo: photo, data: data, options: options, study: study,
+        rounds: requestedRounds, learn: learn, parent: parent, store: store, seed: seed, width: width,
+        automatic: automatic, visibleIDs: visibleIDs, retainedCrop: retainedCrop, inference: inference,
+        id: id, capture: corpus?.sink)
+      await corpus?.finish()
+      return output
+    } catch {
+      await corpus?.finish(rejecting: error)
+      throw error
+    }
+  }
+
+  private func makePopulation(photo: PhotoRef, data: Data, options: PortraitAnalysisOptions,
+    study: PopulationStudy, rounds requestedRounds: Int?, learn: Bool, parent: PopulationRecord?,
+    store: FlowPortfolioStore, seed: UInt64, width: Double, automatic: Bool, visibleIDs: [UUID]?,
+    retainedCrop: PortraitRaster?, inference: SwiftSketchInference, id: UUID, capture: ArtistCapture?
   ) async throws -> PopulationSheet {
     try Task.checkCancellation()
     let migration = parent.map { record in
@@ -52,7 +71,7 @@ extension PortraitAuthoringRenderer {
     let pool: PortraitLinePool, index: PopulationIndex, digest: ExchangeDigest
     var search: PopulationSearch
     var selected: [UUID] = []
-    let id = UUID(), depth = (parent?.summary.depth ?? -1) + 1
+    let depth = (parent?.summary.depth ?? -1) + 1
     var newPool: DrawingLibraryClosureAsset?
     var poolKey: PopulationCropCache.Key?
     if let parent {
@@ -75,6 +94,7 @@ extension PortraitAuthoringRenderer {
         pool = cached.pool
         index = cached.index
         digest = cached.digest
+        await pool.recordModelReuse(source: data, capture: capture)
       } else {
         let previous = cache?.closest(to: sources)
         let raster: PortraitRaster
@@ -86,7 +106,7 @@ extension PortraitAuthoringRenderer {
         }
         try Task.checkCancellation()
         pool = try await PortraitLinePool.prepare(raster: raster, width: width, study: study,
-          extending: previous, source: data, inference: inference)
+          extending: previous, source: data, inference: inference, capture: capture)
         index = try pool.indexed()
         let asset = try FlowPortfolioStore.populationAsset(pool)
         digest = asset.descriptor.asset.object

@@ -1,3 +1,4 @@
+import DrawingLibrary
 import Foundation
 import Observation
 import PortraitArtists
@@ -12,8 +13,31 @@ final class PopulationPairSession {
     let round: UUID
     let a, b: PopulationMember
     let controlled: Bool
+    let admission: CorpusAdmission
     var choice: PopulationVote? = nil
+    var effectiveDecision: UUID? = nil
+    var recalledFrom: UUID? = nil
     var targets: [UUID] { [a.id, b.id] }
+
+    static func label(_ member: PopulationMember) -> String {
+      member.parents.isEmpty ? member.name : member.metrics.family.title
+    }
+
+    func explanation(study: PopulationStudy, excluded: Bool) -> String {
+      if let choice {
+        if choice == .skip { return "Previously skipped · Choose A or B to add a preference" }
+        let side = choice == .preferFirst ? "A" : "B"
+        return "You chose \(side) · A or B replaces your choice, Skip keeps it"
+      }
+      let kind: String
+      if controlled { kind = "Controlled pair" }
+      else if study.paired { kind = "Free comparison" }
+      else if PopulationComparison.matched(a, b) { kind = "Similar style and stroke count" }
+      else if a.metrics.family == b.metrics.family { kind = "Same style · different detail" }
+      else { kind = "Different styles" }
+      return kind + (excluded
+        ? " · Saved choices are excluded from training" : " · A / B to choose, Space to skip, H to hold")
+    }
 
     func survives(in record: PopulationRecord) -> Bool {
       let killed = record.review.killed
@@ -38,6 +62,10 @@ final class PopulationPairSession {
   private enum Advance { case none, timeout, submission }
   private var advance = Advance.none
   private var presented = 0
+  @ObservationIgnored private var exposure: StudioPopulationExposure?
+  @ObservationIgnored private var exposureTicket: UUID?
+
+  static let prompt = "Which drawing do you prefer?"
   var seeksMatch: Bool { presented % 3 == 2 }
 
   func canRecall(_ model: PortraitAuthoringModel) -> Bool {
@@ -47,6 +75,8 @@ final class PopulationPairSession {
 
   func dismiss(_ model: PortraitAuthoringModel) {
     request = nil
+    exposure = nil
+    exposureTicket = nil
     shown = nil
     previous = nil
     pending = true
@@ -122,7 +152,8 @@ final class PopulationPairSession {
       if case .recycled = sample { deferred = last.map { [$0] } ?? [] }
       presented += 1
       remaining = seconds
-      shown = Question(round: round, a: next.a, b: next.b, controlled: next.controlled)
+      shown = Question(round: round, a: next.a, b: next.b, controlled: next.controlled,
+        admission: store.library.corpusAdmissionSnapshot())
     case .hold:
       restorePrevious(model)
       return
@@ -191,29 +222,65 @@ final class PopulationPairSession {
     request = nil
     deferred.remove(Set(previous.targets))
     shown = Question(round: current.summary.id, a: previous.a, b: previous.b, controlled: previous.controlled,
-      choice: previous.choice)
+      admission: model.store?.library.corpusAdmissionSnapshot() ?? .disabled,
+      choice: previous.choice, effectiveDecision: previous.effectiveDecision, recalledFrom: previous.id)
     Task { await PopulationTrace.shared.question([previous.a, previous.b], round: current.summary.id, timedOut: false) }
     self.previous = nil
     pending = false
     failure = nil
   }
 
+  func expose(_ model: PortraitAuthoringModel, sheet: PopulationSheet, ticket: UUID) async {
+    await admitExposure(model, sheet: sheet, ticket: ticket)?.settle()
+  }
+
+  private func admitExposure(_ model: PortraitAuthoringModel, sheet: PopulationSheet,
+    ticket: UUID) -> StudioPopulationExposure? {
+    guard let pair = shown, pair.id == ticket, pair.round == sheet.record.summary.id,
+      let current = model.population.current, current.summary.id == pair.round,
+      pair.survives(in: current), model.stage == .explore, !model.population.guidePresented else { return nil }
+    if exposureTicket == ticket { return exposure }
+    exposureTicket = ticket
+    var conditions = [
+      "surface": "Population A/B",
+      "sides": "A, B",
+      "A.artistLabel": Question.label(pair.a),
+      "A.strokeCount": String(pair.a.lines.count),
+      "B.artistLabel": Question.label(pair.b),
+      "B.strokeCount": String(pair.b.lines.count),
+      "questionHelp": pair.explanation(study: sheet.record.search.study, excluded: model.population.trainingExcluded),
+      "controlled": String(pair.controlled),
+      "matched": String(PopulationComparison.matched(pair.a, pair.b)),
+      "trainingExcluded": String(model.population.trainingExcluded),
+      "timeLimitSeconds": String(seconds),
+      "heldAtExposure": String(held),
+      "evolveOnTimeout": String(evolve)
+    ]
+    if let recalledFrom = pair.recalledFrom { conditions["recalledFrom"] = recalledFrom.uuidString.lowercased() }
+    exposure = model.populationExposure(id: ticket, for: [pair.a, pair.b], sheet: sheet, prompt: Self.prompt,
+      conditions: conditions, admission: pair.admission)
+    return exposure
+  }
+
   func answer(_ vote: PopulationVote, ticket: UUID, model: PortraitAuthoringModel) async {
     guard !Task.isCancelled, !pending, !model.isBusy, !model.population.guidePresented,
       let pair = shown, pair.id == ticket, let current = model.population.current,
       pair.round == current.summary.id, pair.survives(in: current) else { return }
-    let before = model.population.review?.events.last?.id
+    let basis = model.population.sheet.flatMap { admitExposure(model, sheet: $0, ticket: ticket) }
     pending = true
-    await model.judgePopulation(vote, targets: pair.targets)
+    let recorded = await model.judgePopulation(vote, targets: pair.targets, exposure: basis,
+      superseding: pair.effectiveDecision)
     guard shown?.id == pair.id else { return }
-    guard model.population.selectedID == pair.round, let last = model.population.review?.events.last,
-      last.id != before, last.targets == pair.targets, last.vote == vote else {
+    guard model.population.selectedID == pair.round, let recorded else {
       pending = false
       return
     }
     var answered = pair
     // Skipping a recalled question leaves its earlier preference intact.
-    if vote != .skip || answered.choice == nil { answered.choice = vote }
+    if vote != .skip {
+      answered.choice = vote
+      answered.effectiveDecision = recorded.id
+    } else if answered.choice == nil { answered.choice = vote }
     previous = answered
     shown = nil
     held = false

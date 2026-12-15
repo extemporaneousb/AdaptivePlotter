@@ -58,6 +58,10 @@ package final class PortraitAuthoringModel {
     didSet {
       if stage != .explore { population.stopClock() }
       if stage == .prune { returnToEditing() }
+      if oldValue != stage {
+        flowCorpusCapture = nil
+        flowRankAdmission = stage == .rank ? (store?.library.corpusAdmissionSnapshot() ?? .disabled) : nil
+      }
     }
   }
   package var count = 6
@@ -84,6 +88,15 @@ package final class PortraitAuthoringModel {
   @ObservationIgnored package var publicationBarrier: (@MainActor (FlowAuthoringPublicationBoundary) async -> Void)?
   @ObservationIgnored let renderer: PortraitAuthoringRenderer
   package let population: PopulationWorkspace
+  package let corpusCaptureStatus = PortraitCorpusCaptureStatus()
+  private struct FlowCorpusExposure {
+    let presentation: UUID
+    let comparison: UUID
+    let writer: StudioCorpusWriter
+  }
+  @ObservationIgnored private var flowRankAdmission: CorpusAdmission?
+  @ObservationIgnored private var flowCorpusCapture: (
+    presentation: UUID, token: UUID, task: Task<FlowCorpusExposure?, Never>)?
   @ObservationIgnored private var work: Task<Void, Never>?
   @ObservationIgnored private var openingPortfolio = false
   @ObservationIgnored private var recoveryWork: Task<Void, Never>?
@@ -592,10 +605,29 @@ package final class PortraitAuthoringModel {
     guard let store, let candidate, let program else { return }
     let indices = program.strokes.enumerated().filter { ids.contains($0.element.id) }.map(\.offset)
     let admitted = DispatchTime.now().uptimeNanoseconds
-    await perform("Saving line selection…") {
+    let writer: StudioCorpusWriter?
+    switch action {
+    case .remove, .restore, .undo, .redo:
+      writer = StudioCorpusWriter.begin(store.library, status: corpusCaptureStatus)
+    case .modelProposal, .inheritedSelection, .completeTarget:
+      writer = nil
+    }
+    var observation: (previous: UUID?, writer: StudioCorpusWriter)?
+    await perform("Saving line selection…", reconcile: {
+      guard let observation, let exact = await store.snapshot().latestPrune(candidateID: candidate.id),
+        exact.id != observation.previous, exact.parentRevisionID == observation.previous,
+        exact.action == action,
+        (action != .remove && action != .restore) || exact.affectedIndices == indices.sorted() else { return }
+      await self.retainFlowCorrection(exact, store: store, writer: observation.writer)
+    }) {
       let began = DispatchTime.now().uptimeNanoseconds
       DrawingLibraryDiagnostics.shared.recordDuration("prune.ui.queueWait", since: admitted)
-      _ = try await store.applyPrune(candidateID: candidate.id, action: action, indices: indices)
+      if observation == nil, let writer {
+        let previous = await store.snapshot().latestPrune(candidateID: candidate.id)?.id
+        observation = (previous, writer)
+      }
+      let revision = try await store.applyPrune(candidateID: candidate.id, action: action, indices: indices)
+      if let observation { await self.retainFlowCorrection(revision, store: store, writer: observation.writer) }
       DrawingLibraryDiagnostics.shared.recordDuration("prune.ui.store", since: began)
       let committed = DispatchTime.now().uptimeNanoseconds
       self.selection = []
@@ -604,12 +636,47 @@ package final class PortraitAuthoringModel {
     }
   }
 
+  private func retainFlowCorrection(_ revision: FlowPortfolioPruneRevision, store: FlowPortfolioStore,
+    writer: StudioCorpusWriter) async {
+    let snapshot = await store.snapshot()
+    guard let exact = snapshot.pruneRevisions.first(where: { $0.id == revision.id }),
+      let source = snapshot.candidates.first(where: { $0.id == exact.candidateID }),
+      let rootRef = source.drawing, let assessment = exact.feedback?.assessment,
+      let childRef = exact.drawing ?? (exact.removedIndices.isEmpty ? rootRef : nil) else { return }
+    let basisRef: DrawingRef?
+    if let previous = exact.parentRevisionID {
+      guard let basis = snapshot.pruneRevisions.first(where: { $0.id == previous && $0.candidateID == exact.candidateID }) else { return }
+      basisRef = basis.drawing ?? (basis.removedIndices.isEmpty ? rootRef : nil)
+    } else { basisRef = rootRef }
+    guard let basisRef, basisRef != childRef else { return }
+    do {
+      var unchangedBasis: [AssessmentRef] = []
+      if basisRef != rootRef {
+        var priorID = exact.parentRevisionID
+        while let id = priorID, let prior = snapshot.pruneRevisions.first(where: { $0.id == id && $0.candidateID == exact.candidateID }),
+          prior.action == .completeTarget {
+          guard unchangedBasis.count < CorpusFlowPruneProof.maximumUnchangedBasis,
+            let marker = prior.feedback?.assessment, !unchangedBasis.contains(marker) else {
+            throw CorpusError.invalid("The exact earlier Flow completion could not be retained.")
+          }
+          unchangedBasis.append(marker)
+          priorID = prior.parentRevisionID
+        }
+      }
+      let basis = try await store.library.drawing(basisRef)
+      let child = try await store.library.drawing(childRef)
+      await writer.recordCorrection(id: exact.id, basis: basis, child: child, predecessor: exact.parentRevisionID,
+        exchangeAssessment: assessment, flowPruneBase: rootRef, unchangedFlowBasis: unchangedBasis)
+    } catch { corpusCaptureStatus.reportWrite(error) }
+  }
+
   package func presentRanking(scope: FlowRankingScope, count: Int? = nil) async {
     guard let store else { return }
     await perform("Preparing comparison…", autosave: false) {
       self.presentation = try await store.presentRanking(scope: scope, count: count ?? self.count, seed: UInt64.random(in: 1...UInt64.max))
       self.ranks = [:]; self.rankingPreviews = [:]; self.stage = .rank
       try await self.loadRankingPreviews(); try await self.refresh()
+      await self.retainFlowExposure(renewing: true)
     }
   }
   package func rankCurrentSet() async {
@@ -618,6 +685,7 @@ package final class PortraitAuthoringModel {
       self.presentation = try await store.presentRoundRanking(round.id, seed: UInt64.random(in: 1...UInt64.max))
       self.ranks = [:]; self.rankingPreviews = [:]; self.stage = .rank
       try await self.loadRankingPreviews(); try await self.refresh()
+      await self.retainFlowExposure(renewing: true)
     }
   }
   package func selectPresentation(_ id: UUID) async {
@@ -626,48 +694,169 @@ package final class PortraitAuthoringModel {
       try await store.selectPresentation(id)
       try await self.refresh(); try await self.restoreRanking()
       self.stage = .rank
+      await self.retainFlowExposure(renewing: true)
     }
   }
   package func rank(item: UUID, position: Int) async {
-    guard let store, let presentation else { return }
-    await perform("Saving artistic ranking…") {
-      var next = self.ranks
-      if position <= 0 { next.removeValue(forKey: item) } else { next[item] = position }
-      let tiers = Set(next.values).sorted().map { rank in presentation.items.filter { next[$0.id] == rank }.map(\.id) }
-      _ = try await store.recordRanking(presentationID: presentation.id, orderedGroups: tiers)
-      self.ranks = next; try await self.refresh()
-    }
+    guard let presentation, presentation.items.contains(where: { $0.id == item }) else { return }
+    await submitFlowRanking(for: presentation, change: .rank(item, position))
   }
+
   package func compare(preferred itemID: UUID?) async {
-    guard let store, let presentation, presentation.items.count == 2 else { return }
-    let ids = presentation.items.map(\.id)
-    guard itemID == nil || ids.contains(itemID!) else { return }
-    await perform("Saving artistic comparison…") {
-      let tiers = itemID.map { chosen in [[chosen], ids.filter { $0 != chosen }] } ?? [ids]
-      _ = try await store.recordRanking(presentationID: presentation.id, orderedGroups: tiers)
-      self.ranks = [:]
-      for (index, tier) in tiers.enumerated() { for id in tier { self.ranks[id] = index + 1 } }
-      try await self.refresh()
-      try await self.advanceComparison(after: presentation)
-    }
+    guard let presentation, presentation.items.count == 2,
+      itemID.map({ id in presentation.items.contains(where: { $0.id == id }) }) ?? true else { return }
+    await submitFlowRanking(for: presentation, change: .compare(itemID))
   }
 
   package func declineRanking(neither: Bool) async {
-    guard let store, let presentation else { return }
-    await perform("Saving comparison outcome…") {
-      _ = try await store.recordRanking(presentationID: presentation.id, orderedGroups: [], skipped: !neither, neither: neither)
-      self.ranks = [:]; try await self.refresh()
-      try await self.advanceComparison(after: presentation)
+    guard let presentation else { return }
+    await submitFlowRanking(for: presentation, change: .decline(neither: neither))
+  }
+
+  private enum FlowRankingChange {
+    case rank(UUID, Int), compare(UUID?), decline(neither: Bool)
+    var status: String {
+      switch self {
+      case .rank: "Saving artistic ranking…"
+      case .compare: "Saving artistic comparison…"
+      case .decline: "Saving comparison outcome…"
+      }
+    }
+    var advances: Bool {
+      if case .rank = self { return false }
+      return true
     }
   }
+
+  private func submitFlowRanking(for presentation: FlowPortfolioPresentation, change: FlowRankingChange) async {
+    guard let store else { return }
+    let exposure = await retainFlowExposure()
+    let ids = presentation.items.map(\.id)
+    var submission: (previous: UUID?, groups: [[UUID]], skipped: Bool, neither: Bool, ranks: [UUID: Int])?
+    await perform(change.status, reconcile: {
+      guard let submission, exposure != nil,
+        let rank = await store.snapshot().rankings.last(where: { $0.presentationID == presentation.id }),
+        rank.id != submission.previous, rank.supersedesID == submission.previous,
+        rank.orderedGroups == submission.groups, rank.skipped == submission.skipped,
+        rank.neither == submission.neither else { return }
+      await self.retainFlowAnswer(rank, presentation: presentation, store: store, exposure: exposure)
+    }) {
+      guard self.presentation?.id == presentation.id, self.store === store else { return }
+      if submission == nil {
+        let previous = await store.snapshot().rankings.last { $0.presentationID == presentation.id }?.id
+        switch change {
+        case .rank(let item, let position):
+          var next = self.ranks
+          if position <= 0 { next.removeValue(forKey: item) } else { next[item] = position }
+          let groups = Set(next.values).sorted().map { rank in ids.filter { next[$0] == rank } }
+          submission = (previous, groups, false, false, next)
+        case .compare(let choice):
+          let groups = choice.map { chosen in [[chosen], ids.filter { $0 != chosen }] } ?? [ids]
+          let ranks = Dictionary(uniqueKeysWithValues: groups.enumerated().flatMap { offset, group in
+            group.map { ($0, offset + 1) }
+          })
+          submission = (previous, groups, false, false, ranks)
+        case .decline(let neither):
+          submission = (previous, [], !neither, neither, [:])
+        }
+      }
+      guard let submission else { return }
+      let rank = try await store.recordRanking(presentationID: presentation.id, orderedGroups: submission.groups,
+        skipped: submission.skipped, neither: submission.neither)
+      await self.retainFlowAnswer(rank, presentation: presentation, store: store, exposure: exposure)
+      self.ranks = submission.ranks
+      try await self.refresh()
+      if change.advances { try await self.advanceComparison(after: presentation) }
+    }
+  }
+
   private func advanceComparison(after previous: FlowPortfolioPresentation) async throws {
     guard let store, previous.items.count == 2 else { return }
     do {
       let next = try await store.presentRanking(scope: previous.scope, count: 2, seed: UInt64.random(in: 1...UInt64.max))
       presentation = next; ranks = [:]; rankingPreviews = [:]
       try await loadRankingPreviews(); try await refresh()
+      await retainFlowExposure(renewing: true)
     } catch FlowPortfolioError.unavailable { progress = "Comparison saved. Every available pair has a current ranking." }
   }
+  func mountedFlowRanking() async {
+    await retainFlowExposure()
+  }
+
+  @discardableResult
+  private func retainFlowExposure(renewing: Bool = false) async -> FlowCorpusExposure? {
+    guard stage == .rank, let store, let presentation else { return nil }
+    if !renewing, let captured = flowCorpusCapture, captured.presentation == presentation.id {
+      return await captured.task.value
+    }
+    let token = UUID()
+    let admission = renewing ? store.library.corpusAdmissionSnapshot() : flowRankAdmission
+    let writer = StudioCorpusWriter.begin(store.library, status: corpusCaptureStatus, admission: admission)
+    let task = Task { await captureFlowExposure(presentation, store: store, token: token, writer: writer) }
+    flowCorpusCapture = (presentation.id, token, task)
+    return await task.value
+  }
+
+  private func captureFlowExposure(_ presentation: FlowPortfolioPresentation, store: FlowPortfolioStore,
+    token: UUID, writer: StudioCorpusWriter?) async -> FlowCorpusExposure? {
+    guard let writer else { return nil }
+    let snapshot = await store.snapshot()
+    guard flowCorpusCapture?.token == token, self.presentation?.id == presentation.id,
+      self.store === store, stage == .rank else { return nil }
+    let sources = Dictionary(uniqueKeysWithValues: snapshot.sources.map { ($0.id, $0) })
+    let candidates = Dictionary(uniqueKeysWithValues: snapshot.candidates.map { ($0.id, $0) })
+    let revisions = Dictionary(uniqueKeysWithValues: snapshot.pruneRevisions.map { ($0.id, $0) })
+    let offered = presentation.items.map { item in
+      let preview = rankingPreviews[item.id]
+      let drawing: DrawingRef?
+      if let revision = item.revisionID { drawing = revisions[revision]?.drawing }
+      else { drawing = candidates[item.candidateID]?.drawing }
+      return CorpusPresentedCandidate(id: item.id, drawing: drawing, previewPNG: preview,
+        missing: preview == nil ? "Studio displayed an unavailable preview for this item." : nil,
+        source: sources[item.sourceID]?.photo)
+    }
+    let scope: String
+    switch presentation.scope {
+    case .round: scope = "set"
+    case .source: scope = "photo"
+    case .candidate: scope = "revisions"
+    case .portfolio: scope = "portfolio"
+    }
+    var conditions = [
+      "surface": "Earlier Flow sets",
+      "scope": scope,
+      "sourcePresentation": presentation.id.uuidString.lowercased(),
+      "order": "left to right, then top to bottom",
+      "mode": offered.count == 2 ? "pair and optional ranks" : "ranks and ties"
+    ]
+    for (index, item) in presentation.items.enumerated() {
+      let side = "alternative.\(index + 1)"
+      conditions[side + ".label"] = item.revisionID == nil ? "Generated drawing" : "Pruned revision · \(item.removedIndices.count) removed"
+      conditions[side + ".rankDisclosed"] = ranks[item.id].map { String($0) } ?? "Unranked"
+    }
+    let id = UUID()
+    let comparison = CorpusComparison(id: id, candidates: offered,
+      prompt: "Which offered directions do you prefer?", conditions: conditions)
+    guard await writer.record(comparison), flowCorpusCapture?.token == token else { return nil }
+    return .init(presentation: presentation.id, comparison: id, writer: writer)
+  }
+
+  private func retainFlowAnswer(_ rank: FlowPortfolioRanking, presentation: FlowPortfolioPresentation,
+    store: FlowPortfolioStore, exposure: FlowCorpusExposure?) async {
+    guard let exposure, exposure.presentation == presentation.id,
+      let feedback = try? await store.feedbackReference(for: rank.id) else { return }
+    let ids = presentation.items.map(\.id)
+    let answer: CorpusAssessmentAnswer
+    if rank.skipped { answer = .abstained(reason: "Skip") }
+    else if rank.neither { answer = .rejected(ids) }
+    else {
+      let answered = Set(rank.orderedGroups.flatMap { $0 })
+      answer = .ranking(groups: rank.orderedGroups, unranked: ids.filter { !answered.contains($0) })
+    }
+    _ = await exposure.writer.record(id: rank.id, target: .comparison(exposure.comparison), answer: answer,
+      superseding: rank.supersedesID, exchangeRanking: feedback.ranking)
+  }
+
   package func curateSource(sourceID: UUID? = nil, subject: String, session: String, excluded: Bool) async {
     guard let store, let id = sourceID ?? selectedSource?.id else { return }
     await perform("Saving source curation…") {

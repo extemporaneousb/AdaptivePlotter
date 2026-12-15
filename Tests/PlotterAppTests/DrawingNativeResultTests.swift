@@ -264,6 +264,27 @@ import Testing
     #expect(inventory.first { $0["kind"] as? String == "adaptiveplotter.observation" }?["status"] as? String == "present")
     #expect(inventory.first { $0["kind"] as? String == "adaptiveplotter.observation" }?["classification"] as? String == (mode == "rejected" ? "rejected" : "accepted"))
     #expect(inventory.first { $0["kind"] as? String == "adaptiveplotter.observation-composite" }?["status"] as? String == (coverage == nil ? "unavailable" : "present"))
+    if mode != "large" {
+      let corpus = DrawingLibrary(directoryURL: h.destination.root.appendingPathComponent("corpus-return-" + mode),
+        payloadValidators: DrawingDestinationResult.payloadValidators, corpusResultProvenance: .softwareFixture)
+      let consent = try #require(try await corpus.setCorpusRetentionEnabled(true))
+      let mounted = try await corpus.mountResult(from: artifact)
+      let returned = try await corpus.result(mounted.reference)
+      try await corpus.retainCorpusResult(returned, consent: consent)
+      try await corpus.retainCorpusResult(returned, consent: consent)
+      let history = try await corpus.corpusHistory()
+      let controller = history.filter({ if case .assessment(let value) = $0, case .controller = value.author { return true }; return false })
+      let ink = history.filter({ if case .assessment(let value) = $0, case .inkObserver = value.author { return true }; return false })
+      #expect(controller.count == 1 && ink.count == (mode == "observed" ? 1 : 0))
+      #expect(history.allSatisfy {
+        guard case .assessment(let value) = $0 else { return false }
+        return value.resultProof?.provenance == .softwareFixture
+      })
+      let frozen = try await corpus.freezeCorpus(includedAsOf: Date())
+      let verified = try CorpusSnapshot.verify(directory: frozen.directory, expected: frozen.digest)
+      #expect(Set(verified.records.map(\.id)) == Set(history.map(\.id)))
+      await corpus.closeLibrary()
+    }
     let exact = try await store.exportAttempt(runID: terminal.runID)
     if mode == "large" {
       #expect(try #require(exact.recordJSON).count > ExchangeJSON.maximumRecordBytes)

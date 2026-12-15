@@ -7,7 +7,7 @@ public struct StrokeDocument: Equatable, Sendable {
   public let fieldExtent: Size2<FieldSpace>
   public let strokes: [LogicalStroke]
   public let source: DrawingSourceProvenance
-  let locations: [StrokeLocations]?
+  package let locations: [StrokeLocations]?
 
   public init(
     id: ProgramID, fieldExtent: Size2<FieldSpace>, strokes: [LogicalStroke],
@@ -16,7 +16,7 @@ public struct StrokeDocument: Equatable, Sendable {
     self.init(id: id, fieldExtent: fieldExtent, strokes: strokes, source: source, locations: nil)
   }
 
-  init(
+  package init(
     id: ProgramID, fieldExtent: Size2<FieldSpace>, strokes: [LogicalStroke],
     source: DrawingSourceProvenance, locations: [StrokeLocations]?
   ) {
@@ -84,12 +84,12 @@ public struct StrokeDocumentBuilder: Sendable {
   }
 }
 
-struct StrokeLocations: Equatable, Sendable {
-  let statement: StrokeSourceLocation
-  let points: [StrokeSourceLocation]
+package struct StrokeLocations: Codable, Equatable, Sendable {
+  package let statement: StrokeSourceLocation
+  package let points: [StrokeSourceLocation]
 }
 
-public struct StrokeSourceLocation: Equatable, Sendable {
+public struct StrokeSourceLocation: Codable, Equatable, Sendable {
   public let line: Int
   public let column: Int
   public let byteOffset: Int

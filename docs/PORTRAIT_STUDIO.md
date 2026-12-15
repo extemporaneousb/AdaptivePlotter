@@ -936,6 +936,66 @@ gap. Complete intentional pruning targets and rank alternatives on additional ph
 then compare correction burden on excluded groups. The exact diagnostic and its
 limits are recorded in [Current Evidence](CURRENT_EVIDENCE.md).
 
+## Retain a private corpus
+
+Open **Private corpus…** in Portrait Studio and enable **Retain new drawing
+attempts and feedback**. Retention is off by default. Studio checks consent at
+operation admission. Turning it off revokes the authority of operations already
+in flight. Existing entries stay available in private review.
+
+Studio records Author Stroke checks, Flow redraws, Population and Model study attempts and saves, explicit edits, comparisons and returned result evidence.
+Available records distinguish a new execution, cached work, retained edits,
+compiler diagnostics, human decisions and agent assessments. A comparison can
+remain unanswered. Explicit Skip represents an abstention. Corrections and
+replacements keep their earlier evidence. A Flow mask change can reuse the
+original Drawing when it restores every stroke. Studio retains the actual
+preceding prune revision as the correction basis, including a Drawing-only
+projection if that revision was already present when corpus retention began.
+A completed target can reuse its previous Drawing. The private proof follows
+an exact unchanged-mask completion back to the revision that produced its
+Drawing. A Flow decision to remove every stroke remains in the ordinary curation
+history. The empty mask has no Drawing geometry. A correction and the next
+restore require actual Drawing geometry at both ends, so neither of those
+transitions produces a Drawing-backed corpus correction.
+Known returned controller outcomes
+and admitted ink observations have separate records and carry their reported
+execution environment. An ink record requires a positive, validated ink frontier.
+
+Review the retained record, its pinned preview when available, and the reason
+for each missing component. Some Model replays have a verified bank receipt but
+lack the original worker response. Native render replay uses the stored program
+or comparison paths, their recorded appearance and a reference viewport.
+
+Choose an **Include through** cutoff and mark any entries to exclude before
+freezing. Studio groups known related inputs and drawings before applying those
+exclusions. Source curation removes a connected group. An unresolved chain or
+a group with opposing prior split reservations remains available for inspection.
+Use the displayed SHA-256 from the freeze receipt as the expected pin for
+**Verify directory…**. Take that pin from a trusted receipt independent of the
+copy you are inspecting. **Export snapshot…** writes a verified directory to
+an explicitly selected location.
+
+Run the verifier from the repository checkout to inspect a copied directory offline.
+
+```sh
+swift run StrokeCorpusVerifier "$manifest_digest" "$snapshot_directory"
+```
+
+The verifier also accepts multiple digest and directory pairs for one registry.
+Connected records must respect the same split across those snapshots. Stable
+links come from exact source bytes, declared Photo, prepared input and Drawing
+references, recorded candidate lineage and the Library's declared subject or
+session scope. Cumulatively known split aliases survive private erasure. Pooling
+independently assigned Library registries requires a new common assignment.
+
+**Erase** removes selected private evidence, its retained private dependents and
+managed snapshots. It also disables retention. **Erase managed snapshot**
+removes that one export. Ordinary Drawings, Photos, native results and canonical
+Studio decisions remain available from their usual authorities. Copies previously
+exported to user-selected locations, backups of the whole Library and filesystem
+snapshots are outside managed erasure. Treat every copied corpus directory as
+private data. Studio can verify its contents without opening the source Library.
+
 ## Drawing Library format and durability
 
 The Drawing Library uses SQLite schema 12 (`adaptiveplotter.drawing-library/1`)

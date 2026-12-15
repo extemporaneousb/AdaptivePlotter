@@ -13,13 +13,13 @@ package enum PopulationNativeDrawing {
   package static func prepare(in library: DrawingLibrary, photo: PhotoRef, source: Data,
     raster: PortraitRaster, paths: [[CGPoint]], style: StrokeStyle, nominalPenWidthMM: Double? = nil,
     title: String, provenance: Data, candidateID: UUID, inputID: UUID? = nil,
-    populationSeed: UInt64? = nil, host: ArtistHost = .shared)
+    populationSeed: UInt64? = nil, host: ArtistHost = .shared, capture: ArtistCapture? = nil)
     async throws -> DrawingLibraryPreparedRetention {
     let original = try await library.photo(photo)
     let production = try await PopulationNativeProducer(host: host).produce(
       input: .init(photo: original, source: source, raster: raster, paths: paths, inputID: inputID),
       settings: .init(candidateID: candidateID, style: style, nominalPenWidthMM: nominalPenWidthMM,
-        provenance: provenance, populationSeed: populationSeed))
+        provenance: provenance, populationSeed: populationSeed), capture: capture)
     try Task.checkCancellation()
     return try await library.prepareRetention(production.drawing, title: title, reason: "population-selection",
       closure: .init(input: production.artifacts), intent: .init(id: candidateID))

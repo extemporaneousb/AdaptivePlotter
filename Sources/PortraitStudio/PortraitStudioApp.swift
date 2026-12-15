@@ -72,6 +72,8 @@ struct PortraitStudioAuthoringWindow: View {
   @ObservedObject var delegate: PortraitStudioApplicationDelegate
   @State private var libraryError: String?
   @State private var browserModel: DrawingLibraryBrowserModel
+  @State private var corpusReview: StudioCorpusReviewModel
+  @State private var showsCorpusReview = false
   @State private var browsedDrawing: DrawingLibraryEntry?
   @State private var routeEpoch: UInt64 = 0
   @State private var sessionOpened = false
@@ -107,7 +109,9 @@ struct PortraitStudioAuthoringWindow: View {
     delegate: PortraitStudioApplicationDelegate, route: Binding<DrawingLibraryRoute>? = nil, showsCaptureLight: Bool = true) {
     self.authoring = authoring; self.acquisition = acquisition; self.library = library; self.delegate = delegate
     routeOverride = route; self.showsCaptureLight = showsCaptureLight
-    _browserModel = State(initialValue: DrawingLibraryBrowserModel.portraitStudio(sketches: acquisition.sketches))
+    _corpusReview = State(initialValue: StudioCorpusReviewModel(library: library))
+    _browserModel = State(initialValue: DrawingLibraryBrowserModel.portraitStudio(sketches: acquisition.sketches,
+      corpusCaptureStatus: authoring.corpusCaptureStatus))
     let location = library.directoryURL.standardizedFileURL.resolvingSymlinksInPath()
     let isDefault = location == PortraitStudioApp.defaultLibraryURL.standardizedFileURL.resolvingSymlinksInPath()
     let key = "PortraitStudio.libraryRoute.v1" + (isDefault ? "" : "." + location.path)
@@ -268,9 +272,13 @@ struct PortraitStudioAuthoringWindow: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      PortraitStudioHeader(destination: destinationBinding, canSend: canSendToPlotter,
-        sendReason: sendUnavailableReason,
-        send: { Task { await sendToPlotter() } })
+      HStack(spacing: 0) {
+        PortraitStudioHeader(destination: destinationBinding, canSend: canSendToPlotter,
+          sendReason: sendUnavailableReason, send: { Task { await sendToPlotter() } })
+        Button("Private corpus…", systemImage: "lock.doc") { showsCorpusReview = true }
+          .padding(.trailing, 12)
+          .accessibilityIdentifier("portrait.corpusReview")
+      }
       Divider()
       if destination == .booth {
         PortraitStudioBooth(model: authoring, camera: acquisition,
@@ -286,12 +294,20 @@ struct PortraitStudioAuthoringWindow: View {
       } else if destination == .photos { drawingBrowser }
       else { drawingWorkspace }
     }
+    .sheet(isPresented: $showsCorpusReview) { StudioCorpusReview(model: corpusReview) }
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      if libraryError != nil || delegate.documentError != nil || delegate.destinationStatus != nil {
+      if libraryError != nil || delegate.documentError != nil || delegate.destinationStatus != nil ||
+        authoring.corpusCaptureStatus.issue != nil {
         VStack {
           if let libraryError { Text(libraryError).foregroundStyle(.red) }
           if let error = delegate.documentError { Text(error).foregroundStyle(.red) }
           if let status = delegate.destinationStatus { Text(status).foregroundStyle(.secondary) }
+          if let issue = authoring.corpusCaptureStatus.issue {
+            HStack {
+              Text(issue.message).foregroundStyle(.secondary)
+              Button("Dismiss") { authoring.corpusCaptureStatus.clear() }
+            }.accessibilityIdentifier("portrait.corpusCaptureIssue")
+          }
         }.padding(12).frame(maxWidth: .infinity)
       }
     }

@@ -245,10 +245,15 @@ extension PortraitAuthoringModel {
     let rounds = population.requestedRounds
     let visible = population.gallery.panel.map(\.id)
     let worker = population.worker, learn = population.adaptive || population.usePreference
+    let roundID = UUID(), corpusStatus = corpusCaptureStatus
+    let corpusAdmission = store.library.corpusAdmissionSnapshot()
     await runPopulation(photo: photo, clockID: clockID, followingBirth: evolving, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
-      try await worker.population(photo: photo, data: data, options: options, study: study,
+      let corpus = study == .models && parent == nil
+        ? await PortraitCorpusCapture.begin(store.library, id: roundID, source: photo, status: corpusStatus, admission: corpusAdmission) : nil
+      try Task.checkCancellation()
+      return try await worker.population(photo: photo, data: data, options: options, study: study,
         rounds: rounds, learn: learn, parent: parent, store: store, seed: seed, width: width, automatic: automatic,
-        visibleIDs: visible, retainedCrop: retained?.pool.raster)
+        visibleIDs: visible, retainedCrop: retained?.pool.raster, id: roundID, corpus: corpus)
     }
   }
 
@@ -309,25 +314,36 @@ extension PortraitAuthoringModel {
   }
 
   package func judgePopulation(_ vote: PopulationVote, targets: [UUID]) async {
+    _ = await judgePopulation(vote, targets: targets, exposure: nil)
+  }
+
+  @discardableResult
+  func judgePopulation(_ vote: PopulationVote, targets: [UUID],
+    exposure: StudioPopulationExposure?, superseding prior: UUID? = nil) async -> PopulationDecision? {
     let live = vote == .reject ? population.liveRun : nil
     guard acceptsChanges, !needsRecovery, !isBusy || live != nil, let store, let record = population.current,
       stage == .explore, record.summary.photo == currentPhotoRef, !population.isReviewOnly, vote != .save,
       targets.count == vote.targetCount,
       Set(targets).count == targets.count,
-      targets.allSatisfy({ id in record.search.reviewable.contains { $0.id == id } }) else { return }
+      targets.allSatisfy({ id in record.search.reviewable.contains { $0.id == id } }) else { return nil }
     let killed = record.review.killed
     if vote == .reject || vote == .neither {
-      guard targets.allSatisfy({ id in record.search.population.contains { $0.id == id } }) else { return }
+      guard targets.allSatisfy({ id in record.search.population.contains { $0.id == id } }) else { return nil }
     }
-    guard vote == .clear || Set(targets).isDisjoint(with: killed) else { return }
+    guard vote == .clear || Set(targets).isDisjoint(with: killed) else { return nil }
+    guard exposure.map({
+      $0.targets == targets && $0.photo == record.summary.photo &&
+        ($0.round == record.summary.id || (live != nil && $0.round == record.summary.previous))
+    }) ?? true else { return nil }
     if let live {
-      guard live.beginKill(targets[0]) else { return }
+      guard live.beginKill(targets[0]) else { return nil }
     } else { population.pause() }
-
-    let event = PopulationDecision(vote, targets, undoKill: vote == .clear && killed.contains(targets[0]))
+    let undoKill = vote == .clear && killed.contains(targets[0])
+    let event = PopulationDecision(vote, targets, undoKill: undoKill)
     let opening = population.openRevision
     var destination: PopulationRecord?
     var vacancy: Int?
+    var recorded = false
     await perform("Saving your judgment…", replayAfterPartialCommit: true) {
       // The previous operation may have completed a birth while this exact
       // drawing was clicked. Follow its ID into that child, including the
@@ -341,6 +357,14 @@ extension PortraitAuthoringModel {
       }
       guard let destination else { return }
       let next = try await store.recordDecision(event, in: destination)
+      recorded = true
+      if let exposure {
+        let supersedes = vote == .skip ? nil : prior
+          ?? (undoKill
+            ? destination.review.events.last(where: { $0.vote == .reject && $0.targets == targets })?.id
+            : nil)
+        await exposure.record(event, superseding: supersedes, restoringKill: undoKill)
+      }
       if self.population.selectedID == next.round {
         let before = self.population.gallery.panel
         self.population.review = next
@@ -357,13 +381,14 @@ extension PortraitAuthoringModel {
     if let live {
       if population.playback === live, error != nil || needsRecovery { population.pause() }
       live.finishKill(targets[0], vacancy: vacancy)
-      return
+      return recorded ? event : nil
     }
     if error == nil, population.selectedID == record.summary.id,
        vote == .reject || vote == .neither, let review = population.review,
        record.search.population.allSatisfy({ review.killed.contains($0.id) }) {
       await generatePopulation(evolving: true)
     }
+    return recorded ? event : nil
   }
 
   package func savePopulationMember(_ id: UUID) async -> DrawingRef? {
@@ -382,10 +407,36 @@ extension PortraitAuthoringModel {
     // Recovery replays the same transaction and exact review bytes.
     let eventID = UUID(), eventDate = Date()
     var saved: DrawingRef?
+    var captureAdmitted = false
+    var corpusParents: [UUID] = []
+    var modelLineageUnavailable: String?
+    let corpusAdmission = store.library.corpusAdmissionSnapshot()
+    var corpus: PortraitCorpusCapture?
     await perform("Saving drawing…", replayAfterPartialCommit: true) {
+      if !captureAdmitted {
+        captureAdmitted = true
+        corpus = await PortraitCorpusCapture.begin(store.library, id: eventID,
+          source: record.summary.photo, createdAt: eventDate, status: self.corpusCaptureStatus, admission: corpusAdmission)
+        if corpus != nil, record.index.usesSwiftSketch(member) {
+          do {
+            if let basis = try await self.populationModelBasis(record: record, source: data, in: store.library) {
+              corpusParents = [basis]
+            } else {
+              modelLineageUnavailable = "The retained population bank has no verified private founding invocation."
+            }
+          } catch {
+            modelLineageUnavailable = "The private founding invocation could not be verified."
+            self.corpusCaptureStatus.reportWrite(error)
+          }
+        }
+      }
       if let next = try await store.reusePopulationSave(id, in: record) {
         if self.population.selectedID == next.round { self.population.review = next }
         saved = next.savedDrawing(for: id)
+        if let saved, let corpus, await corpus.started,
+          let drawing = try? await store.library.drawing(saved) {
+          await corpus.finish(drawing: saved, boundInput: drawing.input, previewRecipe: .init(drawing), parents: corpusParents, lineageUnavailable: modelLineageUnavailable)
+        }
         return
       }
       guard maySaveNewGeometry, let paths = try? record.index.checkedPaths(for: member) else {
@@ -393,18 +444,39 @@ extension PortraitAuthoringModel {
         throw FlowPortfolioError.invalid(
           "This study needs a current population geometry check. Regenerate from this crop to save new drawings.")
       }
-      let prepared = try await PopulationNativeDrawing.prepare(in: store.library, photo: record.summary.photo,
-        source: data, raster: record.pool.raster, paths: paths,
-        style: style, nominalPenWidthMM: width, title: member.name,
-        provenance: record.provenance(member), candidateID: member.id, inputID: record.summary.root,
-        populationSeed: record.search.seed)
+      let prepared: DrawingLibraryPreparedRetention
+      do {
+        prepared = try await PopulationNativeDrawing.prepare(in: store.library, photo: record.summary.photo,
+          source: data, raster: record.pool.raster, paths: paths,
+          style: style, nominalPenWidthMM: width, title: member.name,
+          provenance: record.provenance(member), candidateID: member.id, inputID: record.summary.root,
+          populationSeed: record.search.seed, capture: corpus?.sink)
+      } catch {
+        await corpus?.finish(rejecting: error)
+        throw error
+      }
       let next = try await store.retainPopulationMember(member.id, prepared: prepared,
         eventID: eventID, eventDate: eventDate, in: record)
       self.population.retentionRevision &+= 1
       if self.population.selectedID == next.round { self.population.review = next }
       saved = prepared.reference
+      await corpus?.finish(drawing: prepared.reference, boundInput: prepared.drawing.input,
+        previewRecipe: .init(prepared.drawing), parents: corpusParents, lineageUnavailable: modelLineageUnavailable)
     }
     guard intent == photoPresentationRevision, population.selectedID == record.summary.id, acceptsChanges, error == nil else { return nil }
     return saved
+  }
+
+  private func populationModelBasis(record: PopulationRecord, source: Data, in library: DrawingLibrary) async throws -> UUID? {
+    guard let receipt = record.pool.swiftSketchReceipt, receipt.hasPinnedInvocation,
+      let width = record.pool.fieldWidth,
+      case .attempt(let basis)? = try await library.corpusRecord(record.summary.root),
+      basis.outcome == .accepted, case .library(let admittedPhoto, _, let original) = basis.custody,
+      admittedPhoto == record.summary.photo, original == .hash(source),
+      let retained = basis.evidence.first(where: { $0.role == .modelReceipt }),
+      try JSONDecoder().decode(SwiftSketchInferenceReceipt.self, from: retained.blob.bytes) == receipt else { return nil }
+    let request = try PopulationSwiftSketch.request(raster: record.pool.raster, width: width, source: source)
+    guard basis.provenance == (try ArtistProvenance(request)) else { return nil }
+    return basis.id
   }
 }

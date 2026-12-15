@@ -17,7 +17,7 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
     case crop = "Any crop"
     case face = "Face crop only"
   }
-  typealias Inference = @Sendable (PortraitRaster, Double, Data?, ArtistHost, URL?, SwiftSketchInference) async throws
+  typealias Inference = @Sendable (PortraitRaster, Double, Data?, ArtistHost, URL?, SwiftSketchInference, ArtistCapture?) async throws
     -> (paths: [[CGPoint]], receipt: SwiftSketchInference.Receipt)
   typealias Transform = @Sendable (PopulationMarkField, [PopulationMark], Double, Double) throws -> [[CGPoint]]
   typealias Kernel = @Sendable (PopulationMarkField, PopulationArtist) throws -> [PopulationMark]
@@ -88,9 +88,9 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
   package static let swiftSketch = Self("swiftSketch", "SwiftSketch",
     "Predicts open curves from the whole crop. Curves that leave the crop are discarded. First inference can take minutes.",
     studies: [.models], requirements: "Verified local SwiftSketch CPU runtime",
-    renderer: .prediction { raster, width, source, host, temporaryParent, inference in
+    renderer: .prediction { raster, width, source, host, temporaryParent, inference, capture in
       let artist = PopulationSwiftSketch(raster: raster, temporaryParent: temporaryParent, inference: inference)
-      let request = try PopulationSwiftSketch.request(raster: raster, width: width, source: source)
+      let request = try PopulationSwiftSketch.request(raster: raster, width: width, source: source, capture: capture)
       let document = try await host.prepare(artist, request: request)
       guard let receipt = await artist.receipt else { throw SwiftSketchError.invalid("Model study has no inference receipt.") }
       let extent = document.fieldExtent

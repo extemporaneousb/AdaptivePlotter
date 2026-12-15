@@ -69,14 +69,18 @@ extension PortraitLinePool {
   /// including downgrades from a larger study, require no new inference.
   package static func prepare(raster: PortraitRaster, width: Double, study: PopulationStudy,
     extending previous: Self?, source: Data? = nil, host: ArtistHost = .shared,
-    temporaryParent: URL? = nil, inference: SwiftSketchInference = .shared) async throws -> Self {
+    temporaryParent: URL? = nil, inference: SwiftSketchInference = .shared,
+    capture: ArtistCapture? = nil) async throws -> Self {
     try Task.checkCancellation()
     let cached = previous.flatMap { $0.fieldWidth == width && $0.raster == raster ? $0 : nil }
     // A fresh bank with no reusable model marks relies on the inference
     // service's initial and terminal checks.
     let runtime = cached?.swiftSketchReceipt?.runtimeIdentity == nil
       ? nil : try await study.modelRuntime(using: inference)
-    if let cached, cached.matches(study: study, runtime: runtime) { return cached }
+    if let cached, cached.matches(study: study, runtime: runtime) {
+      await cached.recordModelReuse(source: source, capture: capture)
+      return cached
+    }
     let replaceModel = cached?.hasCurrentModelBank(runtime) != true
     var paths = [PopulationArtist: [[CGPoint]]]()
     var swiftSketchReceipt: SwiftSketchInference.Receipt?
@@ -85,7 +89,7 @@ extension PortraitLinePool {
       guard artist.input != .face || raster.faceBounds != nil else { throw PopulationError.noFace }
       if case .prediction(let infer) = artist.renderer {
         try Task.checkCancellation()
-        let prediction = try await infer(raster, width, source, host, temporaryParent, inference)
+        let prediction = try await infer(raster, width, source, host, temporaryParent, inference, capture)
         paths[artist] = prediction.paths
         if artist == .swiftSketch {
           guard let actualRuntime = prediction.receipt.runtimeIdentity,
@@ -96,7 +100,19 @@ extension PortraitLinePool {
         }
       }
     }
+    if study == .models && !replaceModel { await cached?.recordModelReuse(source: source, capture: capture) }
     return try Self(raster: raster, width: width, study: study, extending: cached, inferred: paths,
       swiftSketchReceipt: swiftSketchReceipt)
+  }
+
+  package func recordModelReuse(source: Data?, capture: ArtistCapture?) async {
+    guard let capture, let receipt = swiftSketchReceipt, let fieldWidth,
+      let request = try? PopulationSwiftSketch.request(raster: raster, width: fieldWidth, source: source),
+      let provenance = try? ArtistProvenance(request) else { return }
+    await capture.record(.started(provenance, request.input))
+    await capture.record(.reused(.retainedMarkBankReuse))
+    if let bytes = try? DrawingArtifactCoding.encoder().encode(receipt) {
+      await capture.record(.artifact(.modelReceipt, bytes))
+    }
   }
 }

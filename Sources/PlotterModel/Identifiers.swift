@@ -37,7 +37,7 @@ public typealias DrawingRegistrationRevisionID = StrongID<DrawingRegistrationRev
 public typealias PlanCheckpointID = StrongID<PlanCheckpointIDTag>
 public typealias DrawingEvidenceRecordID = StrongID<DrawingEvidenceRecordIDTag>
 
-func stableModelUUID(seed: String) -> UUID {
+package func stableModelUUID(seed: String) -> UUID {
   var bytes = Array(SHA256.hash(data: Data(seed.utf8)).prefix(16))
   bytes[6] = (bytes[6] & 0x0f) | 0x50
   bytes[8] = (bytes[8] & 0x3f) | 0x80

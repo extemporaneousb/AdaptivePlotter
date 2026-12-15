@@ -117,7 +117,11 @@ package struct PortraitAuthoringView: View {
         switch model.stage {
         case .history: history
         case .prune: pruning
-        case .rank: rankings
+        case .rank:
+          rankings.task(id: model.isBusy ? nil : model.presentation?.id) {
+            guard !model.isBusy else { return }
+            await model.mountedFlowRanking()
+          }
         case .fit: fitting
         case .explore: EmptyView()
         }

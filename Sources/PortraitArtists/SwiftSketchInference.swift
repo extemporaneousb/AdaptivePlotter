@@ -6,33 +6,12 @@ import PortraitCore
 /// Independent waiters can cancel without interrupting a still-requested result.
 package actor SwiftSketchInference {
   package static let shared = SwiftSketchInference(runtime: runtimeRoot,
-    run: { try await runPinnedWorker($0, temporaryParent: $1) })
-  package static let seed: UInt64 = 42
-  package static let modelRevision = "6f9fa8654711b9a5d3022b08a59835f0dda08f40"
-  private static let adapterRevision = "swiftsketch-cpu-adapter-v2-pinned-failure-context"
-  private static let pinnedAssets: Set<String> = ["diffusion", "diffusion_args", "refinement", "refinement_args", "clip"]
+    runCapturing: { try await runPinnedWorker($0, temporaryParent: $1, observe: $2) })
+  package static let seed = SwiftSketchWorkerFacts.seed
+  package static let modelRevision = SwiftSketchWorkerFacts.modelRevision
+  private static let pinnedAssets = SwiftSketchWorkerFacts.assetNames
 
-  package struct Receipt: Codable, Equatable, Sendable {
-    package let requestID: UUID
-    package let requestedSeed: UInt64
-    package let effectiveSeed: UInt64
-    package let modelRevision: String
-    package let adapterRevision: String
-    package let adapterSHA256: ExchangeDigest
-    package let manifestSHA256: ExchangeDigest
-    package let modelAssets: [String: ExchangeDigest]
-    package let requestedInputSHA256: ExchangeDigest
-    package let artistInputSHA256: ExchangeDigest
-    package let rawCurvesSHA256: ExchangeDigest
-    package let previewSHA256: ExchangeDigest
-    package let workerProvenanceSHA256: ExchangeDigest
-    package let workerResponseSHA256: ExchangeDigest
-    package let workerVersions: [String: String]
-    package let elapsedSeconds: Double
-    package let peakRSSBytes: UInt64
-    package let stageSeconds: [String: Double]
-    package fileprivate(set) var runtimeIdentity: ExchangeDigest? = nil
-  }
+  package typealias Receipt = SwiftSketchInferenceReceipt
 
   package struct Output: Sendable {
     let raw: Data
@@ -57,6 +36,7 @@ package actor SwiftSketchInference {
 
   private struct Waiter {
     let claim: ArtistWorkClaim
+    let capture: ArtistCapture?
     let continuation: CheckedContinuation<Output, any Error>
   }
 
@@ -67,7 +47,9 @@ package actor SwiftSketchInference {
   }
 
   typealias Runner = @Sendable (Data, URL?) async throws -> Output
-  private let run: Runner
+  private typealias Observation = @Sendable (SwiftSketchWorkerResult) async -> Void
+  private typealias CapturingRunner = @Sendable (Data, URL?, Observation) async throws -> Output
+  private let run: CapturingRunner
   private let runtime: URL?
   private let pinnedUpstreamRevision: String
   private let beforeCancellationCleanup: (@Sendable () async -> Void)?
@@ -81,7 +63,14 @@ package actor SwiftSketchInference {
     self.runtime = runtime
     self.pinnedUpstreamRevision = pinnedUpstreamRevision
     self.beforeCancellationCleanup = beforeCancellationCleanup
-    self.run = run
+    self.run = { input, parent, _ in try await run(input, parent) }
+  }
+
+  private init(runtime: URL, runCapturing: @escaping CapturingRunner) {
+    self.runtime = runtime
+    run = runCapturing
+    pinnedUpstreamRevision = Self.modelRevision
+    beforeCancellationCleanup = nil
   }
 
   package func runtimeIdentity() throws -> ExchangeDigest? {
@@ -93,19 +82,24 @@ package actor SwiftSketchInference {
     return try Self.runtimeFingerprint(root: runtime, pinnedUpstreamRevision: pinnedUpstreamRevision)
   }
 
-  func infer(input: Data, freshAttempt: UUID? = nil, temporaryParent: URL? = nil) async throws -> Output {
+  func infer(input: Data, freshAttempt: UUID? = nil, temporaryParent: URL? = nil,
+    capture: ArtistCapture? = nil) async throws -> Output {
     try Task.checkCancellation()
     let digest = ExchangeDigest.hash(input)
     let key: Key
+    let joined: Bool
     if let active, active.key.input == digest, active.key.freshAttempt == freshAttempt {
       // The in-flight invocation checks the installation again before any
       // waiter can claim its result. Each join shares that terminal check.
       key = active.key
+      joined = true
     } else {
+      joined = false
       key = Key(input: digest, freshAttempt: freshAttempt, runtime: try runtimeIdentity())
       try Task.checkCancellation()
       if let replay, replay.key == key {
         statistics.cacheHits += 1
+        await capture?.record(.reused(.workerReplay))
         return replay.output
       }
     }
@@ -124,13 +118,15 @@ package actor SwiftSketchInference {
             return
           }
           statistics.joins += 1
-          self.active?.waiters[waiter] = Waiter(claim: claim, continuation: continuation)
+          self.active?.waiters[waiter] = Waiter(claim: claim, capture: capture, continuation: continuation)
         } else {
           statistics.starts += 1
           let task = Task { [run] in
             let result: Result<Output, any Error>
             do {
-              let generated = try await run(input, temporaryParent)
+              let generated = try await run(input, temporaryParent) { result in
+                await self.observe(result, key: key)
+              }
               try Task.checkCancellation()
               guard try runtimeIdentity() == key.runtime else {
                 throw SwiftSketchError.unavailable("The installed SwiftSketch runtime changed during inference. Retry the model study.")
@@ -143,7 +139,7 @@ package actor SwiftSketchInference {
             finish(result, key: key)
           }
           active = Active(key: key, task: task,
-            waiters: [waiter: Waiter(claim: claim, continuation: continuation)])
+            waiters: [waiter: Waiter(claim: claim, capture: capture, continuation: continuation)])
         }
       }
     } onCancel: {
@@ -153,8 +149,24 @@ package actor SwiftSketchInference {
         await self.cancel(waiter)
       }
     }
+    if joined { await capture?.record(.reused(.workerJoin)) }
     try Task.checkCancellation()
     return output
+  }
+
+  private func observe(_ result: SwiftSketchWorkerResult, key: Key) async {
+    guard let active, active.key == key else { return }
+    let captures = active.waiters.values.filter { !$0.claim.isCancelled }.compactMap(\.capture)
+    guard !captures.isEmpty else { return }
+    // The result carries the bounded exact output bytes before the temporary
+    // directory is removed. The normal replay cache keeps only curves and receipt.
+    for capture in captures {
+      if let bytes = result.rawOutputJSON { await capture.record(.artifact(.rawOutput, bytes)) }
+      if let bytes = result.artistInputPNG { await capture.record(.artifact(.workerInput, bytes)) }
+      if let bytes = result.previewPNG { await capture.record(.artifact(.workerPreview, bytes)) }
+      if let bytes = result.provenanceJSON { await capture.record(.artifact(.workerProvenance, bytes)) }
+      await capture.record(.artifact(.workerResponse, result.responseJSON))
+    }
   }
 
   private func cancel(_ waiter: UUID) {
@@ -182,7 +194,8 @@ package actor SwiftSketchInference {
     for continuation in claimed { continuation.resume(with: result) }
   }
 
-  private static func runPinnedWorker(_ input: Data, temporaryParent: URL?) async throws -> Output {
+  private static func runPinnedWorker(_ input: Data, temporaryParent: URL?,
+    observe: Observation) async throws -> Output {
     try Task.checkCancellation()
     let manager = FileManager.default
     let runtime = runtimeRoot
@@ -203,33 +216,25 @@ package actor SwiftSketchInference {
     } catch SwiftSketchError.unavailable(let reason) {
       throw SwiftSketchError.unavailable("Model studies require the proven local SwiftSketch CPU runtime at \(runtime.path). \(reason) Install or repair that runtime and its matching proof receipt, or choose a native study.")
     }
+    await observe(result)
     try Task.checkCancellation()
     if result.status == .cancelled { throw CancellationError() }
     guard result.status == .succeeded, let raw = result.rawOutputJSON,
       let inputPNG = result.artistInputPNG, let preview = result.previewPNG, let provenance = result.provenanceJSON else {
       throw SwiftSketchError.unavailable("Local SwiftSketch inference \(result.status.rawValue): \(result.reason ?? "no complete model output"). Check the pinned CPU runtime or choose a native study.")
     }
-    let facts = try JSONDecoder().decode(WorkerFacts.self, from: provenance)
     let inputDigest = ExchangeDigest.hash(input)
-    guard facts.status == "succeeded", facts.phase == "complete", facts.requestValidation == "verified",
-      facts.request.requestID == request.requestID, facts.request.seed == seed,
-      facts.request.inputSHA256 == inputDigest, facts.adapterRevision == adapterRevision,
-      facts.upstreamCommit == modelRevision, facts.upstreamHead == modelRevision,
-      facts.upstreamSourceObservation == "verified-pinned-tracked-source",
-      Set(facts.modelAssets.keys) == pinnedAssets,
-      facts.modelAssets.values.allSatisfy({ $0.observation == "verified" && $0.observedSHA256 == $0.expectedSHA256 }),
-      facts.elapsedSeconds.isFinite, facts.elapsedSeconds > 0,
-      facts.effectiveSettings.stageTimings.values.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
-      throw SwiftSketchError.invalid("SwiftSketch success provenance does not match the pinned request.")
-    }
-    let receipt = Receipt(requestID: request.requestID, requestedSeed: facts.request.seed, effectiveSeed: seed,
-      modelRevision: facts.upstreamCommit, adapterRevision: facts.adapterRevision, adapterSHA256: facts.adapterSHA256,
-      manifestSHA256: ExchangeDigest.hash(try boundedRecord(configuration.modelManifest)),
-      modelAssets: facts.modelAssets.mapValues(\.observedSHA256), requestedInputSHA256: inputDigest,
+    let facts = try SwiftSketchWorkerFacts.read(provenance, requestID: request.requestID, inputDigest: inputDigest)
+    let receipt = Receipt(requestID: request.requestID, requestedSeed: seed, effectiveSeed: seed,
+      modelRevision: Self.modelRevision, adapterRevision: SwiftSketchWorkerFacts.adapterRevision,
+      adapterSHA256: facts.adapterSHA256, manifestSHA256: ExchangeDigest.hash(try boundedRecord(configuration.modelManifest)),
+      modelAssets: facts.assetDigests, requestedInputSHA256: inputDigest,
       artistInputSHA256: .hash(inputPNG), rawCurvesSHA256: .hash(raw), previewSHA256: .hash(preview),
       workerProvenanceSHA256: .hash(provenance), workerResponseSHA256: .hash(result.responseJSON),
-      workerVersions: facts.effectiveSettings.versions, elapsedSeconds: facts.elapsedSeconds,
-      peakRSSBytes: facts.peakRSSBytes, stageSeconds: facts.effectiveSettings.stageTimings)
+      workerVersions: facts.versions, elapsedSeconds: facts.elapsedSeconds,
+      peakRSSBytes: facts.peakRSSBytes, stageSeconds: facts.stageSeconds)
+    try receipt.verifyWorkerFacts(facts)
+    try receipt.verifyWorkerResponse(result.responseJSON)
     return Output(raw: raw, receipt: receipt)
   }
 
@@ -415,44 +420,4 @@ package actor SwiftSketchInference {
     enum CodingKeys: String, CodingKey { case upstreamRoot = "upstream_root", assets }
   }
 
-  private struct WorkerFacts: Decodable {
-    let status, phase, requestValidation, adapterRevision, upstreamCommit, upstreamHead, upstreamSourceObservation: String
-    let request: Request
-    let adapterSHA256: ExchangeDigest
-    let modelAssets: [String: Asset]
-    let effectiveSettings: Settings
-    let elapsedSeconds: Double
-    let peakRSSBytes: UInt64
-
-    enum CodingKeys: String, CodingKey {
-      case status, phase, request, requestValidation = "request_validation"
-      case adapterRevision = "adapter_revision", adapterSHA256 = "adapter_sha256"
-      case upstreamCommit = "upstream_commit", upstreamHead = "upstream_head"
-      case upstreamSourceObservation = "upstream_source_observation", modelAssets = "model_assets"
-      case effectiveSettings = "effective_settings", elapsedSeconds = "elapsed_seconds", peakRSSBytes = "peak_rss_bytes"
-    }
-
-    struct Request: Decodable {
-      let requestID: UUID
-      let seed: UInt64
-      let inputSHA256: ExchangeDigest
-      enum CodingKeys: String, CodingKey {
-        case requestID = "request_id", seed, inputSHA256 = "input_sha256"
-      }
-    }
-
-    struct Asset: Decodable {
-      let expectedSHA256, observedSHA256: ExchangeDigest
-      let observation: String
-      enum CodingKeys: String, CodingKey {
-        case expectedSHA256 = "expected_sha256", observedSHA256 = "observed_sha256", observation
-      }
-    }
-
-    struct Settings: Decodable {
-      let versions: [String: String]
-      let stageTimings: [String: Double]
-      enum CodingKeys: String, CodingKey { case versions, stageTimings = "stage_timings" }
-    }
-  }
 }

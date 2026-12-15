@@ -70,6 +70,7 @@ package struct PortraitRenderRequest: Sendable {
   package var target: DrawingTarget? = nil
   package var inputReference: SourceLink<ImageInputRef> = .none
   package var nominalPenWidthMM: Double? = nil
+  package var capture: ArtistCapture? = nil
 
   package init(
     data: Data,
@@ -85,7 +86,8 @@ package struct PortraitRenderRequest: Sendable {
     requestedSize: Size2<MachineSpace>? = nil,
     target: DrawingTarget? = nil,
     inputReference: SourceLink<ImageInputRef> = .none,
-    nominalPenWidthMM: Double? = nil
+    nominalPenWidthMM: Double? = nil,
+    capture: ArtistCapture? = nil
   ) {
     self.data = data
     self.pose = pose
@@ -101,6 +103,7 @@ package struct PortraitRenderRequest: Sendable {
     self.target = target
     self.inputReference = inputReference
     self.nominalPenWidthMM = nominalPenWidthMM
+    self.capture = capture
   }
 }
 
@@ -280,9 +283,12 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
         ? ArtistIdentity(artist: PortraitFlowProducerClaim.producerID,
           revision: PortraitFlowRenderer.revision(for: request.vectorOptions))
         : ArtistIdentity(artist: "adaptiveplotter.portrait-vectorizer", revision: "portrait-v3")
+      if let capture = request.capture, let analysis = try? PortraitCandidateCoding.encoder().encode(raster) {
+        await capture.record(.artifact(.analysis, analysis))
+      }
       let result = try await artistHost.draw(PortraitVectorArtist(raster: raster, layers: flowLayers),
         request: .init(input: input, requestedSize: request.requestedSize, target: request.target,
-          settings: settings, identity: identity))
+          settings: settings, identity: identity, capture: request.capture))
       let program = try result.requireProgram()
       timings.vectorMS = Self.milliseconds(started.duration(to: clock.now))
       let transformSummary: String?

@@ -49,7 +49,7 @@ struct PopulationPairReview<Preview: View>: View {
           close()
         }.accessibilityIdentifier("population.allDrawings")
         Spacer()
-        Text("Which drawing do you prefer?").font(.headline)
+        Text(PopulationPairSession.prompt).font(.headline)
         Spacer()
         Button("Previous", systemImage: "arrow.uturn.backward") { session.restorePrevious(model) }
           .disabled(!session.canRecall(model) || (model.isBusy && !model.population.playing))
@@ -70,8 +70,9 @@ struct PopulationPairReview<Preview: View>: View {
           choice(pair.a, side: "A", ticket: pair.id, vote: .preferFirst)
           choice(pair.b, side: "B", ticket: pair.id, vote: .preferSecond)
         }.id(pair.id).disabled(session.pending || model.isBusy)
+          .task(id: pair.id) { await session.expose(model, sheet: sheet, ticket: pair.id) }
         HStack {
-          Text(questionHelp(pair))
+          Text(pair.explanation(study: sheet.record.search.study, excluded: model.population.trainingExcluded))
             .font(.callout).foregroundStyle(.secondary)
           Spacer()
           Button("Skip") { answer(.skip, ticket: pair.id) }
@@ -103,22 +104,6 @@ struct PopulationPairReview<Preview: View>: View {
       await session.countdown(model, ticket: timer.ticket)
     }
     .onDisappear { session.dismiss(model) }
-  }
-
-  private func questionHelp(_ pair: PopulationPairSession.Question) -> String {
-    if let choice = pair.choice {
-      if choice == .skip { return "Previously skipped · Choose A or B to add a preference" }
-      let side = choice == .preferFirst ? "A" : "B"
-      return "You chose \(side) · A or B replaces your choice, Skip keeps it"
-    }
-    let kind: String
-    if pair.controlled { kind = "Controlled pair" }
-    else if sheet.record.search.study.paired { kind = "Free comparison" }
-    else if PopulationComparison.matched(pair.a, pair.b) { kind = "Similar style and stroke count" }
-    else if pair.a.metrics.family == pair.b.metrics.family { kind = "Same style · different detail" }
-    else { kind = "Different styles" }
-    return kind + (model.population.trainingExcluded
-      ? " · Saved choices are excluded from training" : " · A / B to choose, Space to skip, H to hold")
   }
 
   private var controls: some View {
@@ -161,7 +146,7 @@ struct PopulationPairReview<Preview: View>: View {
           .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.secondary.opacity(0.25)) }
         HStack {
           Text(side).font(.title3.weight(.semibold))
-          Text(member.parents.isEmpty ? member.name : member.metrics.family.title).lineLimit(1)
+          Text(PopulationPairSession.Question.label(member)).lineLimit(1)
           Spacer()
           Text("\(member.lines.count) strokes").monospacedDigit().foregroundStyle(.secondary)
         }

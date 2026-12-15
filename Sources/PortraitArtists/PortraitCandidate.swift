@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PortraitCore
 import PlotterModel
 
 /// A label objective is independent of why a candidate was retained.

@@ -72,7 +72,8 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
 
   package func produce(input: Input, settings: Settings,
     preparationCache: PortraitFlowPreparationCache?) async throws -> DrawingProduction<PortraitRenderResult> {
-    let (rendered, initialClaim) = try await PortraitFlowProducerClaim.renderAndClaim(input: input, settings: settings, preparationCache: preparationCache, host: host)
+    let (rendered, initialClaim) = try await PortraitFlowProducerClaim.renderAndClaim(input: input,
+      settings: settings, preparationCache: preparationCache, host: host)
     var result = rendered
     let boundInput: Input
     let claim: PortraitFlowProducerClaim
@@ -113,7 +114,7 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
   /// recipe. Every reference in that chain must match the retained parent link.
   package func redraw(parent: Drawing, recipeLineage: [Drawing] = [],
     retainedInput: FrozenImageInputRecord, size: Size2<MachineSpace>, target: DrawingTarget? = nil,
-    loadDrawing: (@Sendable (DrawingRef) async throws -> Drawing)? = nil)
+    loadDrawing: (@Sendable (DrawingRef) async throws -> Drawing)? = nil, capture: ArtistCapture? = nil)
     async throws -> RedrawProduction {
     try Task.checkCancellation()
     var source = parent
@@ -168,7 +169,7 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
     let sourceInput = Input(data: original, sourcePixelExtent: claim.sourcePixelExtent,
       input: .present(retainedInput.reference), parent: .present(parentRef), photo: retainedInput.photo)
     var result = try await renderRetained(raster: raster, input: sourceInput, settings: settings,
-      size: size, target: target, workspace: proof.workspace)
+      size: size, target: target, workspace: proof.workspace, capture: capture)
     result.drawingInput = retainedInput
     let checked = try PortraitFlowProducerClaim(result: result, input: sourceInput,
       settings: settings, origin: ReceiptOrigin.rendered.rawValue, redrawRecipe: recipeRef)
@@ -178,14 +179,15 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
   }
 
   private func renderRetained(raster: PortraitRaster, input: Input, settings: Settings,
-    size: Size2<MachineSpace>?, target: DrawingTarget?, workspace: PortraitFlowRenderer.Workspace?)
+    size: Size2<MachineSpace>?, target: DrawingTarget?, workspace: PortraitFlowRenderer.Workspace?,
+    capture: ArtistCapture? = nil)
     async throws -> PortraitRenderResult {
     try Task.checkCancellation()
     return try await PortraitImageAnalyzer(artistHost: host).render(.init(data: input.data,
       pose: .front, style: .flowEdges, options: settings.analysisOptions, cachedRaster: raster,
       strokeStyle: settings.strokeStyle, vectorOptions: settings.vectorOptions,
       sourcePixelExtent: input.sourcePixelExtent, flowWorkspace: workspace, requestedSize: size,
-      target: target, inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM))
+      target: target, inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM, capture: capture))
   }
 
   package struct RedrawVerificationStatistics: Sendable {

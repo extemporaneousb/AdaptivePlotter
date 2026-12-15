@@ -67,14 +67,17 @@ package final class PortraitLineEditModel: Identifiable {
   private var editID = UUID()
   private var cachedEdit: PortraitSketchCollection.StrokeEdit?
   private let parentIntentID = UUID()
+  private let corpusCaptureStatus: PortraitCorpusCaptureStatus?
+  @ObservationIgnored private var corpusAdmission: (edit: UUID, writer: StudioCorpusWriter?)?
   @ObservationIgnored private var outstandingIntentIDs = Set<UUID>()
   @ObservationIgnored private var supersededChildRelease: Task<Void, Never>?
   @ObservationIgnored private var saveSettlementWaiters: [CheckedContinuation<Void, Never>] = []
 
   package var library: DrawingLibrary { sketches.library }
-  package init(base: Drawing, sketches: PortraitSketchCollection) {
+  package init(base: Drawing, sketches: PortraitSketchCollection, corpusCaptureStatus: PortraitCorpusCaptureStatus? = nil) {
     self.base = base
     self.sketches = sketches
+    self.corpusCaptureStatus = corpusCaptureStatus
     baseIDs = Set(base.program.strokes.map(\.id))
     openingSelectionEpoch = sketches.selectionEpoch
   }
@@ -352,6 +355,10 @@ package final class PortraitLineEditModel: Identifiable {
       error = "The selection changed. Reopen the drawing to edit it."
       return false
     }
+    if let corpusCaptureStatus, corpusAdmission?.edit != editID {
+      let writer = StudioCorpusWriter.begin(library, status: corpusCaptureStatus)
+      corpusAdmission = (editID, writer)
+    }
     isBusy = true; defer { didSettleSave() }
     await drainSupersededPreparations()
     guard !isClosed, !sketches.isClosing, !Task.isCancelled,
@@ -363,6 +370,11 @@ package final class PortraitLineEditModel: Identifiable {
         parentIntentID: parentIntentID, editIntentID: editID)
       let obsolete = takeOutstandingIntents()
       if !obsolete.isEmpty { await sketches.discardRetentionPreparations(obsolete).value }
+      if let corpus = corpusAdmission?.writer, saved.program != base.program,
+        case .present(let parent) = saved.parent, base.reference == nil || base.reference == parent,
+        let basis = try? await library.drawing(parent), basis.program == base.program {
+        await corpus.recordCorrection(id: editID, basis: basis, child: saved)
+      }
       guard !isClosed, !sketches.isClosing, !Task.isCancelled,
         sketches.selectionEpoch == openingSelectionEpoch else { return false }
       savedDrawing = saved; error = nil

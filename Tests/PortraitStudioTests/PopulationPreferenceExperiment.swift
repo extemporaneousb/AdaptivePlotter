@@ -4,6 +4,7 @@ import PlotterModel
 import PortraitCore
 @testable import PortraitArtists
 import PortraitLibrary
+import SwiftUI
 @testable import PortraitStudioUI
 import Testing
 
@@ -185,12 +186,16 @@ struct PopulationPreferenceExperiment {
       .map { URL(fileURLWithPath: $0, isDirectory: true) }
     let directory = root.appendingPathComponent("studio")
     let source = FlowAuthoringFixture.image(3)
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let library = DrawingLibrary(directoryURL: directory, payloadValidators: DrawingDestinationResult.payloadValidators,
+      corpusResultProvenance: .softwareFixture)
+    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
     await model.open()
     await model.addPhoto(data: source, title: "Synthetic rectangle")
     model.population.options = .init(cropToFace: false, removeBackground: false)
     await model.generatePopulation(seed: 19)
     let native = try #require(model.population.current)
+    #expect(try await library.corpusHistory().isEmpty)
+    let corpusConsent = try #require(try await library.setCorpusRetentionEnabled(true))
     let host = ArtistHost.shared, inference = SwiftSketchInference.shared
     let before = await inference.statistics, hostBefore = await host.statistics()
     let clock = ContinuousClock()
@@ -234,37 +239,172 @@ struct PopulationPreferenceExperiment {
     #expect(childA == childAReplay)
     #expect(childA != childB)
 
-    let savedMember = try #require(repeated.search.population.first { $0.name == "SwiftSketch" })
+    await model.generatePopulation(evolving: true, seed: 301)
+    let evolved = try #require(model.population.current)
+    #expect(evolved.summary.id != repeated.summary.id && evolved.summary.previous == repeated.summary.id)
+    #expect(evolved.summary.root == repeated.summary.id && evolved.poolDigest == repeated.poolDigest)
+    let savedMember = try #require(evolved.search.population.first { $0.name == "SwiftSketch" })
+    #expect(evolved.index.usesSwiftSketch(savedMember))
     let saveStart = clock.now
     let saved = try #require(await model.savePopulationMember(savedMember.id))
     let save = saveStart.duration(to: clock.now)
     #expect(await model.savePopulationMember(savedMember.id) == saved)
     #expect(await host.statistics().compilations == hostBefore.compilations + 1)
-    let library = try #require(model.drawingLibrary)
     let retained = try await library.drawing(saved)
-    #expect(retained.producer.originalJSON == (try repeated.provenance(savedMember)))
+    #expect(retained.producer.originalJSON == (try evolved.provenance(savedMember)))
     #expect(retained.program.strokes.count == savedMember.lines.count)
     #expect(retained.units.nominalPenWidthMM == nil)
-    let nativeSelection = try #require(repeated.search.population.first { !repeated.index.usesSwiftSketch($0) })
+    let nativeSelection = try #require(evolved.search.population.first { !evolved.index.usesSwiftSketch($0) })
     let nativeSaved = try #require(await model.savePopulationMember(nativeSelection.id))
     let nativeDrawing = try await library.drawing(nativeSaved)
-    #expect(nativeDrawing.producer.originalJSON == (try repeated.provenance(nativeSelection)))
+    #expect(nativeDrawing.producer.originalJSON == (try evolved.provenance(nativeSelection)))
     #expect(nativeDrawing.program.strokes.count == nativeSelection.lines.count)
     #expect(await model.savePopulationMember(nativeSelection.id) == nativeSaved)
     #expect(await host.statistics().compilations == hostBefore.compilations + 2)
+    let history = try await library.corpusHistory()
+    let attempts: [CorpusAttempt] = history.compactMap { if case .attempt(let entry) = $0 { return entry }; return nil }
+    let modelAttempt = try #require(attempts.first { $0.id == record.summary.id })
+    let reused = try #require(attempts.first { $0.id == repeated.summary.id })
+    let nativeAttempt = try #require(attempts.first { $0.drawing == nativeSaved })
+    let modelSelectionAttempt = try #require(attempts.first { $0.drawing == saved })
+    #expect(attempts.count == 4 && model.corpusCaptureStatus.issue == nil)
+    #expect(modelAttempt.origin == .preparedComposite && modelAttempt.document != nil && modelAttempt.program == nil)
+    #expect(modelAttempt.provenance?.identity.modelRevision == first.modelRevision && modelAttempt.provenance?.seed == 42)
+    #expect(modelAttempt.rawOutput?.digest == first.rawCurvesSHA256)
+    #expect(modelAttempt.preview == nil && modelAttempt.missing.contains { $0.fact == .preview })
+    let modelArtifacts = Dictionary(uniqueKeysWithValues: modelAttempt.evidence.map { ($0.role, $0.blob.digest) })
+    #expect(modelArtifacts[.preparedInput] == first.requestedInputSHA256)
+    #expect(modelArtifacts[.workerInput] == first.artistInputSHA256)
+    #expect(modelArtifacts[.workerPreview] == first.previewSHA256)
+    #expect(modelArtifacts[.workerProvenance] == first.workerProvenanceSHA256)
+    #expect(modelArtifacts[.workerResponse] == first.workerResponseSHA256)
+    #expect(reused.origin == .retainedMarkBankReuse && reused.rawOutput == nil && reused.document == nil)
+    #expect(reused.missing.contains { $0.fact == .workerPreview } && reused.evidence.map(\.role) == [.modelReceipt])
+    #expect(nativeAttempt.program == nativeDrawing.program)
+    #expect(nativeAttempt.preview?.bytes == (try PortraitDrawingPreview.png(nativeDrawing)))
+    #expect(modelSelectionAttempt.program == retained.program)
+    #expect(modelSelectionAttempt.preview?.bytes == (try PortraitDrawingPreview.png(retained)))
+    #expect(modelSelectionAttempt.parents == [reused.id] && nativeAttempt.parents.isEmpty)
+    try await library.reserveCorpusSplit(for: modelAttempt.id, split: .heldOut)
+    let sheet = try #require(model.population.sheet)
+    let pair = PopulationPairSession()
+    await pair.sample(model, round: evolved.summary.id)
+    let question = try #require(pair.shown)
+    await pair.expose(model, sheet: sheet, ticket: question.id)
+    await pair.answer(.skip, ticket: question.id, model: model)
+    let rejection = try #require(model.populationExposure(for: [nativeSelection], sheet: sheet,
+      prompt: "Keep or reject this drawing?", conditions: ["surface": "population gallery"]))
+    let rejected = try #require(await model.judgePopulation(.reject, targets: [nativeSelection.id], exposure: rejection))
+    #expect(rejected.targets == [nativeSelection.id])
+    let compared = try await library.corpusHistory().compactMap { record -> CorpusComparison? in
+      if case .comparison(let comparison) = record, comparison.id == question.id { return comparison }
+      return nil
+    }
+    let comparison = try #require(compared.first)
+    #expect(comparison.candidates.map(\.id) == question.targets)
+    let agentID = UUID()
+    try await library.retainCorpusAssessment(.init(id: agentID, target: .comparison(comparison.id),
+      author: .agent(model: "deterministic fixture", revision: "1", rubric: "Preference mechanics fixture. Abstain without a live judgment."),
+      answer: .abstained(reason: "No live agent call in Phase 5.")), consent: corpusConsent)
+
+    let sketches = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches, corpusCaptureStatus: model.corpusCaptureStatus)
+    await browser.select(saved).value
+    let draft = try #require(browser.beginEdit())
+    await draft.load()
+    draft.remove(Set([try #require(retained.program.strokes.first?.id)]))
+    #expect(await draft.save())
+    #expect(browser.finishEdit(draft))
+    let corrected = try #require(sketches.selected?.reference)
+    #expect(corrected != saved && sketches.selected?.parent == .present(saved))
+
+    var route = DrawingLibraryRoute()
+    route.showDrawing(corrected)
+    let binding = Binding(get: { route }, set: { route = $0 })
+    let beforeScratch = await host.statistics()
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let refusedSource = "FIELD 100 100\nSTROKE 10 10 150 50\n"
+    scratch.edit(refusedSource)
+    await browser.saveStroke(scratch, route: binding).value
+    #expect(scratch.diagnostic?.code == .outsideField && scratch.diagnostic?.location?.line == 2)
+    let refusals = try await library.corpusHistory().compactMap { record -> CorpusAttempt? in
+      if case .attempt(let value) = record, value.rawOutput?.bytes == Data(refusedSource.utf8) { return value }
+      return nil
+    }
+    let mechanical = try #require(refusals.first)
+    #expect(mechanical.outcome == .rejected && mechanical.program == nil && mechanical.diagnostics.first?.code == "outsideField")
+    try await library.reserveCorpusSplit(for: mechanical.id, split: .training)
+    scratch.edit("FIELD 100 100\nSTROKE 10 10 90 50\n")
+    await browser.saveStroke(scratch, route: binding).value
+    let scratchCorrection = try #require(sketches.selected?.reference)
+    #expect(scratchCorrection != corrected && scratch.diagnostic == nil)
+    let afterScratch = await host.statistics()
+    #expect(afterScratch.compilations == beforeScratch.compilations + 2)
+
+    // The opt-in Gate 5 run mounts actual native result carriers produced by
+    // instrumented software ports. They exercise both raw result classifiers.
+    if let path = ProcessInfo.processInfo.environment["STROKE_CORPUS_NATIVE_RESULT_FIXTURES"] {
+      for leaf in ["native-observed.zip", "native-rejected.zip"] {
+        await browser.importResult(from: URL(fileURLWithPath: path).appendingPathComponent(leaf), route: binding)
+        #expect(browser.error == nil)
+      }
+    }
+    let mixed = try await library.corpusHistory()
+    #expect(model.corpusCaptureStatus.issue == nil)
+    #expect(mixed.contains { record in
+      guard case .assessment(let value) = record else { return false }
+      return value.id == rejected.id && value.author == .human && value.answer == .rejected([nativeSelection.id])
+    })
+    #expect(mixed.contains { record in
+      guard case .attempt(let value) = record else { return false }
+      return value.drawing == corrected && value.outcome == .corrected && value.parents.contains(modelSelectionAttempt.id)
+    })
+    #expect(mixed.contains { record in
+      if case .assessment(let value) = record, case .correction(let old, _) = value.answer { return old == modelSelectionAttempt.id && value.author == .human }
+      return false
+    })
+    #expect(mixed.contains { if case .assessment(let value) = $0, case .agent = value.author { return value.id == agentID }; return false })
+    #expect(mixed.contains { record in
+      guard case .attempt(let value) = record else { return false }
+      return value.drawing == scratchCorrection && value.outcome == .corrected && value.parents == [mechanical.id]
+    })
+    let cutoff = Date()
+    let corpus = try await library.freezeCorpus(includedAsOf: cutoff)
+    #expect(try await library.freezeCorpus(includedAsOf: cutoff).digest == corpus.digest)
+    let verified = try CorpusSnapshot.verify(directory: corpus.directory, expected: corpus.digest)
+    #expect(Set(verified.records.map(\.id)) == Set(mixed.map(\.id)))
+    #expect(verified.manifest.entries.first { $0.id == modelSelectionAttempt.id }?.disposition == .included(.heldOut))
+    #expect(verified.manifest.entries.first { $0.id == mechanical.id }?.disposition == .included(.training))
+    try verifyResealedModelData(corpus, attempt: modelAttempt, selection: modelSelectionAttempt,
+      root: root, wrongBasis: modelAttempt.id)
+    if ProcessInfo.processInfo.environment["STROKE_CORPUS_NATIVE_RESULT_FIXTURES"] != nil {
+      #expect(verified.records.filter { if case .assessment(let value) = $0, case .controller = value.author { return true }; return false }.count == 2)
+      #expect(verified.records.filter { if case .assessment(let value) = $0, case .inkObserver = value.author { return true }; return false }.count == 1)
+    }
+    if let path = ProcessInfo.processInfo.environment["STROKE_CORPUS_GATE_DIRECTORY"] {
+      let destination = URL(fileURLWithPath: path, isDirectory: true)
+      try FileManager.default.copyItem(at: corpus.directory, to: destination.appendingPathComponent("snapshot"))
+      try Data((corpus.digest.description + "\n").utf8).write(to: destination.appendingPathComponent("manifest-pin.txt"), options: .withoutOverwriting)
+    }
+    browser.close()
+    await sketches.shutdown()
     let portable = root.appendingPathComponent("model-selection.drawingexchange")
     try await library.exportDrawing(saved, to: portable)
     #expect(await model.shutdown())
+    await library.closeLibrary()
     let reopened = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
     await reopened.open()
-    try #require(await reopened.openPopulation(repeated.summary.id, photo: repeated.summary.photo))
+    try #require(await reopened.openPopulation(evolved.summary.id, photo: evolved.summary.photo))
     #expect(reopened.population.current?.pool.swiftSketchReceipt == first)
+    let reopenedLibrary = try #require(reopened.drawingLibrary)
+    #expect(try await reopenedLibrary.corpusHistory() == mixed)
     #expect(await reopened.savePopulationMember(savedMember.id) == saved)
     #expect(await reopened.shutdown())
     let receiver = DrawingLibrary(directoryURL: root.appendingPathComponent("receiver"))
     #expect(try await receiver.importDrawings(from: portable) == [saved])
     let imported = try await receiver.drawing(saved)
     #expect(imported.program == retained.program && imported.producer == retained.producer)
+    #expect(try await receiver.corpusHistory().isEmpty)
     await receiver.closeLibrary()
 
     let raster = record.pool.raster
@@ -278,14 +418,15 @@ struct PopulationPreferenceExperiment {
       #expect(error.localizedDescription.contains("seed 42 (requested 43)"))
     }
     #expect(await inference.statistics.starts == before.starts + 1)
+    let beforeModelCompiler = await host.statistics()
     let coldCompiled = try await host.draw(adapter, request: request).requireProgram()
     let replayStarted = clock.now
     let replayed = try await host.draw(adapter, request: request).requireProgram()
     let replayTime = replayStarted.duration(to: clock.now)
     #expect(replayed == coldCompiled)
     let warmHost = await host.statistics()
-    #expect(warmHost.compilations == hostBefore.compilations + 3)
-    #expect(warmHost.cacheHits > hostBefore.cacheHits)
+    #expect(warmHost.compilations == beforeModelCompiler.compilations + 1)
+    #expect(warmHost.cacheHits == beforeModelCompiler.cacheHits + 1)
     #expect(await inference.statistics.starts == before.starts + 1)
 
     let freshArtist = PopulationSwiftSketch(raster: raster, temporaryParent: root)
@@ -318,6 +459,115 @@ struct PopulationPreferenceExperiment {
       try encoder.encode([first, second]).write(to: receipts.appendingPathComponent("model-inference.json"), options: .withoutOverwriting)
       try Data(summary.utf8).write(to: receipts.appendingPathComponent("model-measurements.txt"), options: .withoutOverwriting)
       try FileManager.default.copyItem(at: portable, to: receipts.appendingPathComponent(portable.lastPathComponent))
+    }
+  }
+
+  private func verifyResealedModelData(_ corpus: CorpusExport, attempt: CorpusAttempt, selection: CorpusAttempt,
+    root: URL, wrongBasis: UUID) throws {
+    let copy = root.appendingPathComponent("resealed-synthetic-corpus", isDirectory: true)
+    try FileManager.default.copyItem(at: corpus.directory, to: copy)
+    let manifestURL = copy.appendingPathComponent("manifest.json")
+    let manifestBytes = try Data(contentsOf: manifestURL)
+
+    func reject(_ id: UUID, changedDependencies: [UUID]? = nil, reason: String,
+      mutate: (inout [String: Any]) throws -> Void) throws {
+      let recordURL = copy.appendingPathComponent("record-" + id.uuidString.lowercased() + ".json")
+      let bytes = try Data(contentsOf: recordURL)
+      defer {
+        try? bytes.write(to: recordURL)
+        try? manifestBytes.write(to: manifestURL)
+      }
+      var envelope = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+      var wrapper = try #require(envelope["attempt"] as? [String: Any])
+      var record = try #require(wrapper["_0"] as? [String: Any])
+      try mutate(&record)
+      wrapper["_0"] = record
+      envelope["attempt"] = wrapper
+      let changedRecord = try JSONDecoder().decode(CorpusRecord.self, from: JSONSerialization.data(withJSONObject: envelope))
+      let changed = try DrawingArtifactCoding.encoder().encode(changedRecord)
+      try changed.write(to: recordURL)
+      var manifest = try #require(JSONSerialization.jsonObject(with: manifestBytes) as? [String: Any])
+      var entries = try #require(manifest["entries"] as? [[String: Any]])
+      let index = try #require(entries.firstIndex {
+        ($0["id"] as? String).flatMap(UUID.init(uuidString:)) == id
+      })
+      entries[index]["digest"] = ExchangeDigest.hash(changed).description
+      entries[index]["byteCount"] = changed.count
+      if let changedDependencies { entries[index]["declaredDependencies"] = changedDependencies.map(\.uuidString) }
+      manifest["entries"] = entries
+      let resealed = try JSONDecoder().decode(CorpusSnapshotManifest.self, from: JSONSerialization.data(withJSONObject: manifest))
+      let sealedBytes = try DrawingArtifactCoding.encoder().encode(resealed)
+      try sealedBytes.write(to: manifestURL)
+      do {
+        _ = try CorpusSnapshot.verify(directory: copy, expected: .hash(sealedBytes))
+        Issue.record("The independently resealed model alteration was accepted.")
+      } catch CorpusError.invalid(let detail) {
+        #expect(detail == reason)
+      }
+    }
+
+    try reject(attempt.id, reason: "SwiftSketch raw curves and crop do not reproduce the exact typed document.") { record in
+      var document = try #require(record["document"] as? [String: Any])
+      var strokes = try #require(document["strokes"] as? [[String: Any]])
+      let index = try #require(strokes.firstIndex { stroke in
+        guard let path = stroke["path"] as? [String: Any], let points = path["points"] as? [[String: Any]] else { return false }
+        return points.count >= 3
+      })
+      var path = try #require(strokes[index]["path"] as? [String: Any])
+      var points = try #require(path["points"] as? [[String: Any]])
+      let old = try #require(points[1]["x"] as? Double)
+      points[1]["x"] = old * 0.99 + 0.001
+      path["points"] = points
+      strokes[index]["path"] = path
+      document["strokes"] = strokes
+      record["document"] = document
+    }
+    func changeGeometry(_ field: String, to value: Any, reason: String) throws {
+      try reject(attempt.id, reason: reason) { record in
+        var provenance = try #require(record["provenance"] as? [String: Any])
+        var input = try #require(provenance["input"] as? [String: Any])
+        var image = try #require(input["image"] as? [String: Any])
+        var geometry = try #require(image["geometry"] as? [String: Any])
+        geometry[field] = value
+        image["geometry"] = geometry
+        input["image"] = image
+        provenance["input"] = input
+        record["provenance"] = provenance
+      }
+    }
+    try changeGeometry("cropWidth", to: 20.0,
+      reason: "SwiftSketch request does not match its exact analyzed crop and transforms.")
+    try changeGeometry("encodedEXIFOrientation", to: 2,
+      reason: "The crop orientation or extent differs from the exact Photo original.")
+    try changeGeometry("encodedSourceToInput", to: [8, 0, 1, 0, 8, 0, 0, 0, 1],
+      reason: "SwiftSketch request does not match its exact analyzed crop and transforms.")
+    for field in ["modelAssets", "workerVersions", "modelRevision", "adapterRevision"] {
+      let pinned = field == "modelRevision" || field == "adapterRevision"
+      try reject(attempt.id, reason: pinned
+        ? "SwiftSketch receipt contradicts the request or stage facts."
+        : "SwiftSketch receipt differs from the exact worker provenance.") { record in
+        var evidence = try #require(record["evidence"] as? [[String: Any]])
+        let index = try #require(evidence.firstIndex { $0["role"] as? String == "modelReceipt" })
+        var blob = try #require(evidence[index]["blob"] as? [String: Any])
+        let encoded = try #require(blob["bytes"] as? String)
+        let bytes = try #require(Data(base64Encoded: encoded))
+        var receipt = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        if pinned { receipt[field] = "different retained revision" }
+        else {
+          var values = try #require(receipt[field] as? [String: String])
+          if field == "modelAssets" { values["clip"] = ExchangeDigest.hash(Data("different model".utf8)).description }
+          else { values["torch"] = "different worker version" }
+          receipt[field] = values
+        }
+        let changed = try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
+        blob["digest"] = ExchangeDigest.hash(changed).description
+        blob["bytes"] = changed.base64EncodedString()
+        evidence[index]["blob"] = blob
+        record["evidence"] = evidence
+      }
+    }
+    try reject(selection.id, changedDependencies: [wrongBasis], reason: "The model selection does not reference its founding round.") {
+      $0["parents"] = [wrongBasis.uuidString]
     }
   }
 }

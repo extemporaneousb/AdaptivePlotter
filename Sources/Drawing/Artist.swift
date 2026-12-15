@@ -53,6 +53,45 @@ public struct ArtistImageGeometry: Codable, Hashable, Sendable {
       inputToField: values.decodeIfPresent(ExchangeTransform.self, forKey: .inputToField))
   }
 
+  package static func sampledCrop(width: Int, height: Int, orientation exif: Int,
+    decoded: (width: Int, height: Int), raster: (width: Int, height: Int),
+    crop: (x: Double, y: Double, width: Double, height: Double), field: Size2<FieldSpace>) throws -> Self {
+    guard (1...8).contains(exif), width > 0, height > 0, decoded.width > 0, decoded.height > 0,
+      raster.width > 0, raster.height > 0, crop.x.isFinite, crop.y.isFinite, crop.width.isFinite,
+      crop.height.isFinite, crop.x >= 0, crop.y >= 0, crop.width > 0, crop.height > 0,
+      crop.x + crop.width <= Double(decoded.width), crop.y + crop.height <= Double(decoded.height) else {
+      throw ArtistHostError.invalidImageGeometry
+    }
+    let w = Double(width), h = Double(height)
+    let orientation: [Double]
+    switch exif {
+    case 1: orientation = [1,0,0,0,1,0,0,0,1]
+    case 2: orientation = [-1,0,w,0,1,0,0,0,1]
+    case 3: orientation = [-1,0,w,0,-1,h,0,0,1]
+    case 4: orientation = [1,0,0,0,-1,h,0,0,1]
+    case 5: orientation = [0,1,0,1,0,0,0,0,1]
+    case 6: orientation = [0,-1,h,1,0,0,0,0,1]
+    case 7: orientation = [0,-1,h,-1,0,w,0,0,1]
+    default: orientation = [0,1,0,-1,0,w,0,0,1]
+    }
+    let orientedWidth = exif >= 5 ? h : w, orientedHeight = exif >= 5 ? w : h
+    let sx = Double(decoded.width) / orientedWidth * Double(raster.width) / crop.width
+    let sy = Double(decoded.height) / orientedHeight * Double(raster.height) / crop.height
+    let tx = -crop.x * Double(raster.width) / crop.width
+    let ty = -crop.y * Double(raster.height) / crop.height
+    let sourceToInput = try ExchangeTransform([sx*orientation[0],sx*orientation[1],sx*orientation[2]+tx,sy*orientation[3],sy*orientation[4],sy*orientation[5]+ty,0,0,1])
+    let inputToField = try ExchangeTransform([field.width / Double(raster.width),0,0,0,-field.height / Double(raster.height),field.height,0,0,1])
+
+    let left = crop.x / Double(decoded.width) * orientedWidth
+    let top = crop.y / Double(decoded.height) * orientedHeight
+    let right = (crop.x + crop.width) / Double(decoded.width) * orientedWidth
+    let bottom = (crop.y + crop.height) / Double(decoded.height) * orientedHeight
+    return try ArtistImageGeometry(sourceWidth: orientedWidth, sourceHeight: orientedHeight,
+      cropX: left, cropY: top, cropWidth: min(orientedWidth - left, right - left),
+      cropHeight: min(orientedHeight - top, bottom - top),
+      orientedSourceToInput: ExchangeTransform([sx,0,tx,0,sy,ty,0,0,1]),
+      encodedSourceToInput: sourceToInput, encodedEXIFOrientation: exif, inputToField: inputToField)
+  }
 }
 
 public struct ArtistImageInput: Sendable {
@@ -119,11 +158,12 @@ public struct ArtistRequest<Settings: Codable & Sendable>: Sendable {
   public let seed: UInt64?
   public let attempt: ArtistAttempt
   public let budget: ArtistBudget
+  public let capture: ArtistCapture?
 
   public init(input: ArtistInput, requestedSize: Size2<MachineSpace>? = nil,
     target: DrawingTarget? = nil, instructions: String? = nil, settings: Settings,
     identity: ArtistIdentity, seed: UInt64? = nil, attempt: ArtistAttempt = .replay,
-    budget: ArtistBudget = .standard) {
+    budget: ArtistBudget = .standard, capture: ArtistCapture? = nil) {
     self.input = input
     self.requestedSize = requestedSize
     self.target = target
@@ -133,6 +173,7 @@ public struct ArtistRequest<Settings: Codable & Sendable>: Sendable {
     self.seed = seed
     self.attempt = attempt
     self.budget = budget
+    self.capture = capture
   }
 }
 
@@ -158,7 +199,7 @@ public struct ArtistProvenance: Codable, Equatable, Sendable {
   public let attempt: ArtistAttempt
   public let budget: ArtistBudget
 
-  init<S>(_ request: ArtistRequest<S>) throws {
+  package init<S>(_ request: ArtistRequest<S>) throws {
     identity = request.identity
     switch request.input {
     case .blank: input = .blank

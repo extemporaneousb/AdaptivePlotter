@@ -1,0 +1,227 @@
+import DrawingLibrary
+import Foundation
+import PlotterModel
+import PortraitArtists
+import PortraitCore
+import PortraitLibrary
+import SwiftUI
+
+/// Admission happens at exposure or edit submission. The same lease covers
+/// the presentation and every answer to it, across ordinary journal retries.
+struct StudioCorpusWriter: Sendable {
+  let library: DrawingLibrary
+  let consent: CorpusConsent
+  let status: PortraitCorpusCaptureStatus
+
+  @MainActor
+  static func begin(_ library: DrawingLibrary, status: PortraitCorpusCaptureStatus,
+    admission: CorpusAdmission? = nil) -> Self? {
+    switch admission ?? library.corpusAdmissionSnapshot() {
+    case .disabled: return nil
+    case .unavailable:
+      status.reportConsentFailure()
+      return nil
+    case .enabled(let consent):
+      return Self(library: library, consent: consent, status: status)
+    }
+  }
+
+  @MainActor
+  func record(_ comparison: CorpusComparison) async -> Bool {
+    do {
+      try await library.retainCorpusComparison(comparison, consent: consent)
+      return true
+    } catch {
+      status.reportWrite(error)
+      return false
+    }
+  }
+
+  @MainActor
+  func record(id: UUID, target: CorpusAssessmentTarget, answer: CorpusAssessmentAnswer,
+    superseding previous: UUID? = nil, exchangeAssessment: AssessmentRef? = nil,
+    exchangeRanking: RankingCapsuleRef? = nil) async -> Bool {
+    do {
+      let supersedes: UUID?
+      if let previous, case .assessment? = try await library.corpusRecord(previous) {
+        supersedes = previous
+      } else { supersedes = nil }
+      try await library.retainCorpusAssessment(.init(id: id, target: target, author: .human,
+        answer: answer, exchangeAssessment: exchangeAssessment, supersedes: supersedes, exchangeRanking: exchangeRanking), consent: consent)
+      return true
+    } catch {
+      status.reportWrite(error)
+      return false
+    }
+  }
+
+  @MainActor
+  func recordCorrection(id: UUID, basis: Drawing, child: Drawing, predecessor: UUID? = nil,
+    exchangeAssessment: AssessmentRef? = nil, flowPruneBase: DrawingRef? = nil, unchangedFlowBasis: [AssessmentRef] = []) async {
+    guard let basisRef = basis.reference, let childRef = child.reference, basisRef != childRef,
+      basis.program != child.program else { return }
+    do {
+      let baseID: UUID
+      if flowPruneBase != nil, let predecessor {
+        // Successive masks can return to identical artwork. The ordinary DX
+        // revision still identifies the exact before-state of this operation.
+        baseID = predecessor
+        if let record = try await library.corpusRecord(predecessor) {
+          guard case .attempt(let attempt) = record, attempt.drawing == basisRef,
+            attempt.program == basis.program else {
+            throw CorpusError.invalid("The exact ordinary Flow predecessor has different retained evidence.")
+          }
+        } else {
+          try await library.retainHistoricalCorpusDrawing(basisRef, id: predecessor, consent: consent)
+        }
+      } else if let prior = try await library.corpusAttemptIDs(for: [basisRef: basis.program.id])[basisRef] {
+        baseID = prior
+      } else {
+        baseID = PortraitVectorizer.stableID("private-corpus-edit-basis|\(basisRef.issuer)|\(basisRef.revision)|\(basisRef.digest)")
+        try await library.retainHistoricalCorpusDrawing(basisRef, id: baseID, consent: consent)
+      }
+      let correction = CorpusAssessment(id: PortraitVectorizer.stableID("private-corpus-correction|\(id)"),
+        target: .attempt(baseID), author: .human, answer: .correction(from: baseID, to: id),
+        exchangeAssessment: exchangeAssessment)
+      try await library.retainCorpusAttempt(.init(id: id, provenance: nil, document: nil,
+        program: child.program, diagnostics: [], outcome: .corrected, drawing: childRef, parents: [baseID],
+        previewRecipe: .init(child), origin: .retainedEdit), consent: consent, correction: correction,
+        flowPruneBase: flowPruneBase, unchangedFlowBasis: unchangedFlowBasis)
+    } catch { status.reportWrite(error) }
+  }
+}
+
+struct StudioPopulationPresentation: Sendable {
+  let id: UUID
+  let round: UUID
+  let photo: PhotoRef
+  let alternatives: [Alternative]
+  let field: AxisAlignedBounds<FieldSpace>
+  let appearance: DrawingStrokeAppearance
+  let prompt: String
+  let conditions: [String: String]
+
+  struct Alternative: Sendable {
+    let member: PopulationMember
+    let drawing: DrawingRef?
+    let geometry: DrawingRenderGeometry<FieldSpace>?
+  }
+
+  init(id: UUID = UUID(), sheet: PopulationSheet, review: PopulationReview?, members: [PopulationMember],
+    prompt: String, conditions: [String: String]) {
+    self.id = id
+    round = sheet.record.summary.id
+    photo = sheet.record.summary.photo
+    field = sheet.field
+    appearance = sheet.appearance
+    alternatives = members.map { member in
+      .init(member: member, drawing: review?.savedDrawing(for: member.id),
+        geometry: sheet.geometry(for: member))
+    }
+    self.prompt = prompt
+    self.conditions = conditions.merging([
+      "round": round.uuidString.lowercased(),
+      "study": sheet.record.search.study.title,
+      "pool": sheet.record.poolDigest.description,
+      "renderer": CorpusPresentedGeometry.renderer,
+      "field": [field.minX, field.minY, field.maxX, field.maxY].map { String($0) }.joined(separator: ","),
+      "orientation": "field-y-up",
+      "appearance": appearance.source.rawValue,
+      "appearanceLabel": appearance.source.label,
+      "widthMM": appearance.widthMM.map { String($0) } ?? "unknown",
+      "previewViewport": "640 × 640 pixel reference; white paper; 8 point inset",
+      "screenViewport": "Resizable aspect-fit with an 8 point inset"
+    ]) { _, exact in exact }
+  }
+
+  @MainActor
+  func retain(using writer: StudioCorpusWriter) async -> Bool {
+    var drawings: [DrawingRef: ProgramID] = [:]
+    for alternative in alternatives {
+      if let drawing = alternative.drawing { drawings[drawing] = ProgramID(alternative.member.id) }
+    }
+    let retained: [DrawingRef: UUID]
+    do { retained = try await writer.library.corpusAttemptIDs(for: drawings) }
+    catch {
+      writer.status.reportWrite(error)
+      return false
+    }
+    let captured = await Task.detached(priority: .userInitiated) {
+      alternatives.map { alternative in
+        let sourceAttempt = alternative.drawing.flatMap { retained[$0] }
+        let geometry = alternative.geometry.map { CorpusPresentedGeometry(field: field, geometry: $0) }
+        let preview = geometry.flatMap { try? $0.render() }
+        return CorpusPresentedCandidate(id: alternative.member.id, attempt: sourceAttempt,
+          drawing: alternative.drawing, previewPNG: preview,
+          missing: preview == nil ? "The comparison canvas could not produce a reference bitmap." : nil,
+          displayGeometry: preview == nil ? nil : geometry)
+      }
+    }.value
+    return await writer.record(.init(id: id, candidates: captured, prompt: prompt, conditions: conditions, source: photo))
+  }
+}
+
+struct StudioPopulationCanvas: View {
+  let geometry: DrawingRenderGeometry<FieldSpace>?
+  let field: AxisAlignedBounds<FieldSpace>
+
+  var body: some View {
+    Canvas { context, size in
+      let inset = CorpusPresentedGeometry.viewportInset
+      let area = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+      guard let geometry, let transform = DrawingViewportTransform(source: field, in: area, verticalAxis: .up) else { return }
+      DrawingViewportPaint(transform.project(geometry)).draw(in: context)
+    }.background(.white)
+  }
+}
+
+@MainActor
+final class StudioPopulationExposure {
+  let targets: [UUID]
+  let photo: PhotoRef
+  let round: UUID
+  private let id: UUID
+  private let capture: Task<StudioCorpusWriter?, Never>
+
+  init(_ presentation: StudioPopulationPresentation, writer: StudioCorpusWriter?) {
+    id = presentation.id
+    targets = presentation.alternatives.map(\.member.id)
+    photo = presentation.photo
+    round = presentation.round
+    capture = Task {
+      guard let writer, await presentation.retain(using: writer) else { return nil }
+      return writer
+    }
+  }
+
+  func settle() async { _ = await capture.value }
+
+  func record(_ event: PopulationDecision, superseding: UUID? = nil, restoringKill: Bool = false) async {
+    guard let writer = await capture.value else { return }
+    let answer: CorpusAssessmentAnswer
+    switch event.vote {
+    case .preferFirst, .preferSecond:
+      answer = .selected(targets[event.vote == .preferFirst ? 0 : 1])
+    case .both: answer = .ranking(groups: [targets], unranked: [])
+    case .skip: answer = .abstained(reason: "Skip")
+    case .reject, .neither: answer = .rejected(targets)
+    case .clear where restoringKill: answer = .restored(event.targets)
+    case .parent: answer = .approved(event.targets)
+    default: return
+    }
+    _ = await writer.record(id: event.id, target: .comparison(id), answer: answer, superseding: superseding)
+  }
+}
+
+extension PortraitAuthoringModel {
+  func populationExposure(id: UUID = UUID(), for members: [PopulationMember], sheet: PopulationSheet,
+    prompt: String, conditions: [String: String], admission: CorpusAdmission? = nil) -> StudioPopulationExposure? {
+    guard let store, acceptsChanges, !members.isEmpty,
+      currentPhotoRef == sheet.record.summary.photo else { return nil }
+    guard let writer = StudioCorpusWriter.begin(store.library, status: corpusCaptureStatus, admission: admission) else { return nil }
+    let basis = StudioPopulationPresentation(id: id, sheet: sheet,
+      review: population.selectedID == sheet.record.summary.id ? population.review : sheet.record.review,
+      members: members, prompt: prompt, conditions: conditions)
+    return StudioPopulationExposure(basis, writer: writer)
+  }
+}

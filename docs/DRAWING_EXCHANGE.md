@@ -430,6 +430,39 @@ See the [Roadmap](ROADMAP.md#drawing-exchange) for implementation dependencies, 
 | PROV / RO-Crate | Borrow explicit derivation and attribution. Consider RO-Crate for publishing research datasets. Its JSON-LD metadata can live in a file. Our two applications have a fixed relationship vocabulary, so the interoperability benefit currently belongs at the research export boundary. [W3C PROV-DM](https://www.w3.org/TR/prov-dm/) · [RO-Crate](https://www.researchobject.org/ro-crate/specification/1.3/structure.html) |
 | Historical DrawingPackage / PlotAttachment | Preserve historical files and frozen hashes untouched. Legacy authoring-format runtime readers and writers are retired by the Drawing-first cutover; a future explicit importer may recover proven facts without inventing origin or media. Physical run/evidence ownership remains unchanged. |
 
+### Private Studio corpus
+
+The opt-in Studio corpus has its own local `adaptiveplotter.stroke-corpus/1`
+extractor. `DrawingLibrary` uses its existing writer lease for a separate private
+namespace. It writes bounded exact observations and artifacts, then atomically
+selects a checksummed private inventory. Cold access removes unpublished files
+and completes pending erasure. A revoked token cannot admit a stale operation or
+re-materialize an erased identity. Ordinary Drawing Exchange, CAS, SQLite intents
+and metadata backups exclude the private records. Verified references use their
+separately owned exact original Photo and input. Private exact source records pin the retained original and crop without duplicating its pixels. An explicitly captured source
+without a recoverable reference can reside in the erasable namespace.
+
+A snapshot manifest binds schema, extractor, cutoff, Library registry, member
+identities, exclusions, split aliases and reservations, payload lengths and
+SHA-256 digests. Known connected components close over exact sources, declared
+subject or session grouping, lineage, Drawing ancestors and in-scope comparisons
+before excluding records. Independent historical splits stay reserved. A later
+bridge that joins opposing reservations yields an inspection group. A comparison
+that spans sources conservatively joins those related evaluation scopes. Removed
+private records leave keyed linkage fingerprints and reservations with no retained
+raw payload. The fingerprint index provides continuity within its Library.
+
+The offline verifier takes the manifest digest from a trusted receipt. It rejects
+extra, missing or linked files, verifies selected record and drawing proof bytes,
+recompiles typed candidates, checks supported canonical text, and re-renders
+applicable preview recipes and presentation geometry with the current renderer.
+Frozen exact images without a reproducible recipe remain inspectable with the
+recorded reason. The Drawing proof pins exact record, compiled-program and
+producer bytes. Full producer or raw execution replay uses the original DX
+closure and its owner-specific validators. Excluded entries carry no payload.
+Unsupported corpus schemas require an explicit reader or migration. Older Studio
+feedback and ordinary DX packages retain their own schema and authority. A selected historical DX Drawing can normalize into an explicitly attributed private baseline using the exact admitted program and source references.
+
 ## Inert Library result API scope, 2026-11-08
 
 The adopted DX-06 public layer belongs to the existing concrete DrawingLibrary

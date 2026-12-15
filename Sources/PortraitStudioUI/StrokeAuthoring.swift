@@ -2,13 +2,13 @@ import Foundation
 import Observation
 import PlotterModel
 import PortraitCore
+import PortraitLibrary
 import SwiftUI
 
 /// Source files and canonical projections never replace the retained Drawing.
 package enum StrokeAuthoring {
-  package static let producerID = "adaptiveplotter.hand-authored-stroke"
-  package static let source = try! DrawingSourceProvenance(
-    kind: producerID, sourceIdentifier: "portrait-studio-stroke-v1")
+  package static let producerID = HandAuthoredStroke.producer
+  package static let source = HandAuthoredStroke.source
   package static let example = """
     FIELD 100 100
     STROKE 10 10 50 85 90 10
@@ -76,12 +76,34 @@ package enum StrokeAuthoring {
     }
   }
 
-  static func compile(text: String, exactBytes: Data?, id: ProgramID) async throws -> Drawing {
-    try await background {
-      guard (exactBytes?.count ?? text.utf8.count) <= StrokeText.maximumBytes else { throw FileError.sourceLimit }
-      let original = exactBytes ?? Data(text.utf8)
-      let document = try StrokeText.parse(original, id: id, source: source, style: PortraitAuthoringModel.defaultStrokeStyle)
-      let program = try StrokeCompiler.compile(document)
+  private struct TextArtist: Artist {
+    typealias Settings = HandAuthoredStroke.Settings
+    let bytes: Data
+
+    func draw(_ request: ArtistRequest<Settings>, using context: ArtistContext) async throws -> StrokeDocument {
+      try await StrokeAuthoring.background {
+        try request.settings.parse(bytes)
+      }
+    }
+  }
+
+  static func compile(text: String, exactBytes: Data?, id: ProgramID, capture: ArtistCapture? = nil) async throws -> Drawing {
+    guard (exactBytes?.count ?? text.utf8.count) <= StrokeText.maximumBytes else { throw FileError.sourceLimit }
+    let original = exactBytes ?? Data(text.utf8)
+    let settings = HandAuthoredStroke.Settings(programID: id, style: PortraitAuthoringModel.defaultStrokeStyle)
+    let request = ArtistRequest(input: .blank, settings: settings,
+      identity: ArtistIdentity(artist: producerID, revision: "1"), capture: capture)
+    await capture?.record(.artifact(.rawOutput, original))
+    let program: DrawingProgram
+    do {
+      let result = try await ArtistHost.shared.draw(TextArtist(bytes: original), request: request)
+      program = try result.requireProgram()
+    } catch let failure as ArtistInvocationFailure {
+      throw failure.underlyingError
+    } catch ArtistDiagnostic.stroke(let diagnostic) {
+      throw diagnostic
+    }
+    return try await background {
       try Task.checkCancellation()
       let record = try DrawingArtifactCoding.encoder().encode(
         Receipt(profile: producerID + "/1", originalUTF8: original))
@@ -128,6 +150,8 @@ package final class StrokeAuthoringDraft {
   let intentID = UUID()
   /// Keep a validated submission retryable until the existing Library settles.
   var submitted: Drawing?
+  var corpus: (capture: PortraitCorpusCapture, id: UUID, parents: [UUID])?
+  var previousCorpusRefusal: UUID?
 
   package func edit(_ text: String) {
     guard !isBusy, submitted == nil else { return }
@@ -138,6 +162,7 @@ package final class StrokeAuthoringDraft {
   }
 
   func replace(with file: StrokeAuthoring.SourceFile) {
+    previousCorpusRefusal = nil
     text = file.text
     exactBytes = file.exactBytes
     error = nil

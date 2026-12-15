@@ -46,10 +46,13 @@ package final class DrawingLibraryBrowserModel {
     let intent: DrawingLibraryRetentionIntent
     let drawing: Drawing
     let dependencies: [DrawingRef]
+    let corpus: PortraitCorpusCapture?
   }
   private let redrawProducer: PortraitFlowDrawingProducer?
+  package let corpusCaptureStatus: PortraitCorpusCaptureStatus
   @ObservationIgnored private var redrawTask: Task<Void, Never>?
   @ObservationIgnored private var redrawOperation: UUID?
+  @ObservationIgnored package var redrawInputWillLoad: (@MainActor () async -> Void)?
   @ObservationIgnored private var pendingRedraw: PendingRedraw?
   package private(set) var isClosed = false
   package private(set) var error: String?
@@ -67,13 +70,18 @@ package final class DrawingLibraryBrowserModel {
   @ObservationIgnored private var strokeTask: Task<Void, Never>?
   package init(sketches: PortraitSketchCollection) {
     self.sketches = sketches; redrawProducer = nil
+    corpusCaptureStatus = PortraitCorpusCaptureStatus()
   }
-  private init(sketches: PortraitSketchCollection, redrawProducer: PortraitFlowDrawingProducer) {
-    self.sketches = sketches; self.redrawProducer = redrawProducer
+  private init(sketches: PortraitSketchCollection, redrawProducer: PortraitFlowDrawingProducer,
+    corpusCaptureStatus: PortraitCorpusCaptureStatus) {
+    self.sketches = sketches
+    self.redrawProducer = redrawProducer
+    self.corpusCaptureStatus = corpusCaptureStatus
   }
   package static func portraitStudio(sketches: PortraitSketchCollection,
-    redrawProducer: PortraitFlowDrawingProducer = .init()) -> DrawingLibraryBrowserModel {
-    .init(sketches: sketches, redrawProducer: redrawProducer)
+    redrawProducer: PortraitFlowDrawingProducer = .init(),
+    corpusCaptureStatus: PortraitCorpusCaptureStatus? = nil) -> DrawingLibraryBrowserModel {
+    .init(sketches: sketches, redrawProducer: redrawProducer, corpusCaptureStatus: corpusCaptureStatus ?? .init())
   }
   private func current(_ revision: UInt64) -> Bool { !isClosed && !sketches.isClosing && revision == requestRevision }
   package func load() async {
@@ -136,7 +144,7 @@ package final class DrawingLibraryBrowserModel {
       error = "Editing unavailable: this drawing requires unsupported features."; return nil
     }
     requestRevision &+= 1; dismissEditor()
-    let draft = PortraitLineEditModel(base: drawing, sketches: sketches)
+    let draft = PortraitLineEditModel(base: drawing, sketches: sketches, corpusCaptureStatus: corpusCaptureStatus)
     editor = draft; error = nil
     return draft
   }
@@ -200,6 +208,7 @@ package final class DrawingLibraryBrowserModel {
     if let pendingRedraw, pendingRedraw.parent != ref || pendingRedraw.size != size { cancelRedraw() }
     let selection = sketches.selectionEpoch
     let operation = UUID()
+    let corpusAdmission = sketches.library.corpusAdmissionSnapshot()
     redrawOperation = operation
     redrawPhase = pendingRedraw == nil ? .verifyingAndGenerating : .retaining
     isBusy = true
@@ -218,6 +227,7 @@ package final class DrawingLibraryBrowserModel {
           else { self.finishRedraw() }
         }
       }
+      var captureBeforeStaging: PortraitCorpusCapture?
       do {
         try checkCurrent()
         let pending: PendingRedraw
@@ -230,23 +240,31 @@ package final class DrawingLibraryBrowserModel {
           try checkCurrent()
           guard case .present(let inputRef) = exact.input else { throw RedrawUnavailable.source }
           let input: FrozenImageInputRecord
+          await self.redrawInputWillLoad?()
+          try checkCurrent()
           do { input = try await self.sketches.library.input(inputRef) }
           catch { throw RedrawUnavailable.source }
           try checkCurrent()
           if let photo = opening.photo, input.photo.reference != photo { throw RedrawUnavailable.source }
           let library = self.sketches.library
+          let corpus = await PortraitCorpusCapture.begin(library, id: operation, source: input.photo.reference,
+            status: self.corpusCaptureStatus, admission: corpusAdmission)
+          captureBeforeStaging = corpus
+          try checkCurrent()
           let produced = try await redrawProducer.redraw(parent: exact, recipeLineage: lineage,
-            retainedInput: input, size: size, loadDrawing: { try await library.drawing($0) })
+            retainedInput: input, size: size, loadDrawing: { try await library.drawing($0) }, capture: corpus?.sink)
           try checkCurrent()
           pending = .init(parent: ref, size: size, intent: .init(), drawing: produced.drawing,
-            dependencies: produced.dependencies)
+            dependencies: produced.dependencies, corpus: corpus)
           self.pendingRedraw = pending
+          captureBeforeStaging = nil
         }
         self.redrawPhase = .retaining
         let retained = try await self.sketches.retainRedrawnDrawing(pending.drawing,
           dependencies: pending.dependencies, intent: pending.intent)
-        try checkCurrent()
         guard let child = retained.reference else { throw RedrawUnavailable.lineage }
+        await pending.corpus?.finish(drawing: child, boundInput: retained.input, previewRecipe: .init(retained))
+        try checkCurrent()
         self.pendingRedraw = nil
         if opening.activeCollection != .children {
           await self.sketches.load()
@@ -259,9 +277,11 @@ package final class DrawingLibraryBrowserModel {
         try self.sketches.selectLoaded(retained)
         route.wrappedValue = destination
       } catch is CancellationError {
+        await captureBeforeStaging?.finish(rejecting: CancellationError())
         // A Library commit already admitted on its actor can finish. A
         // cancelled request never publishes that result as current selection.
       } catch {
+        await captureBeforeStaging?.finish(rejecting: error)
         if (try? checkCurrent()) != nil { self.error = Self.redrawMessage(for: error) }
       }
     }
@@ -348,9 +368,14 @@ package final class DrawingLibraryBrowserModel {
     requestRevision &+= 1; let revision = requestRevision
     dismissEditor(); isBusy = true
     defer { if current(revision) { isBusy = false } }
+    let writer = StudioCorpusWriter.begin(sketches.library, status: corpusCaptureStatus)
     do {
       let mounted = try await sketches.library.mountResult(from: url)
       let result = try await sketches.library.result(mounted.reference)
+      if let writer {
+        do { try await sketches.library.retainCorpusResult(result, consent: writer.consent) }
+        catch { corpusCaptureStatus.reportWrite(error) }
+      }
       guard current(revision), route.wrappedValue == opening, !Task.isCancelled else { return }
       guard let reference = result.index.known?.roots.first else {
         error = "The returned result is preserved, but has no supported Drawing to reveal."; return
@@ -439,6 +464,7 @@ package final class DrawingLibraryBrowserModel {
   @discardableResult package func saveStroke(_ draft: StrokeAuthoringDraft, route: Binding<DrawingLibraryRoute>) -> Task<Void, Never> {
     let current = strokeRequest(route, draft: draft)
     guard current(), !draft.isBusy else { return Task {} }
+    let admission = sketches.library.corpusAdmissionSnapshot()
     draft.isBusy = true
     draft.error = nil
     draft.diagnostic = nil
@@ -450,12 +476,31 @@ package final class DrawingLibraryBrowserModel {
         if let submitted = draft.submitted {
           drawing = submitted
         } else {
-          drawing = try await StrokeAuthoring.compile(text: draft.text, exactBytes: draft.exactBytes, id: draft.programID)
+          let id = UUID()
+          if let capture = await PortraitCorpusCapture.begin(sketches.library, id: id, status: corpusCaptureStatus, admission: admission) {
+            var parents: [UUID] = []
+            if let previous = draft.previousCorpusRefusal,
+              case .attempt(let prior)? = try? await sketches.library.corpusRecord(previous), prior.outcome == .rejected {
+              parents = [previous]
+            }
+            draft.corpus = (capture, id, parents)
+          }
+          try Task.checkCancellation()
+          drawing = try await StrokeAuthoring.compile(text: draft.text, exactBytes: draft.exactBytes,
+            id: draft.programID, capture: draft.corpus?.capture.sink)
         }
-        guard current() else { return }
+        guard current() else {
+          await draft.corpus?.capture.finish(rejecting: CancellationError())
+          return
+        }
         draft.submitted = drawing
         let retained = try await sketches.retainAuthoredStroke(drawing, intent: .init(id: draft.intentID))
         draft.submitted = nil
+        if let corpus = draft.corpus, let reference = retained.reference {
+          await corpus.capture.finish(drawing: reference, previewRecipe: .init(retained),
+            parents: corpus.parents, corrected: !corpus.parents.isEmpty)
+        }
+        draft.corpus = nil
         guard current(), let reference = retained.reference else { return }
         strokeTask = nil
         strokeDraft = nil
@@ -464,8 +509,19 @@ package final class DrawingLibraryBrowserModel {
         route.wrappedValue = destination
         await restore(destination, isStillCurrent: { route.wrappedValue == destination })
       } catch let diagnostic as StrokeDiagnostic {
+        if let corpus = draft.corpus, draft.submitted == nil {
+          await corpus.capture.finish(rejecting: diagnostic, parents: corpus.parents)
+          if case .attempt(let retained)? = try? await sketches.library.corpusRecord(corpus.id), retained.outcome == .rejected {
+            draft.previousCorpusRefusal = corpus.id
+          }
+          draft.corpus = nil
+        }
         if current() { draft.diagnostic = diagnostic }
       } catch {
+        if let corpus = draft.corpus, draft.submitted == nil || error is CancellationError {
+          await corpus.capture.finish(rejecting: error, parents: corpus.parents)
+          draft.corpus = nil
+        }
         if current() { draft.error = error.localizedDescription }
       }
     }

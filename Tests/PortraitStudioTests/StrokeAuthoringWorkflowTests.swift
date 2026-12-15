@@ -306,12 +306,13 @@ struct StrokeAuthoringWorkflowTests {
     await fixture.close()
   }
 
-  @Test("Closing while a validated Stroke save waits for Library admission leaves no Stroke revision")
-  func closeWhileQueued() async throws {
+  @Test("Closing while a validated Stroke save waits for Library admission leaves no Stroke revision", arguments: [false, true])
+  func closeWhileQueued(_ retain: Bool) async throws {
     let fixture = try StrokeSaveFixture()
     defer { fixture.removeRoot() }
     let (browser, library) = (fixture.browser, fixture.library)
     await browser.restore(fixture.route)
+    if retain { _ = try await library.setCorpusRetentionEnabled(true) }
     let gate = DrawingEditCommitGate()
     try await library.editGate(gate)
     let unrelated = try DrawingEditFixture.value()
@@ -336,6 +337,105 @@ struct StrokeAuthoringWorkflowTests {
     #expect(fixture.sketches.selected == nil && fixture.route.drawing == nil)
     #expect(try await library.drawings().entries.map(\.reference) == [control.reference])
     #expect(await library.pendingEditResources().count == 0)
+    let history = try await library.corpusHistory()
+    if retain {
+      guard case .attempt(let cancelled) = try #require(history.first) else { Issue.record("Missing cancelled authored attempt"); return }
+      #expect(cancelled.outcome == .cancelled && cancelled.drawing == nil && cancelled.compilerDiagnostics == [])
+      let attribution = try #require(history.dropFirst().first)
+      guard case .assessment(let compiler) = attribution else { Issue.record("Missing prior compiler evaluation"); return }
+      #expect(compiler.target == .attempt(cancelled.id) && compiler.answer == .diagnostics([]))
+      guard case .compiler = compiler.author else { Issue.record("Compiler evaluation had incorrect attribution"); return }
+      #expect(history.count == 2)
+    } else { #expect(history.isEmpty) }
+    await fixture.close()
+  }
+
+  @Test("A blocked default-off Stroke operation does not acquire later consent")
+  func consentDoesNotFollowQueuedSave() async throws {
+    let fixture = try StrokeSaveFixture()
+    defer { fixture.removeRoot() }
+    let (browser, library) = (fixture.browser, fixture.library)
+    await browser.restore(fixture.route)
+    let gate = DrawingEditCommitGate()
+    try await library.editGate(gate)
+    let unrelated = try DrawingEditFixture.value()
+    let holding = Task { try await library.retain(unrelated, reason: "unrelated prior save") }
+    defer { gate.release() }
+    try #require(await gate.waitUntilHeld())
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let saving = browser.saveStroke(scratch, route: fixture.navigation)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+    while scratch.submitted == nil && scratch.isBusy && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(scratch.submitted != nil && scratch.isBusy)
+    let enabling = Task { try await library.setCorpusRetentionEnabled(true) }
+    gate.release()
+    _ = try await holding.value
+    _ = try #require(try await enabling.value)
+    await saving.value
+    #expect(try await library.drawings().entries.count == 2)
+    #expect(try await library.corpusHistory().isEmpty)
+    await fixture.close()
+  }
+
+  @Test("Exact empty Stroke refusal is retained and a replacement file starts a new basis")
+  func emptyStrokeAndNewFile() async throws {
+    let fixture = try StrokeSaveFixture()
+    defer { fixture.removeRoot() }
+    let (browser, library) = (fixture.browser, fixture.library)
+    await browser.restore(fixture.route)
+    _ = try await library.setCorpusRetentionEnabled(true)
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    scratch.edit("")
+    await browser.saveStroke(scratch, route: fixture.navigation).value
+    #expect(scratch.diagnostic?.code == .expectedField)
+    let refused = try await library.corpusHistory()
+    guard case .attempt(let attempt) = try #require(refused.first) else { Issue.record("Missing empty Stroke refusal"); return }
+    #expect(attempt.outcome == .rejected && attempt.rawOutput?.bytes == Data() && attempt.rawOutput?.digest == .hash(Data()))
+    #expect(!attempt.missing.contains(where: { $0.fact == .rawOutput }))
+    let frozen = try await library.freezeCorpus(includedAsOf: Date())
+    let tampered = fixture.root.appendingPathComponent("wrong-diagnostic")
+    try FileManager.default.copyItem(at: frozen.directory, to: tampered)
+    let recordURL = tampered.appendingPathComponent("record-" + attempt.id.uuidString.lowercased() + ".json")
+    var envelope = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: recordURL)) as? [String: Any])
+    var variant = try #require(envelope["attempt"] as? [String: Any])
+    var body = try #require(variant["_0"] as? [String: Any])
+    let valid = Data("FIELD 100 100\nSTROKE 0 0 90 90\n".utf8)
+    body["rawOutput"] = ["digest": ExchangeDigest.hash(valid).description, "bytes": valid.base64EncodedString()]
+    variant["_0"] = body
+    envelope["attempt"] = variant
+    let record = try JSONDecoder().decode(CorpusRecord.self, from: JSONSerialization.data(withJSONObject: envelope))
+    let newBytes = try DrawingArtifactCoding.encoder().encode(record)
+    try newBytes.write(to: recordURL)
+    let manifestURL = tampered.appendingPathComponent("manifest.json")
+    var manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
+    var entries = try #require(manifest["entries"] as? [[String: Any]])
+    let entry = try #require(entries.firstIndex { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) == attempt.id })
+    entries[entry]["digest"] = ExchangeDigest.hash(newBytes).description
+    entries[entry]["byteCount"] = newBytes.count
+    manifest["entries"] = entries
+    let typedManifest = try JSONDecoder().decode(CorpusSnapshotManifest.self, from: JSONSerialization.data(withJSONObject: manifest))
+    let pin = try DrawingArtifactCoding.encoder().encode(typedManifest)
+    try pin.write(to: manifestURL)
+    do {
+      _ = try CorpusSnapshot.verify(directory: tampered, expected: .hash(pin))
+      Issue.record("A syntactically valid replacement carried a false parser refusal.")
+    } catch CorpusError.invalid(let reason) {
+      #expect(reason == "Raw Stroke text does not replay the exact parser refusal.")
+    }
+
+    let path = fixture.root.appendingPathComponent("Other.stroke")
+    try Data("FIELD 100 100\nSTROKE 0 0 90 90\n".utf8).write(to: path)
+    await browser.openStrokeFile(scratch, route: fixture.navigation, choose: { path }).value
+    await browser.saveStroke(scratch, route: fixture.navigation).value
+    let accepted = try #require(fixture.sketches.selected?.reference)
+    let records = try await library.corpusHistory()
+    let retained = try #require(records.compactMap { record -> CorpusAttempt? in
+      if case .attempt(let value) = record, value.drawing == accepted { return value }
+      return nil
+    }.first)
+    #expect(retained.outcome == .accepted && retained.parents.isEmpty)
     await fixture.close()
   }
 

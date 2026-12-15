@@ -44,6 +44,11 @@ package struct PopulationNativeProducer: DrawingProducing {
   package init(host: ArtistHost = .shared) { self.host = host }
 
   package func produce(input: Input, settings: Settings) async throws -> DrawingProduction<FrozenImageInputRecord> {
+    try await produce(input: input, settings: settings, capture: nil)
+  }
+
+  package func produce(input: Input, settings: Settings, capture: ArtistCapture?) async throws
+    -> DrawingProduction<FrozenImageInputRecord> {
     try Task.checkCancellation()
     try input.raster.validateAnalysisEvidence()
     // The image factory below also checks the supplied bytes against the exact
@@ -57,7 +62,11 @@ package struct PopulationNativeProducer: DrawingProducing {
     let extent = try Self.fieldExtent(for: input.raster)
     let request = ArtistRequest(input: try PortraitDrawingImages.artistInput(data: input.source,
       raster: input.raster, fieldExtent: extent), settings: settings,
-      identity: ArtistIdentity(artist: "adaptiveplotter.population", revision: "1"), seed: settings.populationSeed)
+      identity: ArtistIdentity(artist: "adaptiveplotter.population", revision: "1"), seed: settings.populationSeed,
+      capture: capture)
+    if let capture, let analysis = try? PortraitCandidateCoding.encoder().encode(input.raster) {
+      await capture.record(.artifact(.analysis, analysis))
+    }
     let authored = try await host.draw(Selection(raster: input.raster, paths: input.paths), request: request)
     let program = try authored.requireProgram()
     guard let prepared = try PortraitDrawingImages.input(result: .init(raster: input.raster, program: program),

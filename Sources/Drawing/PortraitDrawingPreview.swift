@@ -2,7 +2,6 @@ import Foundation
 import CoreGraphics
 import ImageIO
 import PlotterModel
-import PortraitCore
 
 package enum PortraitDrawingPreview {
   package static let rendererRevision = "drawing-render-geometry-v4"

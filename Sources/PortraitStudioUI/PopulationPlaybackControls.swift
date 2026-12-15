@@ -1,3 +1,4 @@
+import DrawingLibrary
 import SwiftUI
 import PortraitArtists
 import PortraitLibrary
@@ -42,7 +43,8 @@ struct PopulationPlaybackControls: View {
           if workspace.sheet?.record.search.study == .audition, workspace.sheet?.record.summary.previous == nil {
             let accepted = workspace.unconfirmedPanel
             Button(gallery.more.isEmpty ? "Keep panel" : "Keep & next", systemImage: "checkmark") {
-              Task { await model.keepAudition(accepted) }
+              let admission = model.store?.library.corpusAdmissionSnapshot()
+              Task { await model.keepAudition(accepted, admission: admission) }
             }.disabled(model.isBusy || workspace.playing || accepted.isEmpty)
               .help("Keep only unjudged cards and advance. Existing A/B choices stand. No breeding.")
               .accessibilityIdentifier("population.keepPanel")
