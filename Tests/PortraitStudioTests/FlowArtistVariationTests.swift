@@ -162,7 +162,7 @@ struct FlowArtistVariationTests {
       capturedAt: nil, importedAt: Date())
     for _ in 0..<2 {
       _ = try await renderer.proposals(data: data, count: 3, seed: 73, parent: nil,
-        checkpoint: nil, analysisOptions: options, photoReference: photo.reference)
+        checkpoint: nil, analysisOptions: options)
       let production = try await renderer.produce(data: data, recipe: .standard, strokeStyle: style,
         nominalPenWidthMM: nil, photo: photo, analysisOptions: options)
       #expect(production.artifacts.timings?.rasterCacheHit == true)

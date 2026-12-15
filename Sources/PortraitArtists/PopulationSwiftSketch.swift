@@ -1,37 +1,78 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import PlotterModel
 import PortraitCore
 
 /// Optional local CPU inference over the exact analyzed input crop. All model
 /// access is through the existing pinned client and all cubic flattening through
 /// the canonical converter; this adapter only pads and restores crop coordinates.
-package enum PopulationSwiftSketch {
-  package static func paths(for raster: PortraitRaster, width: Double) async throws -> [[CGPoint]] {
+package actor PopulationSwiftSketch: Artist {
+  package struct Settings: Codable, Sendable {
+    let style: StrokeStyle
+  }
+
+  package static let identity = ArtistIdentity(artist: "adaptiveplotter.swiftsketch",
+    revision: SwiftSketchConverter.revision + "/population-crop-v1", modelRevision: SwiftSketchInference.modelRevision)
+
+  private let raster: PortraitRaster
+  private let inference: SwiftSketchInference
+  private let temporaryParent: URL?
+  private(set) var receipt: SwiftSketchInference.Receipt?
+
+  package init(raster: PortraitRaster, temporaryParent: URL? = nil, inference: SwiftSketchInference = .shared) {
+    self.raster = raster
+    self.temporaryParent = temporaryParent
+    self.inference = inference
+  }
+
+  package static func request(raster: PortraitRaster, width: Double, source: Data?,
+    seed: UInt64 = SwiftSketchInference.seed, attempt: ArtistAttempt = .replay) throws -> ArtistRequest<Settings> {
+    let style = try StrokeStyle(nominalLineWidth: width, penProfileID: SwiftSketchConverter.defaultPenProfileID)
+    let extent = try PopulationNativeProducer.fieldExtent(for: raster)
+    let input = try source.map { try PortraitDrawingImages.artistInput(data: $0, raster: raster, fieldExtent: extent) }
+      ?? .unavailable(reason: "Original source bytes were unavailable to the model study.")
+    return ArtistRequest(input: input,
+      settings: Settings(style: style), identity: identity, seed: seed, attempt: attempt)
+  }
+
+  package func draw(_ request: ArtistRequest<Settings>, using context: ArtistContext) async throws -> StrokeDocument {
     try Task.checkCancellation()
-    let input = try inputPNG(for: raster)
-    let manager = FileManager.default
-    let runtime = manager.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Application Support/PortraitStudio/SwiftSketchRuntime", isDirectory: true)
-    let temporary = manager.temporaryDirectory.appendingPathComponent("population-swiftsketch-\(UUID().uuidString)", isDirectory: true)
-    defer { try? manager.removeItem(at: temporary) }
-    let configuration = SwiftSketchWorkerConfiguration(
-      pythonExecutable: runtime.appendingPathComponent("venv/bin/python"),
-      workerScript: runtime.appendingPathComponent("adapter/worker.py"),
-      modelManifest: runtime.appendingPathComponent("manifest.json"),
-      proofReceipt: runtime.appendingPathComponent("proof.json"), attemptRoot: temporary)
-    let client = SwiftSketchClient(configuration: configuration)
-    let availability = await client.availability()
-    guard availability.available else {
-      throw SwiftSketchError.unavailable("Model studies require the proven local SwiftSketch CPU runtime at \(runtime.path). \(availability.reason) Install or repair that runtime and its matching proof receipt, or choose a native study.")
+    guard request.identity == Self.identity else { throw SwiftSketchError.invalid("Unknown SwiftSketch artist or model revision.") }
+    guard request.seed == SwiftSketchInference.seed else {
+      let requested = request.seed.map { String($0) } ?? "unspecified"
+      throw SwiftSketchError.invalid("The pinned SwiftSketch model requires seed 42 (requested \(requested)). Population sampling uses a separate seed.")
     }
-    let result = try await client.generate(request: SwiftSketchRequest(inputPNG: input))
+    let freshAttempt: UUID?
+    switch request.attempt {
+    case .replay: freshAttempt = nil
+    case .sample(let id): freshAttempt = id
+    }
+    let style = request.settings.style
+    guard style.nominalLineWidth <= 10 else { throw SwiftSketchError.invalid("Invalid SwiftSketch line width.") }
+    let extent = try PopulationNativeProducer.fieldExtent(for: raster)
+    switch request.input {
+    case .image(let image):
+      guard raster.provenance.hasPrefix("image=\(image.digest)|"),
+        case .image(let verified) = try PortraitDrawingImages.artistInput(data: image.bytes, raster: raster, fieldExtent: extent),
+        verified.geometry == image.geometry else {
+        throw DrawingExchangeError.digestMismatch("SwiftSketch raster source or crop")
+      }
+    case .unavailable: break // The offline analyzed-crop route has no original asset.
+    case .blank: throw SwiftSketchError.invalid("SwiftSketch requires an analyzed image crop.")
+    }
+    let input = try Self.inputPNG(for: raster)
+    let result = try await inference.infer(input: input, freshAttempt: freshAttempt, temporaryParent: temporaryParent)
     try Task.checkCancellation()
-    if result.status == .cancelled { throw CancellationError() }
-    guard result.status == .succeeded, let raw = result.rawOutputJSON else {
-      throw SwiftSketchError.unavailable("Local SwiftSketch inference \(result.status.rawValue): \(result.reason ?? "no complete model output"). Check the pinned CPU runtime or choose a native study.")
+    let shape = try Self.convertedShape(raw: result.raw, raster: raster, style: style)
+    let strokes = try shape.paths.map { path in
+      let points = try path.points.map {
+        try Point2<FieldSpace>(x: $0.x * extent.width, y: (1 - $0.y) * extent.height)
+      }
+      return try LogicalStroke(id: path.id, path: Polyline(points: points), style: style, ordering: path.order)
     }
-    return try convertedPaths(raw: raw, raster: raster, width: width)
+    receipt = result.receipt
+    return StrokeDocument(id: shape.square.id, fieldExtent: extent, strokes: strokes, source: shape.square.source)
   }
 
   /// White square padding uses the original crop metric, not the rounded sample
@@ -86,17 +127,32 @@ package enum PopulationSwiftSketch {
   }
 
   package static func convertedPaths(raw: Data, raster: PortraitRaster, width: Double) throws -> [[CGPoint]] {
+    let style = try StrokeStyle(nominalLineWidth: width, penProfileID: SwiftSketchConverter.defaultPenProfileID)
+    return try convertedShape(raw: raw, raster: raster, style: style).paths.map(\.points)
+  }
+
+  private struct RestoredCurve {
+    let id: StrokeID
+    let order: UInt32
+    let points: [CGPoint]
+  }
+
+  private static func convertedShape(raw: Data, raster: PortraitRaster, style: StrokeStyle) throws
+    -> (square: StrokeDocument, paths: [RestoredCurve]) {
     let crop = try cropRect(for: raster)
+    let width = style.nominalLineWidth
     guard width.isFinite, width > 0, width <= 10 else { throw SwiftSketchError.invalid("Invalid SwiftSketch line width.") }
     // Conversion uses a 100-unit square. Account for later unpadding so the
     // canonical flattening tolerance is at most min(0.05, width / 4) in the
     // population's 100-unit-high field, even for wide crops.
     let aspect = crop.width / crop.height
     let pen = min(width, 0.2) / max(1, aspect)
-    let program = try SwiftSketchConverter.program(raw: raw, fieldWidthMM: 100, fieldHeightMM: 100,
-      nominalPenWidthMM: pen, sourceIdentifier: "population-swiftsketch-crop-v1")
-    var paths = [[CGPoint]]()
-    for stroke in program.strokes {
+    let analysis = ExchangeDigest.hash(Data(raster.provenance.utf8))
+    let source = "population-swiftsketch-crop-v1|analysis=\(analysis)|style-width=\(width)|model=\(SwiftSketchInference.modelRevision)"
+    let square = try SwiftSketchConverter.document(raw: raw, fieldWidthMM: 100, fieldHeightMM: 100,
+      nominalPenWidthMM: pen, sourceIdentifier: source, penProfileID: style.penProfileID)
+    var paths = [RestoredCurve]()
+    for stroke in square.strokes {
       try Task.checkCancellation()
       let points = stroke.path.points.map { point in
         CGPoint(x: (point.x / 100 - crop.minX) / crop.width,
@@ -106,11 +162,11 @@ package enum PopulationSwiftSketch {
       // clamp, join or reorder the model's open curves.
       guard points.count > 1, points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && (0...1).contains($0.x) && (0...1).contains($0.y) }),
         let first = points.first, points.dropFirst().contains(where: { $0 != first }) else { continue }
-      paths.append(points)
+      paths.append(.init(id: stroke.id, order: stroke.ordering, points: points))
     }
     guard !paths.isEmpty else {
       throw SwiftSketchError.invalid("SwiftSketch returned no nondegenerate curves wholly inside the selected crop. Try a wider crop or choose a native study.")
     }
-    return paths
+    return (square, paths)
   }
 }

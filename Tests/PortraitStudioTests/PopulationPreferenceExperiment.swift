@@ -1,6 +1,10 @@
+import DrawingLibrary
 import Foundation
+import PlotterModel
 import PortraitCore
 @testable import PortraitArtists
+import PortraitLibrary
+@testable import PortraitStudioUI
 import Testing
 
 /// Offline two-crop experiment. The inputs are COPIES of two frozen, checked
@@ -145,8 +149,9 @@ struct PopulationPreferenceExperiment {
 
   @Test("Pinned local model admission on a disposable crop",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_LOCAL_MODEL_REPLAY"] != nil))
-  func localModel() async throws {
+  @MainActor func localModel() async throws {
     let path = try #require(ProcessInfo.processInfo.environment["PORTRAIT_LOCAL_MODEL_REPLAY"])
+    if path == "synthetic" { try await syntheticModelStudy(); return }
     let url = URL(fileURLWithPath: path)
     let input: PortraitLinePool
     if url.hasDirectoryPath {
@@ -170,5 +175,149 @@ struct PopulationPreferenceExperiment {
     for member in study.population { _ = try index.checkedPaths(for: member) }
     #expect(study.members.contains { $0.name == "SwiftSketch" && !$0.lines.isEmpty })
     print("MODEL admitted \(paths.count) curves, \(study.members.map(\.name))")
+  }
+
+  @MainActor private func syntheticModelStudy() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("phase4-model-\(UUID())", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let receipts = ProcessInfo.processInfo.environment["PORTRAIT_LOCAL_MODEL_RECEIPT_DIRECTORY"]
+      .map { URL(fileURLWithPath: $0, isDirectory: true) }
+    let directory = root.appendingPathComponent("studio")
+    let source = FlowAuthoringFixture.image(3)
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    await model.open()
+    await model.addPhoto(data: source, title: "Synthetic rectangle")
+    model.population.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 19)
+    let native = try #require(model.population.current)
+    let host = ArtistHost.shared, inference = SwiftSketchInference.shared
+    let before = await inference.statistics, hostBefore = await host.statistics()
+    let clock = ContinuousClock()
+    model.newPopulation()
+    model.population.study = .models
+    let started = clock.now
+    await model.generatePopulation(seed: 132)
+    let cold = started.duration(to: clock.now)
+    let record = try #require(model.population.current, "\(model.error ?? "No active model study")")
+    let first = try #require(record.pool.swiftSketchReceipt)
+    if let receipts {
+      try DrawingArtifactCoding.encoder().encode(first).write(to: receipts.appendingPathComponent("model-study-cold.json"),
+        options: .withoutOverwriting)
+    }
+    let member = try #require(record.search.population.first { $0.name == "SwiftSketch" })
+    let nativeMember = try #require(record.search.population.first { !record.index.usesSwiftSketch($0) })
+    #expect(record.pool.bank.layers[.flow] == native.pool.bank.layers[.flow])
+    #expect(await inference.statistics.starts == before.starts + 1)
+    #expect(await host.statistics().compilations == hostBefore.compilations)
+    #expect(record.index.usesSwiftSketch(member))
+    #expect(!(try String(decoding: record.provenance(nativeMember), as: UTF8.self).contains("\"swiftSketch\"")))
+
+    let warmStarted = clock.now
+    model.newPopulation()
+    await model.generatePopulation(seed: 132)
+    let warm = warmStarted.duration(to: clock.now)
+    let repeated = try #require(model.population.current)
+    #expect(repeated.poolDigest == record.poolDigest)
+    #expect(repeated.search.members.map(\.lines) == record.search.members.map(\.lines))
+    #expect(await inference.statistics.starts == before.starts + 1)
+    #expect(repeated.pool.swiftSketchReceipt == first)
+
+    func offspring(_ seed: UInt64) throws -> [Int] {
+      var engine = PortraitEvolution(index: repeated.index, seed: seed)
+      let birth = try engine.birth(after: repeated.search, killed: [], rounds: 0, sparseChoices: 0).search
+      let slot = try #require(birth.lineage?.slot)
+      #expect(birth.seed == seed)
+      return birth.members[slot].lines
+    }
+    let childA = try offspring(301), childAReplay = try offspring(301), childB = try offspring(809)
+    #expect(childA == childAReplay)
+    #expect(childA != childB)
+
+    let savedMember = try #require(repeated.search.population.first { $0.name == "SwiftSketch" })
+    let saveStart = clock.now
+    let saved = try #require(await model.savePopulationMember(savedMember.id))
+    let save = saveStart.duration(to: clock.now)
+    #expect(await model.savePopulationMember(savedMember.id) == saved)
+    #expect(await host.statistics().compilations == hostBefore.compilations + 1)
+    let library = try #require(model.drawingLibrary)
+    let retained = try await library.drawing(saved)
+    #expect(retained.producer.originalJSON == (try repeated.provenance(savedMember)))
+    #expect(retained.program.strokes.count == savedMember.lines.count)
+    #expect(retained.units.nominalPenWidthMM == nil)
+    let nativeSelection = try #require(repeated.search.population.first { !repeated.index.usesSwiftSketch($0) })
+    let nativeSaved = try #require(await model.savePopulationMember(nativeSelection.id))
+    let nativeDrawing = try await library.drawing(nativeSaved)
+    #expect(nativeDrawing.producer.originalJSON == (try repeated.provenance(nativeSelection)))
+    #expect(nativeDrawing.program.strokes.count == nativeSelection.lines.count)
+    #expect(await model.savePopulationMember(nativeSelection.id) == nativeSaved)
+    #expect(await host.statistics().compilations == hostBefore.compilations + 2)
+    let portable = root.appendingPathComponent("model-selection.drawingexchange")
+    try await library.exportDrawing(saved, to: portable)
+    #expect(await model.shutdown())
+    let reopened = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    await reopened.open()
+    try #require(await reopened.openPopulation(repeated.summary.id, photo: repeated.summary.photo))
+    #expect(reopened.population.current?.pool.swiftSketchReceipt == first)
+    #expect(await reopened.savePopulationMember(savedMember.id) == saved)
+    #expect(await reopened.shutdown())
+    let receiver = DrawingLibrary(directoryURL: root.appendingPathComponent("receiver"))
+    #expect(try await receiver.importDrawings(from: portable) == [saved])
+    let imported = try await receiver.drawing(saved)
+    #expect(imported.program == retained.program && imported.producer == retained.producer)
+    await receiver.closeLibrary()
+
+    let raster = record.pool.raster
+    let adapter = PopulationSwiftSketch(raster: raster, temporaryParent: root)
+    let request = try PopulationSwiftSketch.request(raster: raster, width: 0.4, source: source)
+    let unsupported = try PopulationSwiftSketch.request(raster: raster, width: 0.4, source: source, seed: 43)
+    do {
+      _ = try await host.prepare(adapter, request: unsupported)
+      Issue.record("Unsupported model seed was admitted")
+    } catch {
+      #expect(error.localizedDescription.contains("seed 42 (requested 43)"))
+    }
+    #expect(await inference.statistics.starts == before.starts + 1)
+    let coldCompiled = try await host.draw(adapter, request: request).requireProgram()
+    let replayStarted = clock.now
+    let replayed = try await host.draw(adapter, request: request).requireProgram()
+    let replayTime = replayStarted.duration(to: clock.now)
+    #expect(replayed == coldCompiled)
+    let warmHost = await host.statistics()
+    #expect(warmHost.compilations == hostBefore.compilations + 3)
+    #expect(warmHost.cacheHits > hostBefore.cacheHits)
+    #expect(await inference.statistics.starts == before.starts + 1)
+
+    let freshArtist = PopulationSwiftSketch(raster: raster, temporaryParent: root)
+    let fresh = try PopulationSwiftSketch.request(raster: raster, width: 0.4, source: source, attempt: .sample(UUID()))
+    let freshStarted = clock.now
+    let freshlyCompiled = try await host.draw(freshArtist, request: fresh).requireProgram()
+    let freshTime = freshStarted.duration(to: clock.now)
+    let second = try #require(await freshArtist.receipt)
+    #expect(second.requestID != first.requestID)
+    #expect(second.rawCurvesSHA256 == first.rawCurvesSHA256 && freshlyCompiled == coldCompiled)
+    #expect(second.effectiveSeed == 42 && first.requestedSeed == 42)
+    #expect(second.modelAssets == first.modelAssets && second.modelAssets.count == 5)
+    #expect(await inference.statistics.starts == before.starts + 2)
+
+    let current = await host.statistics(), inferenceStats = await inference.statistics
+    #expect(inferenceStats.mainThreadRuntimeChecks == before.mainThreadRuntimeChecks)
+    let lines = try #require(record.pool.bank.layers[.swiftSketch]?.count)
+    let summary = "MODEL cold=\(cold) warmStudy=\(warm) save=\(save) warmHost=\(replayTime) fresh=\(freshTime) "
+      + "inferenceStarts=\(inferenceStats.starts - before.starts) replayHits=\(inferenceStats.cacheHits - before.cacheHits) "
+      + "runtimeChecks=\(inferenceStats.runtimeChecks - before.runtimeChecks) "
+      + "runtimeCheckTime=\(inferenceStats.runtimeCheckTime - before.runtimeCheckTime) "
+      + "mainThreadRuntimeChecks=\(inferenceStats.mainThreadRuntimeChecks - before.mainThreadRuntimeChecks) "
+      + "compilations=\(current.compilations - hostBefore.compilations) compilerHits=\(current.cacheHits - hostBefore.cacheHits) "
+      + "admittedMarks=\(lines) savedModelStrokes=\(savedMember.lines.count) savedNativeStrokes=\(nativeSelection.lines.count) "
+      + "birthStrokes=\(childA.count),\(childB.count) "
+      + "source=\(ExchangeDigest.hash(source)) raw=\(first.rawCurvesSHA256) drawing=\(saved.digest)"
+    print(summary)
+    if let receipts {
+      let encoder = DrawingArtifactCoding.encoder()
+      try encoder.encode([first, second]).write(to: receipts.appendingPathComponent("model-inference.json"), options: .withoutOverwriting)
+      try Data(summary.utf8).write(to: receipts.appendingPathComponent("model-measurements.txt"), options: .withoutOverwriting)
+      try FileManager.default.copyItem(at: portable, to: receipts.appendingPathComponent(portable.lastPathComponent))
+    }
   }
 }

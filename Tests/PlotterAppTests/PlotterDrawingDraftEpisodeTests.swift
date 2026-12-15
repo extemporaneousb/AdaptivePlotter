@@ -48,16 +48,20 @@ struct PlotterDrawingDraftEpisodeTests {
     #expect(!changedPaper.paperCoverageIsCurrent)
   }
 
-  @Test("framed portraits preserve candidate source identity")
-  func framedDrawingRetainsOriginalArtwork() async throws {
+  @Test("framed portraits preserve candidate source identity even during a cancelled synchronization",
+    arguments: [false, true])
+  func framedDrawingRetainsOriginalArtwork(cancelled: Bool) async throws {
     let fixture = try await DrawingDraftAuthorityFixtureCache.load()
     let style = try StrokeStyle(nominalLineWidth: 0.4,
       penProfileID: PenProfileID(fixture.registration.applicability.toolAssembly.rawValue))
     let program = try DrawingProgramCatalog.program(for: .square, style: style)
-    let built = PlotterDrawingPlanningAdapter.buildDraft(program: program,
-      machineCenter: nil,
-      uniformScale: 0.02, rotationDegrees: 30, drawableRegion: fixture.drawableRegion,
-      registration: fixture.registration, drawBorder: true)
+    let built = await Task {
+      if cancelled { withUnsafeCurrentTask { $0?.cancel() } }
+      return PlotterDrawingPlanningAdapter.buildDraft(program: program,
+        machineCenter: nil,
+        uniformScale: 0.02, rotationDegrees: 30, drawableRegion: fixture.drawableRegion,
+        registration: fixture.registration, drawBorder: true)
+    }.value
     let execution = try #require(built.program)
     let plan = try #require(built.plan)
     let reference = DrawingRunCandidateReference(candidateID: program.contentHash.description,

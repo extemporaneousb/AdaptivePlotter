@@ -2,7 +2,7 @@ import Foundation
 
 /// Native authoring input. Program identity, provenance, style and semantic roles
 /// belong to the host. Parsed text also carries locations for diagnostics.
-public struct StrokeDocument: Sendable {
+public struct StrokeDocument: Equatable, Sendable {
   public let id: ProgramID
   public let fieldExtent: Size2<FieldSpace>
   public let strokes: [LogicalStroke]
@@ -84,7 +84,7 @@ public struct StrokeDocumentBuilder: Sendable {
   }
 }
 
-struct StrokeLocations: Sendable {
+struct StrokeLocations: Equatable, Sendable {
   let statement: StrokeSourceLocation
   let points: [StrokeSourceLocation]
 }
@@ -173,10 +173,20 @@ public struct StrokeDiagnostic: Error, LocalizedError, Equatable, Sendable {
 /// and the existing Drawing Exchange v1 decoder.
 public enum StrokeCompiler {
   public static func compile(_ document: StrokeDocument) throws -> DrawingProgram {
+    try compile(document, checkingCancellation: false)
+  }
+
+  package static func compileCancellable(_ document: StrokeDocument) throws -> DrawingProgram {
+    try compile(document, checkingCancellation: true)
+  }
+
+  private static func compile(_ document: StrokeDocument, checkingCancellation: Bool) throws -> DrawingProgram {
+    if checkingCancellation { try Task.checkCancellation() }
     let strokes = document.strokes
     guard !strokes.isEmpty else { throw StrokeDiagnostic(.emptyProgram) }
     var ids = Set<StrokeID>(minimumCapacity: strokes.count)
     for (index, stroke) in strokes.enumerated() {
+      if checkingCancellation, index.isMultiple(of: 256) { try Task.checkCancellation() }
       guard ids.insert(stroke.id).inserted else {
         throw StrokeDiagnostic(.duplicateStrokeID, location: document.locations?[index].statement,
           strokeID: stroke.id)
@@ -187,6 +197,7 @@ public enum StrokeCompiler {
     var lastOrder = strokes[0].ordering
     var needsSorting = false
     for (index, stroke) in strokes.enumerated() {
+      if checkingCancellation, index.isMultiple(of: 256) { try Task.checkCancellation() }
       guard ordering.insert(stroke.ordering).inserted else {
         throw StrokeDiagnostic(.duplicateOrdering, location: document.locations?[index].statement,
           strokeID: stroke.id)
@@ -198,10 +209,14 @@ public enum StrokeCompiler {
     let field = try AxisAlignedBounds<FieldSpace>(
       minX: 0, minY: 0, maxX: document.fieldExtent.width, maxY: document.fieldExtent.height)
     for (index, stroke) in strokes.enumerated() {
-      for (pointIndex, point) in stroke.path.points.enumerated() where !field.contains(point) {
-        throw StrokeDiagnostic(.outsideField,
-          location: document.locations?[index].points[pointIndex], strokeID: stroke.id,
-          pointIndex: pointIndex)
+      if checkingCancellation, index.isMultiple(of: 256) { try Task.checkCancellation() }
+      for (pointIndex, point) in stroke.path.points.enumerated() {
+        if checkingCancellation, pointIndex.isMultiple(of: 4096) { try Task.checkCancellation() }
+        guard field.contains(point) else {
+          throw StrokeDiagnostic(.outsideField,
+            location: document.locations?[index].points[pointIndex], strokeID: stroke.id,
+            pointIndex: pointIndex)
+        }
       }
     }
     let ordered = needsSorting ? strokes.sorted { $0.ordering < $1.ordering } : strokes

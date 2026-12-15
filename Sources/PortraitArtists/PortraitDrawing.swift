@@ -30,6 +30,7 @@ package struct PortraitVectorOptions: Codable, Hashable, Sendable {
   package var headScale = 1.0
   package var semanticHead: PortraitSemanticHeadParameters? = nil
   package var materialContext: PortraitMaterialContext? = nil
+  var requestedCenterlineSpacingPixels: Double? = nil
   package var flowRectilinearity: Double? = nil
   /// Additive Flow controls. Absence/zero retains the original drawing behavior.
   package var flowSupport: Double? = nil
@@ -68,6 +69,49 @@ package struct PortraitVectorOptions: Codable, Hashable, Sendable {
     return result
   }
 
+  func resolved(for raster: PortraitRaster, style: PortraitStyle,
+    requestedSize: Size2<MachineSpace>? = nil, target: DrawingTarget? = nil,
+    nominalPenWidthMM: Double? = nil) throws -> Self {
+    var options = resolved(rasterHeight: raster.height)
+    options.tonalStrength = max(style.tonalStrengthRange.lowerBound, options.tonalStrength)
+    if let size = requestedSize ?? target?.intendedSize {
+      let xSamples = Double(raster.sourceCropExtent == nil ? raster.width - 1 : raster.width)
+      let ySamples = Double(raster.sourceCropExtent == nil ? raster.height - 1 : raster.height)
+      let mmPerPixel = min(min(size.width, target?.intendedSize.width ?? size.width) / xSamples,
+        min(size.height, target?.intendedSize.height ?? size.height) / ySamples)
+      guard mmPerPixel.isFinite, mmPerPixel > 0 else { throw PortraitCandidateError.invalidPresentation }
+
+      let material = target?.material
+      let actualWidth = material.flatMap { DrawingStrokeAppearance(material: $0).widthMM }
+      let authoredWidth = nominalPenWidthMM ?? materialContext.map {
+        DrawingMaterialGeometryPolicy.selectWidth(profile: $0.profile, measurementIsApplicable: false).width
+      }
+      let width = actualWidth ?? authoredWidth
+      let targetLength = material?.minimumUsefulLengthMM ?? 0
+      let targetGap = material?.minimumClearGapMM ?? 0
+      let targetSpacing = material?.minimumCenterlineSpacingMM ?? 0
+      guard [targetLength, targetGap, targetSpacing].allSatisfy({ $0.isFinite && $0 >= 0 }) else {
+        throw PortraitCandidateError.invalidPresentation
+      }
+      let minimumLength = max(width.map(DrawingMaterialGeometryPolicy.minimumUsefulLength(width:)) ?? 0, targetLength)
+      let minimumSpacing = max(width.map(DrawingMaterialGeometryPolicy.minimumCenterlineSpacing(width:)) ?? 0,
+        targetSpacing, (actualWidth ?? 0) + targetGap)
+      let spacing = minimumSpacing / mmPerPixel, length = minimumLength / mmPerPixel
+      guard spacing.isFinite, length.isFinite, spacing >= 0, length >= 0, max(spacing, length) < 10_000 else {
+        throw PortraitCandidateError.invalidPresentation
+      }
+      // A retained profile can provide its declared width. Its prior ink
+      // measurement needs applicable target evidence for the new request.
+      options.materialContext = nil
+      options.requestedCenterlineSpacingPixels = spacing > 0 ? spacing : nil
+      options.hatchSpacing = max(options.hatchSpacing, Int(ceil(spacing)))
+      options.minimumContourLength = max(options.minimumContourLength, length)
+    } else if let materialContext {
+      options = try materialContext.adapting(options, raster: raster)
+    }
+    return options
+  }
+
   package var provenance: String {
     let original = "levels=\(contourLevels)|minLength=\(minimumContourLength)|simplify=\(simplificationTolerance)"
       + "|hatchSpacing=\(hatchSpacing)|tone=\(tonalStrength)|smooth=\(smoothing)|sketchThreshold=\(sketchThreshold)"
@@ -83,6 +127,7 @@ package struct PortraitVectorOptions: Codable, Hashable, Sendable {
     let seeds = value.flowSeedIrregularity.map { "|flowSeedIrregularity=\($0)" } ?? ""
     var result = legacy + head + (materialContext.map { "|" + $0.provenance } ?? "")
     result += flow + support + structure + scale + seeds
+    if let requestedCenterlineSpacingPixels { result += "|requestedCenterlineSpacingPx=\(requestedCenterlineSpacingPixels)" }
     if let marks = value.flowMarks {
       result += "|flowMarks=v1,\(marks.wave),\(marks.polygon),\(marks.loop),\(marks.scale)"
     }
@@ -323,6 +368,23 @@ package enum PortraitVectorizer {
     vectorOptions: PortraitVectorOptions = PortraitVectorOptions(),
     flowLayers: PortraitFlowRenderer.Layers? = nil
   ) throws -> DrawingProgram {
+    try StrokeCompiler.compile(document(from: raster, pose: pose, style: style, levels: levels,
+      strokeStyle: strokeStyle, vectorOptions: vectorOptions, flowLayers: flowLayers))
+  }
+
+  static func fieldExtent(for raster: PortraitRaster) throws -> Size2<FieldSpace> {
+    try Size2(width: 100 * (raster.sourceCropExtent?.aspectRatio
+      ?? (Double(raster.width - 1) / Double(raster.height - 1))), height: 100)
+  }
+
+  package static func document(
+    from raster: PortraitRaster, pose: PortraitPose, style: PortraitStyle,
+    levels: Int? = nil, strokeStyle: StrokeStyle,
+    vectorOptions: PortraitVectorOptions = PortraitVectorOptions(),
+    flowLayers: PortraitFlowRenderer.Layers? = nil,
+    requestedSize: Size2<MachineSpace>? = nil, target: DrawingTarget? = nil,
+    nominalPenWidthMM: Double? = nil
+  ) throws -> StrokeDocument {
     try Task.checkCancellation()
     guard raster.width >= 2, raster.height >= 2, raster.width <= 512, raster.height <= 512,
       raster.luminance.count == raster.width * raster.height,
@@ -330,9 +392,8 @@ package enum PortraitVectorizer {
     else { throw PortraitDrawingError.unreadableImage }
     var configuration = vectorOptions
     if let levels { configuration.contourLevels = levels }
-    var options = configuration.resolved(rasterHeight: raster.height)
-    options.tonalStrength = max(style.tonalStrengthRange.lowerBound, options.tonalStrength)
-    if let material = options.materialContext { options = try material.adapting(options, raster: raster) }
+    let options = try configuration.resolved(for: raster, style: style,
+      requestedSize: requestedSize, target: target, nominalPenWidthMM: nominalPenWidthMM)
     let prepared = style == .flowEdges ? raster : try preparedRaster(raster, options: options)
     let authoredPaths = try self.authoredPaths(prepared: prepared, style: style,
       options: options, flowLayers: flowLayers)
@@ -360,9 +421,10 @@ package enum PortraitVectorizer {
         provenance += "|headTransform=v1|headFace=\(bounds.origin.x),\(bounds.origin.y),\(bounds.width),\(bounds.height)"
       } else { provenance += "|headTransform=unavailable" }
     }
-    let extent = try Size2<FieldSpace>(
-      width: 100 * (raster.sourceCropExtent?.aspectRatio
-        ?? (Double(raster.width - 1) / Double(raster.height - 1))), height: 100)
+    if let requestedSize {
+      provenance += "|requestedSizeMM=\(requestedSize.width),\(requestedSize.height)"
+    }
+    let extent = try fieldExtent(for: raster)
     let strokes = try paths.enumerated().map { index, path in
       try Task.checkCancellation()
       return LogicalStroke(
@@ -380,9 +442,9 @@ package enum PortraitVectorizer {
         }),
         style: strokeStyle, ordering: UInt32(index))
     }
-    return try DrawingProgram(
+    return StrokeDocument(
       id: ProgramID(stableID(provenance)), fieldExtent: extent, strokes: strokes,
-      source: DrawingSourceProvenance(kind: "portrait", sourceIdentifier: provenance))
+      source: try DrawingSourceProvenance(kind: "portrait", sourceIdentifier: provenance))
   }
 
   package static func stableID(_ text: String) -> UUID {

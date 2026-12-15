@@ -63,17 +63,29 @@ package struct PopulationRecord: Sendable {
   }
 
   struct Receipt: Codable {
+    enum ModelEvidence: String, Codable {
+      case recordedForBank, inheritedFromBank, unknown
+    }
     let round: PopulationSummary
     let member: PopulationMember
     let pool: ExchangeDigest
     let seed: UInt64
     let study: PopulationStudy
     let machineRounds: Int
+    let swiftSketch: SwiftSketchInference.Receipt?
+    let swiftSketchEvidence: ModelEvidence?
   }
 
   package func provenance(_ member: PopulationMember) throws -> Data {
+    let usesModel = index.usesSwiftSketch(member)
+    let inference = usesModel ? pool.swiftSketchReceipt : nil
+    let evidence: Receipt.ModelEvidence?
+    if !usesModel { evidence = nil }
+    else if inference == nil { evidence = .unknown }
+    else { evidence = summary.previous == nil ? .recordedForBank : .inheritedFromBank }
     return try DrawingArtifactCoding.encoder().encode(Receipt(round: summary, member: member, pool: poolDigest,
-      seed: search.seed, study: search.study, machineRounds: search.steps.count - 1))
+      seed: search.seed, study: search.study, machineRounds: search.steps.count - 1,
+      swiftSketch: inference, swiftSketchEvidence: evidence))
   }
 }
 

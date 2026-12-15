@@ -11,7 +11,16 @@ public enum SwiftSketchConverter {
 
   public static func program(raw: Data, fieldWidthMM: Double, fieldHeightMM: Double,
     nominalPenWidthMM: Double, sourceIdentifier: String,
-    penProfileID: PenProfileID = PenProfileID(UUID(uuidString: "DB7E0C34-89CB-4DC0-BF23-3ADEA6745E10")!)) throws -> DrawingProgram {
+    penProfileID: PenProfileID = defaultPenProfileID) throws -> DrawingProgram {
+    try StrokeCompiler.compile(document(raw: raw, fieldWidthMM: fieldWidthMM, fieldHeightMM: fieldHeightMM,
+      nominalPenWidthMM: nominalPenWidthMM, sourceIdentifier: sourceIdentifier, penProfileID: penProfileID))
+  }
+
+  public static let defaultPenProfileID = PenProfileID(UUID(uuidString: "DB7E0C34-89CB-4DC0-BF23-3ADEA6745E10")!)
+
+  public static func document(raw: Data, fieldWidthMM: Double, fieldHeightMM: Double,
+    nominalPenWidthMM: Double, sourceIdentifier: String,
+    penProfileID: PenProfileID = defaultPenProfileID) throws -> StrokeDocument {
     guard raw.count <= 2 * 1024 * 1024,
       fieldWidthMM.isFinite, fieldHeightMM.isFinite,
       fieldWidthMM > 0, fieldWidthMM <= 2000, fieldHeightMM > 0, fieldHeightMM <= 2000,
@@ -53,7 +62,7 @@ public enum SwiftSketchConverter {
       return LogicalStroke(id: StrokeID(stableID(identity + "|stroke=\(index)")),
         path: try Polyline(points: flattened), style: style, ordering: UInt32(index))
     }
-    return try DrawingProgram(id: ProgramID(stableID(identity)),
+    return try StrokeDocument(id: ProgramID(stableID(identity)),
       fieldExtent: Size2(width: fieldWidthMM, height: fieldHeightMM), strokes: strokes,
       source: DrawingSourceProvenance(kind: "portrait", sourceIdentifier: identity))
   }

@@ -155,11 +155,26 @@ Plotter or the sibling AdaptivePlotter bundle on a cold launch. The destination
 shows the reference drawing and reports any missing tip registration or Drawing
 Boundary. Once placement is available, review the prepared drawing in the
 plotter's Drawing panel. Use **Size** in AdaptivePlotter to change the physical
-placement and prepare the same authored paths again. Studio's **Redraw at
-Size** concerns a new artwork generation from the verified source and requested
-dimensions. It becomes available to an artist that can accept those dimensions.
-Window resizing repaints the current drawing. Opening a Drawing Exchange
-document in Studio selects the imported revision in Drawing.
+placement and prepare the same authored paths again. **Redraw at Size**
+generates a new Flow Edge drawing from the selected drawing's exact retained
+photo, analysis crop and recipe at the requested physical dimensions. Enter the
+height. Studio derives the width from the retained crop and starts with the
+drawing's recorded height, or 100 mm when it has no prior intended size. A
+verified stroke edit can redraw from its original Flow recipe. Studio verifies
+an exact retained recipe by reproducing the saved drawing when needed. It
+checks the retained crop and every recipe ancestor on each redraw, including
+when it reuses a prior geometric verification. A redraw requires the source
+and lineage to remain accessible. A retry before durable Library admission
+rechecks those exact dependencies. The Library reconciles a durably admitted
+save to its original child, including when the commit response was interrupted.
+The artist uses declared pen width to set spacing and minimum detail. Studio shows when that
+width is unavailable. Regeneration can then produce the same stroke geometry.
+A successful redraw becomes a new Library child of the selected drawing and uses
+the same retained input. Cancel preserves the current selection. A Library
+save already admitted can finish. AdaptivePlotter determines actual placement
+and feasibility when preparing the child's requested dimensions. Window resizing repaints the
+current drawing. Opening a Drawing Exchange document in Studio selects the
+imported revision in Drawing.
 
 Prepare and document opening issue no Start/controller commands. Explicit native
 **Draw** uses the existing Run owner and durably binds the exact request, Drawing,
@@ -506,10 +521,13 @@ Inference uses the existing local worker client with a 600-second timeout, two C
 threads and an observed 6 GiB worker RSS bound. No network fetch or automatic model
 installation occurs. Attempts use a temporary directory removed on completion or
 failure; this integration does not write model attempts to the user's library.
-Cancellation terminates and reaps the worker and suppresses late results. A runtime,
-protocol or geometry failure stays explicit. Native studies remain independent of
-this optional runtime. Each uncached inference reloads model weights; there is
-no in-memory warm-model service or measured responsiveness claim here.
+If the last reader cancels, Studio terminates and reaps the worker and
+suppresses late results. The runtime check includes the pinned source revision and tracked checkout state. If
+the worker refreshes the Git index during a clean checkout check, Studio reports
+that the runtime changed. Retry the Model study once the checkout is stable.
+A runtime, protocol or geometry failure stays explicit. Native studies remain
+independent of this optional runtime. Each uncached inference reloads the model
+weights. Warm calls reuse admitted results while the runtime evidence matches.
 
 The [research artist contract](../Tools/PortraitCurves/ARTISTS.md) owns the
 offline names and their count semantics. The live catalog maps to it as follows.

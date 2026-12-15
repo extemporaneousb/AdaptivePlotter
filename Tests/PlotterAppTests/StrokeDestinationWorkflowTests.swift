@@ -1,8 +1,11 @@
 import AppKit
+import CoreGraphics
 import DrawingLibrary
 import Foundation
+import ImageIO
 import PlotterEpisodeModel
 import PlotterModel
+import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 import PortraitStudioUI
@@ -142,4 +145,119 @@ struct StrokeDestinationWorkflowTests {
     await studio.shutdown()
     await studioLibrary.closeLibrary()
   }
+  @Test("Studio redraw reaches real Plotter Prepare through simulated ports without pen or movement")
+  func studioFlowRedrawPreparation() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("redraw-destination-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let studioLibrary = DrawingLibrary(directoryURL: root.appendingPathComponent("Studio"))
+    let library = DrawingLibrary(directoryURL: root.appendingPathComponent("Plotter"))
+    let studio = PortraitSketchCollection(library: studioLibrary)
+    let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: studio)
+    let image = try #require(CGContext(data: nil, width: 70, height: 55, bitsPerComponent: 8, bytesPerRow: 280,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    image.setFillColor(CGColor(gray: 0.92, alpha: 1))
+    image.fill(CGRect(x: 0, y: 0, width: 70, height: 55))
+    image.setFillColor(CGColor(gray: 0.1, alpha: 1))
+    image.fillEllipse(in: CGRect(x: 12, y: 9, width: 36, height: 37))
+    let data = NSMutableData()
+    let png = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(png, try #require(image.makeImage()), nil)
+    try #require(CGImageDestinationFinalize(png))
+    let bytes = data as Data
+    let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: .now)
+    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID(UUID()))
+    let production = try await PortraitFlowDrawingProducer().produce(input: .init(data: bytes, photo: photo),
+      settings: .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false), strokeStyle: style))
+    let input = try #require(production.artifacts.drawingInput)
+    let baseRef = try await studioLibrary.retain(production.drawing, reason: "synthetic", closure: .init(input: input)).reference
+    var route = DrawingLibraryRoute()
+    route.workspace = .drawingStudio
+    route.showDrawing(baseRef, forPhoto: photo.reference)
+    await browser.restore(route)
+    let base = try #require(studio.selected)
+    let sizing = try await browser.redrawSizing(for: base)
+    let requested = try #require(sizing.size(atHeight: 38))
+    let redraw = try #require(browser.redrawSelected(baseRef, at: requested, route: .init(get: { route }, set: { route = $0 })))
+    await redraw.value
+    try #require(browser.error == nil, Comment(rawValue: browser.error ?? "Redraw failed"))
+    let child = try #require(studio.selected)
+    let childRef = try #require(child.reference)
+    #expect(childRef != baseRef && route.drawing == childRef && child.parent == .present(baseRef))
+    let receipt = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: child.producer.originalJSON)
+    #expect(receipt.redraw?.target == nil && receipt.redraw?.requestedSize == requested)
+    let fixture = try await DrawingWorkbenchApplicationFixture.make(receivedDrawings: .init(library: library))
+    defer { fixture.stores.remove() }
+    let app = fixture.application
+    let spool = root.appendingPathComponent("Transport")
+    let client = DrawingDestinationClient(library: studioLibrary, root: spool)
+    let delegate = AdaptivePlotterApplicationDelegate(composition: .init(application: app), destinationRoot: spool)
+    delegate.restoreOperatorWindow = {}
+    var layout = WorkbenchLayoutState(presented: [])
+    var revealed: DrawingRef?
+    let presentation = DrawingDestinationWindowPresentation(
+      layout: .init(get: { layout }, set: { layout = $0 }), didReveal: { revealed = $0 })
+    delegate.completeDrawingDestinationRestoration(presentation.revealAction(application: app))
+
+    do {
+      let beforePen = await fixture.machine.requestedPenCommands
+      let beforeStrokes = await fixture.machine.requestedDrawingStrokes
+      let beforeTravel = await fixture.machine.requestedFeeds
+      let beforeBoundary = await fixture.machine.requestedBoundaryRequests
+      var delivery: DrawingDestinationDelivery?
+      await browser.sendSelected { selected, request in
+        guard request.isCurrent, selected.reference == childRef else { return "Stale Studio redraw selection." }
+        do {
+          let pending = try await client.enqueue(.prepare(childRef), drawing: childRef)
+          guard request.isCurrent else { return "Stale handoff." }
+          delivery = pending
+          delegate.application(NSApplication.shared, open: [
+            DrawingDestinationFiles.requestURL(root: spool, client: pending.client, delivery: pending.id)
+          ])
+          await delegate.settleDrawingDocuments()
+          return nil
+        } catch { return error.localizedDescription }
+      }
+      #expect(browser.error == nil && revealed == childRef && layout.isPresented(.drawing))
+      let request = try #require(delivery)
+      guard case .description(let destination) = try await app.drawingDestination.handle(.describe),
+        case .prepared(let ticket) = try #require(try client.response(for: request, engine: destination.engine)) else {
+        throw DrawingDestinationRefusal.preparationUnavailable
+      }
+      #expect(ticket.facts.drawing == childRef && app.preparedDrawingIsCurrent(ticket))
+      let exact = try await library.drawing(childRef)
+      #expect(exact.program == child.program && exact.input == child.input && exact.parent == child.parent)
+      #expect(exact.producer == child.producer)
+      #expect(try await library.drawing(baseRef).program == base.program)
+      #expect(try await library.input(input.reference).record.originalJSON == input.record.originalJSON)
+
+      // Request a distinct placement size. The authored size and geometry stay
+      // exact while the normal target preparation derives its own dimensions.
+      let placedHeight = 45.0
+      try await fixture.submit(.setUniformScale(placedHeight / child.program.fieldExtent.height))
+      try await fixture.submit(.assertPaperCoverage)
+      try await waitUntil { app.drawingRunSnapshot?.preparation.preparedPlot != nil }
+      let plot = try #require(app.drawingRunSnapshot?.preparation.preparedPlot)
+      let target = plot.preparation.capture.target
+      #expect(plot.program == child.program && plot.plan == app.drawingDraftSnapshot.plan)
+      #expect(target.resolutionEvidence.source == .simulation)
+      #expect(abs(target.intendedSize.height - placedHeight) < 0.00001)
+      #expect(target.intendedSize != requested)
+      #expect(!app.preparedDrawingIsCurrent(ticket))
+      #expect(await fixture.planGate.request == nil)
+      #expect(try await library.records(kind: "adaptiveplotter.destination.job").isEmpty)
+      #expect(await fixture.machine.requestedPenCommands == beforePen)
+      #expect(await fixture.machine.requestedDrawingStrokes == beforeStrokes)
+      #expect(await fixture.machine.requestedFeeds == beforeTravel)
+      #expect(await fixture.machine.requestedBoundaryRequests == beforeBoundary)
+      print("Studio destination: intended \(requested.height) mm, simulated \(target.intendedSize.height) mm, \(target.axisResolution.xStepsPerMM) × \(target.axisResolution.yStepsPerMM) steps/mm, zero pen/travel/stroke/boundary effects")
+      await app.shutdown()
+    } catch {
+      await app.shutdown()
+      throw error
+    }
+    browser.close()
+    await studio.shutdown()
+    await studioLibrary.closeLibrary()
+  }
+
 }

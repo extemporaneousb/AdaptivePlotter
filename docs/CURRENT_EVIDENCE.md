@@ -8,6 +8,71 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Hosted Stroke artists and retained Flow redraw, 2026-12-15
+
+[Host tests](../Tests/PortraitStudioTests/ArtistHostTests.swift) observed one
+compilation for feedback and acceptance with shared retention disabled. Exact
+concurrent candidates coalesced. Cancelling one waiter left the other result
+available. Cancelling every waiter prevented late cache publication and a
+subsequent request compiled again. A live identical request could adopt pending
+pure compilation before cleanup of a cancelled waiter. A transient failure
+retried. A deterministic semantic refusal retained its precise diagnostic.
+
+[Native Flow integration](../Tests/PortraitStudioTests/FlowArtistHostIntegrationTests.swift)
+used one synthetic EXIF-oriented source with retained contrast and crop. The
+cold call took 1.994 seconds and the identical warm call took 0.148 seconds.
+Together they used one 2.07 ms compilation and one hit. The 38 mm redraw had
+8 strokes and 632 points. The 110 mm redraw had 21 strokes and 1,386 points.
+The smaller child passed simulated preparation at 80 × 96 steps/mm. A separate
+authoring request carried the 110 mm dimensions and the smaller actual target.
+The accepted child retained its parent's exact input. The test redrew an edited
+descendant from its verified recipe chain, reopened the child in a separate
+Library, and rejected altered instructions or recipe reference. Independent
+Drawing Exchange verification admitted the native carrier. The ordinary
+unresized Flow program hash stayed identical in the two verified runs.
+
+The [Studio redraw workflow](../Tests/PortraitStudioTests/StudioRedrawWorkflowTests.swift)
+retained a child of a stroke-edited Flow drawing with its exact crop, recipe
+lineage and prior comparison. At 38 mm and 110 mm a declared 0.8 mm pen produced
+1,090 and 1,863 points. The same action with unknown pen width regenerated
+identical paths at the two requested heights and retained the two size requests
+without a pen width. The tests covered late controls, superseded selections and
+idempotent retries before and after Library commit. A private staged retry
+refused new publication after removal of a recipe ancestor. A durably admitted
+save reconciled the same child even when its SQL response failed. Native
+Prepare accepted the exact Studio 38 mm child at a separate 45 mm simulated
+placement with 80 × 80
+steps/mm and zero pen, travel, stroke or boundary effects. The Flow material
+fixtures used applicable measured or bounded target width and its clear gap,
+fell back to declared width when the measurement was stale, and refused a
+pitch that underflowed.
+
+The integrated Studio tests verified a cold generic import by reproducing its
+retained Flow geometry and rejected coherent imports with substituted geometry,
+recipe, crop, instructions or recipe reference. Both warm and cold authoring
+required all exact recipe ancestors to remain accessible. The lower-level
+fixture recorded two exact owner replays and five memo hits separately from
+compilation. The EXIF fixtures round-tripped corner coordinates in both oriented and encoded
+pixel bases for rotation and mirroring. Separate mounted production rendering
+produced seven material-appearance bitmaps. The two-size viewport and density
+test produced 24 bitmaps. All 31 exactly matched their prior run.
+
+The enabled [pinned local model test](../Tests/PortraitStudioTests/PopulationPreferenceExperiment.swift)
+ran the production SwiftSketch worker on a disposable synthetic crop and saved
+native and neural selections through the same host. Two fresh processes
+reported the same raw curve digest. Studio saved and reopened 33 neural strokes
+and admitted the portable Drawing. The first Model study took 18.314 seconds.
+A warm generation took 0.470 seconds with current runtime admission. Seven
+runtime checks took 3.049 seconds in total and ran off the main thread.
+An unchanged source tree at an unpinned revision and an index-only staged
+change both blocked warm replay. A clean index refresh blocked publication of
+its first response and one stable retry succeeded. The model used fixed seed
+42. Different Population seeds produced 15 and 20 marks,
+while replay at the same Population seed reproduced exact membership.
+Python independently admitted the Flow, Studio and neural carriers and matched
+the retained model payload to the derived Swift receipt. These software and
+simulator observations use synthetic inputs.
+
 ## Shared drawing rendering and prepared plots, 2026-12-15
 
 The initial clean integration passed 220 rendering, editing and Run tests.

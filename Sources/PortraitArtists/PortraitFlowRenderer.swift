@@ -351,6 +351,7 @@ package enum PortraitFlowRenderer {
   /// The tone knob must never undo a physical material spacing floor. Derive
   /// that floor independently of the already-adapted style spacing.
   package static func minimumSpacing(raster: PortraitRaster, options: PortraitVectorOptions) throws -> Double {
+    if let requested = options.requestedCenterlineSpacingPixels { return max(1.75, requested) }
     guard let material = options.materialContext else { return 1.75 }
     try material.profile.validate()
     let aspect = raster.sourceCropExtent?.aspectRatio

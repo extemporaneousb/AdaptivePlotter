@@ -98,6 +98,7 @@ struct PortraitStudioAuthoringWindow: View {
       // Saving the first photo creates a bookmark. Keep the active tab instead
       // of reinterpreting its new bookmark as a legacy Photos destination.
       if savedDestination.isEmpty { savedDestination = destination.rawValue }
+      if (routeOverride?.wrappedValue ?? .restored(savedRoute)) != next { browserModel.cancelRedraw() }
       authoring.invalidatePhotoAcquisition(); routeEpoch &+= 1
       if let routeOverride { routeOverride.wrappedValue = next } else { savedRoute = next.encoded }
     })
@@ -106,7 +107,7 @@ struct PortraitStudioAuthoringWindow: View {
     delegate: PortraitStudioApplicationDelegate, route: Binding<DrawingLibraryRoute>? = nil, showsCaptureLight: Bool = true) {
     self.authoring = authoring; self.acquisition = acquisition; self.library = library; self.delegate = delegate
     routeOverride = route; self.showsCaptureLight = showsCaptureLight
-    _browserModel = State(initialValue: DrawingLibraryBrowserModel(sketches: acquisition.sketches))
+    _browserModel = State(initialValue: DrawingLibraryBrowserModel.portraitStudio(sketches: acquisition.sketches))
     let location = library.directoryURL.standardizedFileURL.resolvingSymlinksInPath()
     let isDefault = location == PortraitStudioApp.defaultLibraryURL.standardizedFileURL.resolvingSymlinksInPath()
     let key = "PortraitStudio.libraryRoute.v1" + (isDefault ? "" : "." + location.path)

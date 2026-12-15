@@ -66,6 +66,10 @@ package struct PortraitRenderRequest: Sendable {
   /// Ephemeral worker preparation; never part of a saved photo or candidate.
   package var flowWorkspace: PortraitFlowRenderer.Workspace? = nil
   package var preparedSource: PortraitSourcePreparation? = nil
+  package var requestedSize: Size2<MachineSpace>? = nil
+  package var target: DrawingTarget? = nil
+  package var inputReference: SourceLink<ImageInputRef> = .none
+  package var nominalPenWidthMM: Double? = nil
 
   package init(
     data: Data,
@@ -77,7 +81,11 @@ package struct PortraitRenderRequest: Sendable {
     vectorOptions: PortraitVectorOptions = PortraitVectorOptions(),
     sourcePixelExtent: PortraitSourceCropExtent? = nil,
     flowWorkspace: PortraitFlowRenderer.Workspace? = nil,
-    preparedSource: PortraitSourcePreparation? = nil
+    preparedSource: PortraitSourcePreparation? = nil,
+    requestedSize: Size2<MachineSpace>? = nil,
+    target: DrawingTarget? = nil,
+    inputReference: SourceLink<ImageInputRef> = .none,
+    nominalPenWidthMM: Double? = nil
   ) {
     self.data = data
     self.pose = pose
@@ -89,6 +97,10 @@ package struct PortraitRenderRequest: Sendable {
     self.sourcePixelExtent = sourcePixelExtent
     self.flowWorkspace = flowWorkspace
     self.preparedSource = preparedSource
+    self.requestedSize = requestedSize
+    self.target = target
+    self.inputReference = inputReference
+    self.nominalPenWidthMM = nominalPenWidthMM
   }
 }
 
@@ -101,6 +113,7 @@ package struct PortraitRenderResult: Sendable {
   package var preparedSource: PortraitSourcePreparation? = nil
   package var timings: PortraitRenderTimings? = nil
   package var drawingInput: FrozenImageInputRecord? = nil
+  package var artistProvenance: ArtistProvenance? = nil
 
   package init(
     raster: PortraitRaster,
@@ -126,6 +139,7 @@ package struct PortraitRenderResult: Sendable {
 /// Cancellation never carries publishable preparation.
 package struct PortraitPreparedRenderFailure: Error, LocalizedError {
   package let underlyingError: any Error
+  package let artistFailure: ArtistInvocationFailure?
   package let preparedSource: PortraitSourcePreparation
   package let timings: PortraitRenderTimings
   package var errorDescription: String? { underlyingError.localizedDescription }
@@ -135,7 +149,9 @@ package struct PortraitPreparedRenderFailure: Error, LocalizedError {
     preparedSource: PortraitSourcePreparation,
     timings: PortraitRenderTimings
   ) {
-    self.underlyingError = underlyingError
+    let artistFailure = underlyingError as? ArtistInvocationFailure
+    self.underlyingError = artistFailure?.underlyingError ?? underlyingError
+    self.artistFailure = artistFailure
     self.preparedSource = preparedSource
     self.timings = timings
   }
@@ -165,6 +181,10 @@ package protocol PortraitPhotoAcquiring: Sendable {
 }
 
 package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring {
+  let artistHost: ArtistHost
+
+  package init(artistHost: ArtistHost = .shared) { self.artistHost = artistHost }
+
   package static func analysisMaximumDimension(for style: PortraitStyle) -> Int {
     style == .flowEdges ? 320 : 160
   }
@@ -242,18 +262,28 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
       var flowLayers: PortraitFlowRenderer.Layers?
       if request.style == .flowEdges {
         var prepared = request.flowWorkspace ?? .init()
-        var effective = request.vectorOptions.resolved(rasterHeight: raster.height)
-        if let material = effective.materialContext { effective = try material.adapting(effective, raster: raster) }
+        let effective = try request.vectorOptions.resolved(for: raster, style: request.style,
+          requestedSize: request.requestedSize, target: request.target,
+          nominalPenWidthMM: request.nominalPenWidthMM)
         flowLayers = try PortraitFlowRenderer.layers(from: raster, options: effective, workspace: &prepared)
         workspace = prepared
       }
       timings.flowMS = Self.milliseconds(started.duration(to: clock.now))
       started = clock.now
       vectorStage = true
-      let program = try PortraitVectorizer.program(
-        from: raster, pose: request.pose, style: request.style, strokeStyle: request.strokeStyle,
-        vectorOptions: request.vectorOptions, flowLayers: flowLayers)
-      try Task.checkCancellation()
+      let field = try PortraitVectorizer.fieldExtent(for: raster)
+      let input = try PortraitDrawingImages.artistInput(data: request.data, raster: raster, fieldExtent: field,
+        reference: request.inputReference)
+      let settings = PortraitVectorArtist.Settings(pose: request.pose, style: request.style, analysis: request.options,
+        stroke: request.strokeStyle, vectors: request.vectorOptions, nominalPenWidthMM: request.nominalPenWidthMM)
+      let identity = request.style == .flowEdges
+        ? ArtistIdentity(artist: PortraitFlowProducerClaim.producerID,
+          revision: PortraitFlowRenderer.revision(for: request.vectorOptions))
+        : ArtistIdentity(artist: "adaptiveplotter.portrait-vectorizer", revision: "portrait-v3")
+      let result = try await artistHost.draw(PortraitVectorArtist(raster: raster, layers: flowLayers),
+        request: .init(input: input, requestedSize: request.requestedSize, target: request.target,
+          settings: settings, identity: identity))
+      let program = try result.requireProgram()
       timings.vectorMS = Self.milliseconds(started.duration(to: clock.now))
       let transformSummary: String?
       let warpManifest = request.vectorOptions.bounded.semanticHead.map {
@@ -266,8 +296,10 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
           ? "No face located; head enlargement skipped"
           : String(format: "Head emphasis %.2f×", request.vectorOptions.bounded.headScale)
       } else { transformSummary = nil }
-      return PortraitRenderResult(raster: raster, program: program, transformationSummary: transformSummary,
+      var rendered = PortraitRenderResult(raster: raster, program: program, transformationSummary: transformSummary,
         warpManifest: warpManifest, flowWorkspace: workspace, preparedSource: prepared, timings: timings)
+      rendered.artistProvenance = result.provenance
+      return rendered
     } catch is CancellationError { throw CancellationError() }
     catch {
       try Task.checkCancellation()
@@ -351,6 +383,51 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
       .intersection(full).integral.intersection(full)
   }
 
+  private static func selectedCrop(imageWidth: Int, imageHeight: Int, face: CGRect?,
+    options: PortraitAnalysisOptions) -> CGRect {
+    let full = CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight)
+    if let region = options.manualRegion?.bounded {
+      return CGRect(x: region.x * full.width, y: region.y * full.height,
+        width: region.width * full.width, height: region.height * full.height)
+        .integral.intersection(full)
+    }
+    guard options.cropToFace, let face else { return full }
+    // The retained observation uses top-left pixels. faceCrop accepts Vision's
+    // normalized lower-left box, without rounding the landmarks.
+    let bounds = CGRect(x: face.minX / full.width, y: 1 - face.maxY / full.height,
+      width: face.width / full.width, height: face.height / full.height)
+    return faceCrop(bounds: bounds, imageWidth: imageWidth, imageHeight: imageHeight,
+      margin: options.boundedFaceCropMargin)
+  }
+
+  static func validateRetainedOptions(_ options: PortraitAnalysisOptions, raster: PortraitRaster) throws {
+    guard let geometry = raster.analysisGeometry,
+      (1...DrawingArtifactLimits.maximumImageDimension).contains(geometry.decodedWidth),
+      (1...DrawingArtifactLimits.maximumImageDimension).contains(geometry.decodedHeight),
+      ["portrait-analysis-v1", "portrait-analysis-v2"].contains(geometry.preprocessingRevision),
+      options.manualRegion != nil || !options.cropToFace || raster.faceAnalysis != nil else {
+      throw DrawingExchangeError.unsupportedFeature("Retained Flow framing evidence")
+    }
+    let face = raster.faceAnalysis?.boundingBox.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+    let selected = selectedCrop(imageWidth: geometry.decodedWidth, imageHeight: geometry.decodedHeight,
+      face: face, options: options)
+    let crop = geometry.crop
+    let retained = CGRect(x: crop.x, y: crop.y, width: crop.width, height: crop.height)
+    let claims = raster.provenance.split(separator: "|")
+    func recorded(_ key: String, as value: String) -> Bool {
+      let values = claims.filter { $0.hasPrefix(key + "=") }
+      return values.count == 1 && values[0] == key + "=" + value
+    }
+    guard selected == retained,
+      (options.manualRegion != nil) == raster.analysisSummary.hasPrefix("Selected photo region"),
+      ((raster.personMask?.status ?? .notRequested) != .notRequested) == options.removeBackground,
+      recorded("face", as: String(options.cropToFace)),
+      recorded("faceMargin", as: String(options.boundedFaceCropMargin)),
+      recorded("mask", as: String(options.removeBackground)) else {
+      throw DrawingExchangeError.invalidProducer("Retained Flow crop or analysis options")
+    }
+  }
+
   package static func analyze(data: Data, options: PortraitAnalysisOptions,
     sourcePixelExtent: PortraitSourceCropExtent? = nil,
     maximumDimension: Int = 160) throws -> PortraitRaster {
@@ -364,37 +441,20 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
     try Task.checkCancellation()
     let image = preparedSource.image
     let originalExtent = preparedSource.sourcePixelExtent
-    var crop = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-    var detectedFace: CGRect?
-    var notes: [String] = []
-    // Face geometry is cached for framing and optional caricature even when
-    // the operator retains the full photograph. This runs only on analysis.
     let faceAnalysis = preparedSource.faceAnalysis
-    if let face = faceAnalysis.boundingBox {
-      detectedFace = CGRect(x: face.x, y: face.y, width: face.width, height: face.height)
-      if options.cropToFace && options.manualRegion == nil {
-        // The retained observation is top-left pixels; faceCrop accepts Vision's
-        // normalized lower-left box. This conversion does not round landmarks.
-        let bounds = CGRect(x: face.x / Double(image.width),
-          y: 1 - (face.y + face.height) / Double(image.height),
-          width: face.width / Double(image.width), height: face.height / Double(image.height))
-        crop = faceCrop(bounds: bounds, imageWidth: image.width, imageHeight: image.height,
-          margin: options.boundedFaceCropMargin)
-        notes.append("Face crop")
-      } else { notes.append("Full photo") }
+    let detectedFace = faceAnalysis.boundingBox.map { CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height) }
+    let crop = selectedCrop(imageWidth: image.width, imageHeight: image.height,
+      face: detectedFace, options: options)
+    var notes: [String] = []
+    if detectedFace != nil {
+      notes.append(options.cropToFace && options.manualRegion == nil ? "Face crop" : "Full photo")
       if let reason = faceAnalysis.unavailableReason { notes.append(reason) }
     } else if faceAnalysis.status == .noFace {
       notes.append("No face located; full photo")
     } else {
       notes.append("Face analysis unavailable (\(faceAnalysis.unavailableReason ?? "unknown reason")); full photo")
     }
-    if let region = options.manualRegion?.bounded {
-      // Explicit selection owns framing. Apply it once on the oriented decoded
-      // source so geometry/sourceToInput still refers to the exact original.
-      let full = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-      crop = CGRect(x: region.x * full.width, y: region.y * full.height,
-        width: region.width * full.width, height: region.height * full.height)
-        .integral.intersection(full)
+    if options.manualRegion != nil {
       notes = ["Selected photo region"] + notes.filter { $0 != "Full photo" }
         .map { $0.replacingOccurrences(of: "; full photo", with: "") }
     }
@@ -539,6 +599,4 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
     else { throw PortraitDrawingError.unreadableImage }
     return image
   }
-
-  package init() {}
 }

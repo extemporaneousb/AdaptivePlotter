@@ -294,6 +294,12 @@ struct PortraitSourcePreparationTests {
       guard let underlying = failure.underlyingError as? PortraitDrawingError, case .noLines = underlying else {
         Issue.record("Expected the original noLines failure"); return
       }
+      let invocation = try #require(failure.artistFailure?.provenance)
+      #expect(invocation.identity.artist == "adaptiveplotter.portrait-vectorizer")
+      guard case .image(let original, _, _) = invocation.input else {
+        Issue.record("Expected the retained crop's artist input"); return
+      }
+      #expect(original == .hash(data))
       #expect(failure.timings.sourceCacheHit)
       cache.insertSourcePreparation(failure.preparedSource, for: photoID)
     }

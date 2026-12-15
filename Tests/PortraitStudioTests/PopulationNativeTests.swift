@@ -6,6 +6,7 @@ import PlotterModel
 import PortraitArtists
 import PortraitCore
 import PortraitLibrary
+@testable import PortraitStudioUI
 import Testing
 
 @Suite("Selected population drawings")
@@ -24,6 +25,30 @@ struct PopulationNativeTests {
     return try PortraitImageAnalyzer.analyze(preparedSource: prepared, options: .init(
       cropToFace: false, removeBackground: false,
       manualRegion: .init(x: 0.25, y: 0, width: 0.5, height: 1)), maximumDimension: 40)
+  }
+
+  @Test("A pen width change reuses the analyzed crop and builds a new mark bank")
+  @MainActor func cropReuseAcrossWidth() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture)
+    await model.open()
+    await model.addPhoto(data: source, title: "Width control")
+    model.population.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 42)
+    let original = try #require(model.population.current)
+    model.updateStrokeStyle(try StrokeStyle(nominalLineWidth: 0.52, penProfileID: model.strokeStyle.penProfileID))
+    model.newPopulation()
+    await model.generatePopulation(seed: 42)
+    let changed = try #require(model.population.current)
+    #expect(original.pool.raster == changed.pool.raster)
+    let sharedPixels = original.pool.raster.luminance.withUnsafeBufferPointer { originalPixels in
+      changed.pool.raster.luminance.withUnsafeBufferPointer { $0.baseAddress == originalPixels.baseAddress }
+    }
+    #expect(sharedPixels)
+    #expect(original.pool.fieldWidth == 0.4 && changed.pool.fieldWidth == 0.52)
+    #expect(original.poolDigest != changed.poolDigest)
+    #expect(await model.shutdown())
   }
 
   @Test("A normalized mark in the top left stays there in the actual retained PNG preview")
@@ -142,9 +167,20 @@ struct PopulationNativeTests {
     await #expect(throws: DrawingExchangeError.self) {
       try await producer.produce(input: .init(photo: photo, source: source, raster: stale, paths: paths), settings: settings)
     }
-    await #expect(throws: PlotterModelError.self) {
-      try await producer.produce(input: .init(photo: photo, source: source, raster: raster,
+    do {
+      _ = try await producer.produce(input: .init(photo: photo, source: source, raster: raster,
         paths: [[.zero, .zero]]), settings: settings)
+      Issue.record("A degenerate selected mark reached retention")
+    } catch let refusal as ArtistInvocationFailure {
+      #expect(refusal.underlyingError as? PlotterModelError == .invalidValue("Population stroke contains redundant microsegments"))
+      #expect(refusal.provenance.identity.artist == "adaptiveplotter.population")
+      #expect(refusal.provenance.attempt == .replay)
+      guard case .image(let digest, let crop, _) = refusal.provenance.input else {
+        Issue.record("The failed selection lost its exact crop provenance")
+        return
+      }
+      #expect(digest == photo.record.original.object)
+      #expect(crop.cropX == 10 && crop.cropY == 0 && crop.cropWidth == 20 && crop.cropHeight == 40)
     }
   }
 }

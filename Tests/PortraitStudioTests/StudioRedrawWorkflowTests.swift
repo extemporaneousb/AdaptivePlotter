@@ -1,0 +1,518 @@
+import CoreGraphics
+import Drawing
+@testable import DrawingLibrary
+import Foundation
+import ImageIO
+import PlotterModel
+import PortraitArtists
+import PortraitCore
+import PortraitLibrary
+import PortraitStudioUI
+import SwiftUI
+import Testing
+
+@Suite("Portrait Studio Redraw at Size", .serialized)
+@MainActor
+struct StudioRedrawWorkflowTests {
+  @Test("The Studio action redraws the exact EXIF crop behind an edit and preserves its comparison")
+  func editedRedrawRoundTrip() async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let store = FlowPortfolioStore(directory: fixture.directory, purpose: .validationFixture, library: fixture.library)
+    try await store.loadRecords()
+    let image = try fixture.sourceBytes()
+    let source = try await store.addSource(data: image, title: "Synthetic EXIF crop", mediaType: "image/jpeg")
+    let photo = try await store.sourcePhoto(source.id)
+    var different = FlowArtistRecipe.standard.values
+    different[0] = 0.35
+    let options = fixture.options
+    let round = try await store.beginRound(sourceID: source.id,
+      recipes: [.standard, .init(values: different)], analysisOptions: options)
+    var candidates: [FlowPortfolioCandidate] = []
+    for (slot, recipe) in round.recipes.enumerated() {
+      let production = try await fixture.produce(photo: photo, bytes: image, recipe: recipe, nominalWidthMM: 0.8)
+      let preview = try PortraitDrawingPreview.png(production.drawing)
+      candidates.append(try await store.completeCandidate(roundID: round.id, slot: slot, production: production, previewPNG: preview))
+    }
+    try await store.finishRound(round.id)
+    let presentation = try await store.presentRoundRanking(round.id, seed: 39)
+    let comparison = try await store.recordRanking(presentationID: presentation.id,
+      orderedGroups: candidates.map { [$0.id] })
+    let before = await store.snapshot()
+    #expect(before.rankings.first?.feedback != nil)
+
+    let base = try await store.retainedDrawing(candidateID: candidates[0].id)
+    let baseRef = try #require(base.reference)
+    guard case .present(let inputReference) = base.input else { throw DrawingExchangeError.mismatchedParent }
+    let frozen = try await fixture.library.input(inputReference)
+    #expect(!frozen.record.supportedSemantics)
+    #expect(frozen.record.sourceToInput.values[1] < 0 && frozen.record.sourceToInput.values[3] > 0)
+    try await fixture.select(baseRef, photo: photo.reference, input: frozen.reference)
+    let editor = try #require(fixture.browser.beginEdit())
+    await editor.load()
+    editor.remove([try #require(base.program.strokes.last?.id)])
+    try #require(await editor.save())
+    try #require(fixture.browser.finishEdit(editor))
+    let edited = try #require(fixture.sketches.selected)
+    let editedRef = try #require(edited.reference)
+    fixture.route.drawing = editedRef
+
+    let sizing = try await fixture.browser.redrawSizing(for: edited)
+    let proposed = try #require(sizing.size(atHeight: sizing.initialHeight))
+    #expect(proposed.height == 100 && proposed.width != proposed.height && sizing.hasWidthEvidence)
+    let small = try #require(sizing.size(atHeight: 38))
+    let baseline = await fixture.host.statistics()
+    let began = ContinuousClock.now
+    try await fixture.redraw(small)
+    let elapsed = began.duration(to: .now)
+    let child = try #require(fixture.sketches.selected)
+    let childRef = try #require(child.reference)
+    #expect(childRef != editedRef && child.parent == .present(editedRef) && child.input == .present(frozen.reference))
+    #expect(fixture.route.photo == photo.reference && fixture.route.input == frozen.reference)
+    #expect(fixture.route.drawing == childRef && fixture.route.workspace == .drawingStudio)
+    #expect(child.units.intendedPhysicalFieldMM?.width == small.width && child.units.intendedPhysicalFieldMM?.height == 38)
+    let receipt = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: child.producer.originalJSON)
+    let invocation = try #require(receipt.redraw)
+    #expect(receipt.redrawRecipe == baseRef && invocation.target == nil && invocation.requestedSize == small)
+    guard case let .image(original, crop, inputRef) = invocation.input else {
+      throw DrawingExchangeError.unsupportedFeature("Missing exact photo input")
+    }
+    #expect(original == photo.record.original.object && inputRef == .present(frozen.reference))
+    #expect(crop.encodedSourceToInput == frozen.record.sourceToInput && crop.inputToField == frozen.record.inputToField)
+
+    let afterFirst = await fixture.host.statistics()
+    let preview = PortraitPlanePreview.reference(child.program, physicalHeightMM: small.height)
+    for viewport in [CGSize(width: 370, height: 240), CGSize(width: 230, height: 390)] {
+      let geometry = try #require(preview.geometry(in: viewport))
+      #expect(geometry.viewport.lines.map(\.id) == child.program.strokes.map(\.id))
+      let renderer = ImageRenderer(content: PortraitPlaneProgramPreview(preview: preview).frame(width: viewport.width, height: viewport.height))
+      #expect(renderer.cgImage?.width == Int(viewport.width))
+    }
+    let afterRepaints = await fixture.host.statistics()
+    #expect(afterFirst.compilations == baseline.compilations + 1)
+    #expect(afterRepaints.compilations == afterFirst.compilations)
+    #expect(afterRepaints.cacheHits == afterFirst.cacheHits)
+
+    let nextSizing = try await fixture.browser.redrawSizing(for: child)
+    #expect(nextSizing.initialHeight == small.height)
+    let large = try #require(nextSizing.size(atHeight: 110))
+    try await fixture.redraw(large)
+    let successor = try #require(fixture.sketches.selected)
+    #expect(successor.parent == .present(childRef) && successor.input == child.input)
+    #expect(successor.program.strokes.map(\.path) != child.program.strokes.map(\.path))
+    #expect(successor.units.nominalPenWidthMM == 0.8 && child.units.nominalPenWidthMM == 0.8)
+    let nextReceipt = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: successor.producer.originalJSON)
+    #expect(nextReceipt.redrawRecipe == childRef && nextReceipt.redraw?.requestedSize == large)
+    #expect(nextReceipt.redraw?.target == nil)
+    let afterSuccessor = await fixture.host.statistics()
+    #expect(afterSuccessor.compilations == afterRepaints.compilations + 1)
+    #expect(try await fixture.library.drawing(editedRef).program == edited.program)
+    #expect(try await fixture.library.drawing(baseRef).producer == base.producer)
+
+    let archive = fixture.root.appendingPathComponent("studio-redraw.drawing.zip")
+    try await fixture.library.exportDrawing(childRef, to: archive)
+    await fixture.close()
+    let reopened = DrawingLibrary(directoryURL: fixture.directory)
+    let cold = try await reopened.drawing(childRef)
+    #expect(cold.program == child.program && cold.parent == child.parent && cold.producer == child.producer)
+    let reloadedStore = FlowPortfolioStore(directory: fixture.directory, purpose: .validationFixture, library: reopened)
+    try await reloadedStore.loadRecords()
+    let after = await reloadedStore.snapshot()
+    #expect(after.presentations == before.presentations && after.rankings == before.rankings)
+    if let retainedFeedback = after.rankings.first?.feedback {
+      let feedback = try await reopened.feedback(retainedFeedback.publication)
+      #expect(feedback.assessments[retainedFeedback.assessment] != nil && comparison.id == after.rankings.first?.id)
+    }
+    let imported = DrawingLibrary(directoryURL: fixture.root.appendingPathComponent("Imported"))
+    #expect(try await imported.importDrawings(from: archive).contains(childRef))
+    let transferred = try await imported.drawing(childRef)
+    #expect(transferred.parent == child.parent && transferred.input == child.input && transferred.program == child.program)
+    let transferredInput = try await imported.input(frozen.reference)
+    #expect(transferredInput.record.originalJSON == frozen.record.originalJSON)
+    #expect(transferredInput.photo.record.originalJSON == frozen.photo.record.originalJSON)
+    if let receiptOutput = ProcessInfo.processInfo.environment["STROKE_PHASE4_FLOW_RECEIPT"] {
+      let url = URL(fileURLWithPath: receiptOutput, isDirectory: true)
+      try FileManager.default.copyItem(at: archive, to: url.appendingPathComponent("studio-redraw.zip"))
+      try PortraitDrawingPreview.png(child).write(to: url.appendingPathComponent("studio-redraw.png"))
+    }
+    print("Studio redraw: EXIF source, retained crop and edit lineage; first action \(elapsed), \(afterSuccessor.compilations - baseline.compilations) compiles across two distinct heights, \(child.cachedSummary.pointCount) and \(successor.cachedSummary.pointCount) points; no compile for two native viewport renders")
+    await imported.closeLibrary()
+    await reopened.closeLibrary()
+  }
+
+  @Test("Unknown width preserves its absence while two Studio redraw requests invoke Flow at distinct heights")
+  func redrawWithoutWidthEvidence() async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let base = try await fixture.retainBase()
+    let baseRef = try #require(base.reference)
+    try await fixture.select(baseRef)
+    let sizing = try await fixture.browser.redrawSizing(for: base)
+    #expect(!sizing.hasWidthEvidence && base.units.nominalPenWidthMM == nil)
+    let small = try #require(sizing.size(atHeight: 38))
+    let large = try #require(sizing.size(atHeight: 110))
+    let before = await fixture.host.statistics()
+    try await fixture.redraw(small)
+    let first = try #require(fixture.sketches.selected)
+    let firstRef = try #require(first.reference)
+    #expect(fixture.route.drawing == firstRef && first.parent == .present(baseRef))
+    let successorSizing = try await fixture.browser.redrawSizing(for: first)
+    #expect(!successorSizing.hasWidthEvidence && successorSizing.initialHeight == small.height)
+    try await fixture.redraw(large)
+    let second = try #require(fixture.sketches.selected)
+    let secondRef = try #require(second.reference)
+    #expect(secondRef != firstRef && fixture.route.drawing == secondRef && second.parent == .present(firstRef))
+    #expect(first.input == base.input && second.input == base.input)
+    #expect(first.program.strokes.map(\.path) == second.program.strokes.map(\.path))
+    for (drawing, recipe, requested) in [(first, baseRef, small), (second, firstRef, large)] {
+      let claim = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: drawing.producer.originalJSON)
+      #expect(claim.redrawRecipe == recipe && claim.redraw?.target == nil)
+      #expect(claim.redraw?.requestedSize == requested)
+      #expect(drawing.units.intendedPhysicalFieldMM?.height == requested.height)
+      #expect(drawing.units.nominalPenWidthMM == nil && claim.settings.nominalPenWidthMM == nil)
+    }
+    let after = await fixture.host.statistics()
+    #expect(after.compilations == before.compilations + 2)
+    #expect(after.cacheHits == before.cacheHits + 2)
+    let proof = await fixture.producer.redrawVerificationStatistics()
+    #expect(proof.replays == 2 && proof.cacheHits == 1)
+    await fixture.close()
+  }
+
+  @Test("Cancellation before artist admission and supersession after Library admission preserve the visible selection")
+  func cancellationAndSelection() async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let base = try await fixture.retainBase()
+    let reference = try #require(base.reference)
+    try await fixture.select(reference)
+    let size = try #require(try await fixture.browser.redrawSizing(for: base).size(atHeight: 60))
+    let before = await fixture.host.statistics()
+    let cancelled = try #require(fixture.browser.redrawSelected(reference, at: size, route: fixture.navigation))
+    fixture.browser.cancelRedraw()
+    await cancelled.value
+    #expect(fixture.route.drawing == reference && fixture.sketches.selected?.reference == reference)
+    #expect(await fixture.host.statistics().compilations == before.compilations)
+    #expect(try await fixture.library.drawings().entries.count == 1)
+
+    let gate = DrawingEditCommitGate()
+    defer { gate.release() }
+    try await fixture.library.editGate(gate)
+    let settling = try #require(fixture.browser.redrawSelected(reference, at: size, route: fixture.navigation))
+    try #require(await gate.waitUntilHeld())
+    #expect(fixture.browser.redrawPhase == .retaining && fixture.route.drawing == reference)
+    // Return to the identical full reference. The collection epoch still
+    // supersedes the admitted request and discards its visible completion.
+    fixture.sketches.clearSelection()
+    try fixture.sketches.selectLoaded(base)
+    gate.release()
+    await settling.value
+    #expect(fixture.route.drawing == reference && fixture.sketches.selected?.reference == reference)
+    #expect(fixture.browser.redrawPhase == nil && !fixture.browser.isBusy)
+    let settled = try await fixture.library.drawings(in: .children(reference)).entries
+    #expect(settled.count == 1)
+    let retained = try await fixture.library.drawing(try #require(settled.first?.reference))
+    #expect(retained.input == base.input && retained.parent == .present(reference))
+    await fixture.close()
+    #expect(await fixture.library.pendingEditResources().count == 0)
+  }
+
+  @Test("A failed save reuses that occurrence and compilation before and after SQL commit",
+    arguments: [LibraryExchangeCatalogBoundary.beforeSQLCommit, .afterSQLCommit])
+  func retrySameOccurrence(boundary: LibraryExchangeCatalogBoundary) async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let base = try await fixture.retainBase()
+    let reference = try #require(base.reference)
+    try await fixture.select(reference)
+    let size = try #require(try await fixture.browser.redrawSizing(for: base).size(atHeight: 60))
+    try await fixture.library.editFault(boundary)
+    try await fixture.redraw(size, expectsFailure: true)
+    #expect(fixture.route.drawing == reference && fixture.sketches.selected?.reference == reference)
+    let pending = try #require(await fixture.library.redrawPendingReference())
+    let before = await fixture.host.statistics()
+    try await fixture.library.editFault(nil)
+    try await fixture.redraw(size)
+    #expect(fixture.route.drawing == pending && fixture.sketches.selected?.reference == pending)
+    #expect(await fixture.host.statistics().compilations == before.compilations)
+    #expect(await fixture.host.statistics().cacheHits == before.cacheHits)
+    #expect(try await fixture.library.drawings(in: .children(reference)).entries.map(\.reference) == [pending])
+    #expect(await fixture.library.pendingEditResources().count == 0)
+    await fixture.close()
+  }
+
+  enum RedrawRetryBoundary: CaseIterable {
+    case beforeDurableStaging, beforeSQLCommit, afterSQLCommit
+  }
+
+  @Test("Redraw retry after a recipe deletion requires durable ordering or live dependencies",
+    arguments: RedrawRetryBoundary.allCases)
+  func retryAfterRecipeDeletion(boundary: RedrawRetryBoundary) async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let base = try await fixture.retainBase()
+    let baseRef = try #require(base.reference)
+    try await fixture.select(baseRef)
+    let sizing = try await fixture.browser.redrawSizing(for: base)
+    let small = try #require(sizing.size(atHeight: 38))
+    let large = try #require(sizing.size(atHeight: 110))
+    try await fixture.redraw(small)
+    let activeRef = try #require(fixture.sketches.selected?.reference)
+    switch boundary {
+    case .beforeDurableStaging: try await fixture.library.redrawStorageFault(true)
+    case .beforeSQLCommit: try await fixture.library.editFault(.beforeSQLCommit)
+    case .afterSQLCommit: try await fixture.library.editFault(.afterSQLCommit)
+    }
+    try await fixture.redraw(large, expectsFailure: true)
+    let pending = try #require(await fixture.library.redrawPendingReference())
+    let compiler = await fixture.host.statistics()
+    let proof = await fixture.producer.redrawVerificationStatistics()
+    let durable = boundary != .beforeDurableStaging
+    #expect(try await fixture.library.drawings(in: .children(activeRef)).entries.map(\.reference)
+      == (boundary == .afterSQLCommit ? [pending] : []))
+
+    if boundary == .beforeDurableStaging { try await fixture.library.redrawStorageFault(false) }
+    else { try await fixture.library.editFault(nil) }
+    try await fixture.library.delete(baseRef)
+    #expect(try await fixture.library.drawings(in: .children(activeRef)).entries.map(\.reference)
+      == (durable ? [pending] : []))
+    try await fixture.redraw(large, expectsFailure: !durable)
+    #expect(fixture.route.drawing == (durable ? pending : activeRef))
+    #expect(try await fixture.library.drawings(in: .children(activeRef)).entries.map(\.reference)
+      == (durable ? [pending] : []))
+    if !durable { #expect(fixture.browser.error?.contains("exact retained Flow lineage or input") == true) }
+    let afterCompiler = await fixture.host.statistics()
+    #expect(afterCompiler.compilations == compiler.compilations && afterCompiler.cacheHits == compiler.cacheHits)
+    let after = await fixture.producer.redrawVerificationStatistics()
+    #expect(after.replays == proof.replays && after.cacheHits == proof.cacheHits)
+    #expect(await fixture.library.pendingEditResources().count == 0)
+    await fixture.close()
+  }
+
+  @Test("Unsupported source-free drawings and unavailable exact edit lineage cannot redraw")
+  func unavailableRedraw() async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let sourceFree = try await fixture.sketches.retain(DrawingEditFixture.value(), reason: "source-free")
+    let sourceFreeRef = try #require(sourceFree.reference)
+    try await fixture.select(sourceFreeRef)
+    await #expect(throws: (any Error).self) { try await fixture.browser.redrawSizing(for: sourceFree) }
+    try await fixture.redraw(.init(width: 60, height: 60), expectsFailure: true)
+    #expect(fixture.browser.error?.contains("exact crop") == true)
+    #expect(fixture.route.drawing == sourceFreeRef)
+
+    let base = try await fixture.retainBase()
+    let ref = try #require(base.reference)
+    let edited = try await fixture.sketches.saveStrokeEdit(base: base,
+      keptStrokeIDs: Array(base.program.strokes.dropLast().map(\.id)), parentIntentID: UUID(), editIntentID: UUID())
+    let editRef = try #require(edited.reference)
+    try await fixture.library.delete(ref)
+    try await fixture.select(editRef)
+    // An action retained from the previous control must reject its old full ref
+    // even when the replacement is already loaded and matches the current route.
+    let stale = fixture.browser.redrawSelected(sourceFreeRef, at: try .init(width: 60, height: 60), route: fixture.navigation)
+    #expect(stale == nil && !fixture.browser.isBusy && fixture.route.drawing == editRef)
+    await #expect(throws: (any Error).self) { try await fixture.browser.redrawSizing(for: edited) }
+    try await fixture.redraw(.init(width: 60, height: 60), expectsFailure: true)
+    #expect(fixture.browser.error?.contains("exact retained Flow lineage") == true)
+    #expect(fixture.route.drawing == editRef && fixture.sketches.selected?.reference == editRef)
+    #expect(try await fixture.library.drawings(in: .children(editRef)).entries.isEmpty)
+    await fixture.close()
+  }
+
+  @Test("A warm redo cannot reuse a proof after an exact recipe ancestor is deleted")
+  func deletedRecipeBehindWarmProof() async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let base = try await fixture.retainBase()
+    let baseRef = try #require(base.reference)
+    try await fixture.select(baseRef)
+    let sizing = try await fixture.browser.redrawSizing(for: base)
+    let small = try #require(sizing.size(atHeight: 38))
+    let large = try #require(sizing.size(atHeight: 110))
+    try await fixture.redraw(small)
+    let previous = try #require(fixture.sketches.selected?.reference)
+    try await fixture.redraw(large)
+    let descendant = try #require(fixture.sketches.selected?.reference)
+    try await fixture.redraw(small)
+    try await fixture.select(descendant)
+    let before = await fixture.producer.redrawVerificationStatistics()
+    #expect(before.replays == 3)
+    let retained = try await fixture.library.drawings(in: .children(descendant)).entries.map(\.reference)
+    try await fixture.library.delete(previous)
+
+    try await fixture.redraw(large, expectsFailure: true)
+    #expect(fixture.route.drawing == descendant)
+    #expect(try await fixture.library.drawings(in: .children(descendant)).entries.map(\.reference) == retained)
+    let after = await fixture.producer.redrawVerificationStatistics()
+    #expect(after.replays == before.replays && after.cacheHits > before.cacheHits)
+
+    let cold = DrawingLibraryBrowserModel.portraitStudio(sketches: fixture.sketches)
+    let attempted = try #require(cold.redrawSelected(descendant, at: large, route: fixture.navigation))
+    await attempted.value
+    #expect(cold.error != nil && fixture.route.drawing == descendant)
+    #expect(try await fixture.library.drawings(in: .children(descendant)).entries.map(\.reference) == retained)
+    cold.close()
+    await fixture.close()
+  }
+
+  @Test("Production redraw reproduces a cold opaque import and refuses self-consistent tampering")
+  func opaqueImportsNeedRecipeProof() async throws {
+    let source = RedrawFixture()
+    let consumer = RedrawFixture()
+    defer { source.removeRoot(); consumer.removeRoot() }
+    let base = try await source.retainBase()
+    let baseRef = try #require(base.reference)
+    try await source.select(baseRef)
+    let sizing = try await source.browser.redrawSizing(for: base)
+    let small = try #require(sizing.size(atHeight: 38))
+    let large = try #require(sizing.size(atHeight: 110))
+    try await source.redraw(small)
+    let legitimate = try #require(source.sketches.selected)
+    let legitimateRef = try #require(legitimate.reference)
+    let goodArchive = source.root.appendingPathComponent("exact.drawing.zip")
+    try await source.library.exportDrawing(legitimateRef, to: goodArchive)
+    #expect(try await consumer.library.importDrawings(from: goodArchive).contains(legitimateRef))
+    let opaque = try await consumer.library.drawing(legitimateRef)
+    #expect(!opaque.capabilities.producerVerified)
+    try await consumer.select(legitimateRef)
+    try await consumer.redraw(large)
+    #expect(consumer.sketches.selected?.parent == .present(legitimateRef))
+    let verified = await consumer.producer.redrawVerificationStatistics()
+    #expect(verified.replays == 2)
+
+    var differentRecipe = FlowArtistRecipe.standard.values
+    differentRecipe[0] = 0.35
+    let replacementRecipe = try JSONSerialization.jsonObject(
+      with: DrawingArtifactCoding.encoder().encode(FlowArtistRecipe(values: differentRecipe)))
+    try #require(base.program.strokes.count > 1)
+    let unrelatedGeometry = try DrawingProgram(id: base.program.id, fieldExtent: base.program.fieldExtent,
+      strokes: Array(base.program.strokes.dropLast()), source: base.program.source)
+
+    for field in ["recipe", "crop", "program", "instructions", "redrawRecipe"] {
+      let template = ["recipe", "crop", "program"].contains(field) ? base : legitimate
+      var json = try ExchangeJSON.validate(template.producer.originalJSON)
+      var program = template.program
+      switch field {
+      case "recipe":
+        var settings = try #require(json["settings"] as? [String: Any])
+        settings["recipe"] = replacementRecipe
+        json["settings"] = settings
+      case "crop":
+        var settings = try #require(json["settings"] as? [String: Any])
+        var options = try #require(settings["analysisOptions"] as? [String: Any])
+        options["manualRegion"] = ["x": 0, "y": 0, "width": 1, "height": 1]
+        settings["analysisOptions"] = options
+        json["settings"] = settings
+      case "program":
+        program = unrelatedGeometry
+        json["programHash"] = program.contentHash.description
+      case "instructions":
+        var authoring = try #require(json["redraw"] as? [String: Any])
+        authoring["instructions"] = "Unrecorded author instruction"
+        json["redraw"] = authoring
+      default:
+        json["redrawRecipe"] = try JSONSerialization.jsonObject(with: DrawingArtifactCoding.encoder().encode(legitimateRef))
+      }
+      let receipt = try DrawingProducerReceipt(id: template.producer.id, version: template.producer.version,
+        recordJSON: JSONSerialization.data(withJSONObject: json, options: [.sortedKeys, .withoutEscapingSlashes]))
+      let altered = try Drawing(program: program, input: template.input, parent: template.parent,
+        producer: receipt, units: template.units)
+      let retained = try await source.library.retain(altered, reason: "synthetic-tamper").reference
+      let archive = source.root.appendingPathComponent("altered-" + field + ".drawing.zip")
+      try await source.library.exportDrawing(retained, to: archive)
+      #expect(try await consumer.library.importDrawings(from: archive).contains(retained))
+      let imported = try await consumer.library.drawing(retained)
+      #expect(!imported.capabilities.producerVerified)
+      try await consumer.select(retained)
+      try await consumer.redraw(large, expectsFailure: true)
+      #expect(consumer.sketches.selected?.reference == retained && consumer.route.drawing == retained)
+      #expect(try await consumer.library.drawings(in: .children(retained)).entries.isEmpty)
+    }
+    await source.close()
+    await consumer.close()
+  }
+
+}
+
+@MainActor
+private final class RedrawFixture {
+  let root = DrawingEditFixture.root()
+  let host = ArtistHost()
+  let library: DrawingLibrary
+  let sketches: PortraitSketchCollection
+  let producer: PortraitFlowDrawingProducer
+  let browser: DrawingLibraryBrowserModel
+  var route = DrawingLibraryRoute()
+  var directory: URL { root.appendingPathComponent("Studio") }
+  var navigation: Binding<DrawingLibraryRoute> { .init(get: { self.route }, set: { self.route = $0 }) }
+  let options = PortraitAnalysisOptions(cropToFace: false, removeBackground: false,
+    manualRegion: .init(x: 0.125, y: 0.125, width: 0.75, height: 0.5))
+
+  init() {
+    library = DrawingLibrary(directoryURL: root.appendingPathComponent("Studio"))
+    sketches = PortraitSketchCollection(library: library)
+    producer = PortraitFlowDrawingProducer(host: host)
+    browser = .portraitStudio(sketches: sketches, redrawProducer: producer)
+  }
+
+  func sourceBytes() throws -> Data {
+    let image = try PortraitImageAnalyzer.image(from: FlowAuthoringFixture.image(4))
+    let data = NSMutableData()
+    let encoded = try #require(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+    CGImageDestinationAddImage(encoded, image, [kCGImagePropertyOrientation: 6] as CFDictionary)
+    try #require(CGImageDestinationFinalize(encoded))
+    return data as Data
+  }
+
+  func produce(photo: FrozenPhotoRecord, bytes: Data, recipe: FlowArtistRecipe = .standard,
+    nominalWidthMM: Double? = nil) async throws -> DrawingProduction<PortraitRenderResult> {
+    let style = try StrokeStyle(nominalLineWidth: nominalWidthMM ?? 0.4,
+      penProfileID: PenProfileID(UUID(uuidString: "D457EDB2-E655-4F6B-93E6-B7DFB596ED96")!))
+    return try await producer.produce(input: .init(data: bytes, photo: photo),
+      settings: .init(recipe: recipe, analysisOptions: options, strokeStyle: style, nominalPenWidthMM: nominalWidthMM))
+  }
+
+  func retainBase() async throws -> Drawing {
+    let bytes = try sourceBytes()
+    let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: .now)
+    let production = try await produce(photo: photo, bytes: bytes)
+    let input = try #require(production.artifacts.drawingInput)
+    let receipt = try await library.retain(production.drawing, reason: "synthetic", closure: .init(input: input))
+    return try await library.drawing(receipt.reference)
+  }
+
+  func select(_ reference: DrawingRef, photo: PhotoRef? = nil, input: ImageInputRef? = nil) async throws {
+    route.workspace = .drawingStudio
+    route.showDrawing(reference, forPhoto: photo)
+    route.input = input
+    await browser.restore(route)
+    try #require(sketches.selected?.reference == reference, Comment(rawValue: browser.error ?? "Missing selected drawing"))
+  }
+
+  func redraw(_ size: Size2<MachineSpace>, expectsFailure: Bool = false) async throws {
+    let reference = try #require(route.drawing)
+    let task = try #require(browser.redrawSelected(reference, at: size, route: navigation))
+    await task.value
+    #expect((browser.error != nil) == expectsFailure, Comment(rawValue: browser.error ?? "Redraw succeeded"))
+    #expect(browser.redrawPhase == nil && !browser.isBusy)
+  }
+
+  func close() async {
+    browser.close()
+    await sketches.shutdown()
+    await library.closeLibrary()
+  }
+
+  func removeRoot() { try? FileManager.default.removeItem(at: root) }
+}
+
+private extension DrawingLibrary {
+  func redrawPendingReference() -> DrawingRef? { pendingRetentions.values.first?.reference }
+  func redrawStorageFault(_ enabled: Bool) throws {
+    try open()
+    cachedExchangeCatalog = try LibraryExchangeCatalog(database: libraryDatabase()) { fault in
+      if enabled && fault.boundary == .beforeStagingPublication { throw DrawingEditInjectedFailure.boundary }
+    }
+  }
+}

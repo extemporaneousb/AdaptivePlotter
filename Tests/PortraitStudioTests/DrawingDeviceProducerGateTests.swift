@@ -101,7 +101,7 @@ struct DrawingDeviceProducerGateTests {
     case refused(DrawingDevicePreparation.Refusal)
   }
 
-  private static func machine() -> MachineSnapshot {
+  static func machine() -> MachineSnapshot {
     let link = MachineLinkDescriptor(identifier: "producer-gate-controller", displayName: "Synthetic controller",
       bsdPath: nil, transport: .simulated)
     let readback = PassiveProbeExchange(query: .configuration, commandID: UUID(), rawIO: [],

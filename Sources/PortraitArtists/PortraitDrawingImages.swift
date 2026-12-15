@@ -42,25 +42,11 @@ package enum PortraitDrawingImages {
     }
     guard let geometry = raster.analysisGeometry else { return nil }
     try geometry.validate(width: raster.width, height: raster.height)
-    let w = Double(source.width), h = Double(source.height)
-    let orientation: [Double]
-    switch source.orientation {
-    case 1: orientation = [1,0,0,0,1,0,0,0,1]
-    case 2: orientation = [-1,0,w,0,1,0,0,0,1]
-    case 3: orientation = [-1,0,w,0,-1,h,0,0,1]
-    case 4: orientation = [1,0,0,0,-1,h,0,0,1]
-    case 5: orientation = [0,1,0,1,0,0,0,0,1]
-    case 6: orientation = [0,-1,h,1,0,0,0,0,1]
-    case 7: orientation = [0,-1,h,-1,0,w,0,0,1]
-    default: orientation = [0,1,0,-1,0,w,0,0,1]
+    let basis = try imageGeometry(width: source.width, height: source.height, orientation: source.orientation,
+      raster: raster, geometry: geometry, field: result.program.fieldExtent)
+    guard let sourceToInput = basis.encodedSourceToInput, let inputToField = basis.inputToField else {
+      throw DrawingExchangeError.unsupportedFeature("Flow source transforms")
     }
-    let orientedWidth = source.orientation >= 5 ? h : w, orientedHeight = source.orientation >= 5 ? w : h
-    let sx = Double(geometry.decodedWidth) / orientedWidth * Double(raster.width) / geometry.crop.width
-    let sy = Double(geometry.decodedHeight) / orientedHeight * Double(raster.height) / geometry.crop.height
-    let tx = -geometry.crop.x * Double(raster.width) / geometry.crop.width
-    let ty = -geometry.crop.y * Double(raster.height) / geometry.crop.height
-    let sourceToInput = try ExchangeTransform([sx*orientation[0],sx*orientation[1],sx*orientation[2]+tx,sy*orientation[3],sy*orientation[4],sy*orientation[5]+ty,0,0,1])
-    let inputToField = try ExchangeTransform([result.program.fieldExtent.width / Double(raster.width),0,0,0,-result.program.fieldExtent.height / Double(raster.height),result.program.fieldExtent.height,0,0,1])
     func array(_ values: [Double], units: String) throws -> DrawingImageAsset {
       var bytes = Data(); bytes.reserveCapacity(values.count * 8)
       for value in values { var bits = value.bitPattern.littleEndian; withUnsafeBytes(of: &bits) { bytes.append(contentsOf: $0) } }
@@ -84,5 +70,65 @@ package enum PortraitDrawingImages {
     if case .present = mask { operations.append(try DrawingImageOperation(kind: "mask", parametersJSON: DrawingArtifactCoding.encoder().encode(raster.personMask))) }
     return try DrawingImageRecords.input(identity: identity, photo: photo, raster: pixels, width: raster.width, height: raster.height,
       orientation: "up", sourceToInput: sourceToInput, inputToField: inputToField, mask: mask, operations: operations, preparation: preparation)
+  }
+
+  package static func artistInput(data: Data, raster: PortraitRaster, fieldExtent: Size2<FieldSpace>,
+    reference: SourceLink<ImageInputRef> = .none) throws -> ArtistInput {
+    guard let geometry = raster.analysisGeometry else {
+      return .unavailable(reason: "The raster did not retain an exact source crop")
+    }
+    try geometry.validate(width: raster.width, height: raster.height)
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+      let width = properties[kCGImagePropertyPixelWidth] as? Int,
+      let height = properties[kCGImagePropertyPixelHeight] as? Int,
+      width > 0, height > 0 else {
+      return .unavailable(reason: "The exact original image bytes are unavailable")
+    }
+    let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+    guard (1...8).contains(orientation) else {
+      return .unavailable(reason: "The original orientation is unsupported")
+    }
+    let basis = try imageGeometry(width: width, height: height, orientation: orientation,
+      raster: raster, geometry: geometry, field: fieldExtent)
+    let input = ArtistImageInput(bytes: data, geometry: basis, reference: reference)
+    guard raster.provenance.hasPrefix("image=\(input.digest)|") else {
+      return .unavailable(reason: "The raster does not bind the supplied original image")
+    }
+    return .image(input)
+  }
+
+  private static func imageGeometry(width: Int, height: Int, orientation exif: Int,
+    raster: PortraitRaster, geometry: PortraitAnalysisGeometry, field: Size2<FieldSpace>)
+    throws -> ArtistImageGeometry {
+    let w = Double(width), h = Double(height)
+    let orientation: [Double]
+    switch exif {
+    case 1: orientation = [1,0,0,0,1,0,0,0,1]
+    case 2: orientation = [-1,0,w,0,1,0,0,0,1]
+    case 3: orientation = [-1,0,w,0,-1,h,0,0,1]
+    case 4: orientation = [1,0,0,0,-1,h,0,0,1]
+    case 5: orientation = [0,1,0,1,0,0,0,0,1]
+    case 6: orientation = [0,-1,h,1,0,0,0,0,1]
+    case 7: orientation = [0,-1,h,-1,0,w,0,0,1]
+    default: orientation = [0,1,0,-1,0,w,0,0,1]
+    }
+    let orientedWidth = exif >= 5 ? h : w, orientedHeight = exif >= 5 ? w : h
+    let sx = Double(geometry.decodedWidth) / orientedWidth * Double(raster.width) / geometry.crop.width
+    let sy = Double(geometry.decodedHeight) / orientedHeight * Double(raster.height) / geometry.crop.height
+    let tx = -geometry.crop.x * Double(raster.width) / geometry.crop.width
+    let ty = -geometry.crop.y * Double(raster.height) / geometry.crop.height
+    let sourceToInput = try ExchangeTransform([sx*orientation[0],sx*orientation[1],sx*orientation[2]+tx,sy*orientation[3],sy*orientation[4],sy*orientation[5]+ty,0,0,1])
+    let inputToField = try ExchangeTransform([field.width / Double(raster.width),0,0,0,-field.height / Double(raster.height),field.height,0,0,1])
+
+    let left = geometry.crop.x / Double(geometry.decodedWidth) * orientedWidth
+    let top = geometry.crop.y / Double(geometry.decodedHeight) * orientedHeight
+    let right = (geometry.crop.x + geometry.crop.width) / Double(geometry.decodedWidth) * orientedWidth
+    let bottom = (geometry.crop.y + geometry.crop.height) / Double(geometry.decodedHeight) * orientedHeight
+    return try ArtistImageGeometry(sourceWidth: orientedWidth, sourceHeight: orientedHeight,
+      cropX: left, cropY: top, cropWidth: min(orientedWidth - left, right - left),
+      cropHeight: min(orientedHeight - top, bottom - top),
+      orientedSourceToInput: ExchangeTransform([sx,0,tx,0,sy,ty,0,0,1]),
+      encodedSourceToInput: sourceToInput, encodedEXIFOrientation: exif, inputToField: inputToField)
   }
 }

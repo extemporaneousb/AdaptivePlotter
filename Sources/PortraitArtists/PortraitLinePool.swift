@@ -6,13 +6,15 @@ package struct PortraitLinePool: Codable, Sendable {
   package let raster: PortraitRaster
   package let bank: PopulationMarkBank
   package let order: [PopulationArtist]
+  package let swiftSketchReceipt: SwiftSketchInference.Receipt?
 
   // Absent in the first-generation archive. Never reinterpret its line IDs.
   package let fieldWidth: Double?
   package var isHistorical: Bool { fieldWidth == nil }
 
   package init(raster: PortraitRaster, width: Double = 0.4, study: PopulationStudy = .styles,
-    extending existing: PortraitLinePool? = nil, inferred: [PopulationArtist: [[CGPoint]]] = [:]) throws {
+    extending existing: PortraitLinePool? = nil, inferred: [PopulationArtist: [[CGPoint]]] = [:],
+    swiftSketchReceipt: SwiftSketchInference.Receipt? = nil) throws {
     guard width.isFinite, width > 0 else { throw PopulationError.invalidHistory }
     fieldWidth = width
     self.raster = raster
@@ -20,11 +22,13 @@ package struct PortraitLinePool: Codable, Sendable {
       inferred: inferred, includeContinuations: true)
     let available = bank.layers.keys
     order = PopulationArtist.allCases.filter { available.contains($0) }
+    self.swiftSketchReceipt = available.contains(.swiftSketch) ? swiftSketchReceipt ?? existing?.swiftSketchReceipt : nil
   }
 
   package func indexed() throws -> PopulationIndex {
     try raster.validateAnalysisEvidence()
-    guard Set(order) == Set(bank.layers.keys), Set(order).count == order.count else {
+    guard Set(order) == Set(bank.layers.keys), Set(order).count == order.count,
+      swiftSketchReceipt == nil || bank.layers[.swiftSketch]?.isEmpty == false else {
       throw PopulationError.invalidHistory
     }
     return try PopulationIndex(pool: self)
@@ -143,6 +147,10 @@ package struct PopulationIndex: Sendable {
     return families.compactMap { artist in
       groups[artist].map { "\(artist.title) \($0.count)" }
     }.joined(separator: "  ·  ")
+  }
+
+  package func usesSwiftSketch(_ member: PopulationMember) -> Bool {
+    member.valid(in: self) && member.lines.contains { lines[$0].artist == .swiftSketch }
   }
 
   package func checkedPaths(for candidate: PopulationMember) throws -> [[CGPoint]] {

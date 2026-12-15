@@ -9,10 +9,8 @@ import PortraitLibrary
 /// with different sources reuse the closest bank, never the wrong line IDs.
 struct PopulationCropCache {
   struct Key: Equatable {
-    let photo: PhotoRef
     let source: PortraitSourcePreparation.Key
     let options: PortraitAnalysisOptions
-    let width: Double
   }
   struct Entry {
     let pool: PortraitLinePool
@@ -20,6 +18,8 @@ struct PopulationCropCache {
     let digest: ExchangeDigest
   }
   let key: Key
+  let raster: PortraitRaster
+  let width: Double
   var entries: [[PopulationArtist]: Entry] = [:]
 
   func closest(to sources: [PopulationArtist]) -> PortraitLinePool? {
@@ -38,7 +38,7 @@ extension PortraitAuthoringRenderer {
   func population(photo: PhotoRef, data: Data, options: PortraitAnalysisOptions,
     study: PopulationStudy, rounds requestedRounds: Int?, learn: Bool, parent: PopulationRecord?, store: FlowPortfolioStore,
     seed: UInt64, width: Double, automatic: Bool = false, visibleIDs: [UUID]? = nil,
-    retainedCrop: PortraitRaster? = nil
+    retainedCrop: PortraitRaster? = nil, inference: SwiftSketchInference = .shared
   ) async throws -> PopulationSheet {
     try Task.checkCancellation()
     let migration = parent.map { record in
@@ -66,11 +66,12 @@ extension PortraitAuthoringRenderer {
         rounds: rounds, sparseChoices: parent.review.sparseChoices(in: parent.search), visibleIDs: visibleIDs)
       if migration { search.breederPreference = preference }
     } else {
-      let key = PopulationCropCache.Key(photo: photo, source: .init(data: data, sourcePixelExtent: nil),
-        options: options, width: width)
-      let cache = retainedCrop == nil && populationCache?.key == key ? populationCache : nil
+      let key = PopulationCropCache.Key(source: .init(data: data, sourcePixelExtent: nil), options: options)
+      let crop = retainedCrop == nil && populationCache?.key == key ? populationCache : nil
+      let cache = crop?.width == width ? crop : nil
       let sources = PopulationArtist.sources(for: study)
-      if let cached = cache?.entries[sources] {
+      if let cached = cache?.entries[sources],
+        cached.pool.matches(study: study, runtime: try await study.modelRuntime(using: inference)) {
         pool = cached.pool
         index = cached.index
         digest = cached.digest
@@ -78,14 +79,14 @@ extension PortraitAuthoringRenderer {
         let previous = cache?.closest(to: sources)
         let raster: PortraitRaster
         if let retainedCrop { raster = retainedCrop }
-        else if let previous { raster = previous.raster }
+        else if let crop { raster = crop.raster }
         else {
           let source = try await preparedSource(data: data)
           raster = try PortraitImageAnalyzer.analyze(preparedSource: source, options: options, maximumDimension: 320)
         }
         try Task.checkCancellation()
         pool = try await PortraitLinePool.prepare(raster: raster, width: width, study: study,
-          extending: previous)
+          extending: previous, source: data, inference: inference)
         index = try pool.indexed()
         let asset = try FlowPortfolioStore.populationAsset(pool)
         digest = asset.descriptor.asset.object
@@ -109,8 +110,10 @@ extension PortraitAuthoringRenderer {
     try Task.checkCancellation()
     try await store.publishPopulation(record, newPool: newPool)
     await PopulationTrace.shared.birth(record)
-    if let newPool, let poolKey {
-      if populationCache?.key != poolKey { populationCache = PopulationCropCache(key: poolKey) }
+    if let newPool, let poolKey, !Task.isCancelled {
+      if populationCache?.key != poolKey || populationCache?.width != width {
+        populationCache = PopulationCropCache(key: poolKey, raster: pool.raster, width: width)
+      }
       populationCache?.entries[PopulationArtist.sources(for: study)] = .init(pool: pool, index: index,
         digest: newPool.descriptor.asset.object)
     }

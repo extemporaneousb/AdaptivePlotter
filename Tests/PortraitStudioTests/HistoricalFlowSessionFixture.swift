@@ -99,7 +99,7 @@ extension PortraitAuthoringModel {
         let worker = Task.detached(priority: .userInitiated) {
           try await renderer.proposals(data: data, count: panelCount, seed: seed,
             parent: parent?.recipe, checkpoint: checkpoint, analysisOptions: options,
-            refinementRadius: radius ?? 0.06, photoReference: source.photo)
+            refinementRadius: radius ?? 0.06)
         }
         self.proposing = worker
         defer { self.proposing = nil }
@@ -263,10 +263,10 @@ extension PortraitAuthoringRenderer {
   /// drawing batch. The returned count is the complete rendering budget.
   func proposals(data: Data, count: Int, seed: UInt64, parent: FlowArtistRecipe?,
     checkpoint: FlowArtistCheckpoint?, analysisOptions: PortraitAnalysisOptions = PortraitAuthoringRenderer.analysisOptions,
-    refinementRadius: Double = 0.06, photoReference: PhotoRef? = nil) async throws -> [FlowArtistRecipe] {
+    refinementRadius: Double = 0.06) async throws -> [FlowArtistRecipe] {
     try Task.checkCancellation()
     if let checkpoint { try checkpoint.validateForInference() }
-    let raster = try await preparationCache.analyzedRaster(data: data, options: analysisOptions, photoReference: photoReference)
+    let raster = try await preparationCache.analyzedRaster(data: data, options: analysisOptions)
     return try FlowArtistProposals.propose(count: count, seed: seed, parent: parent,
       raster: raster, checkpoint: checkpoint, refinementRadius: refinementRadius)
   }

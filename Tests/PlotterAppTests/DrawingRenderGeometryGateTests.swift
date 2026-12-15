@@ -368,19 +368,8 @@ struct DrawingRenderGeometryGateTests {
     #expect(PortraitLineEditModel.canShowSource(reopened))
     let sketches = PortraitSketchCollection(library: library)
     try sketches.selectLoaded(reopened)
-    let newSize = try Size2<MachineSpace>(width: 64, height: 48)
-    let browser = DrawingLibraryBrowserModel(sketches: sketches)
-    var handedInput: ImageInputRef?
-    await browser.redrawSelected(at: newSize) { request in
-      #expect(request.isCurrent && request.drawing == reopened.reference && request.intendedSize == newSize)
-      #expect(request.input.record.originalJSON == verified.record.originalJSON)
-      #expect(request.input.photo.record.originalJSON == verified.photo.record.originalJSON)
-      handedInput = request.input.reference
-      return nil
-    }
-    #expect(handedInput == prepared.reference)
-    #expect(try await library.drawings().entries.count == 1)
-
+    let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches)
+    await #expect(throws: (any Error).self) { try await browser.redrawSizing(for: reopened) }
     let draftEditor = PortraitLineEditModel(base: reopened, sketches: sketches)
     await draftEditor.load()
     let edited = program.strokes[0].id, removed = program.strokes[1].id
@@ -466,13 +455,6 @@ struct DrawingRenderGeometryGateTests {
     #expect(throws: GeometryError.singularTransform) {
       try DrawingSourceOverlay(drawing: singularReopened, input: singularSource)
     }
-    try sketches.selectLoaded(singularReopened)
-    var handedSingularSource = false
-    await browser.redrawSelected(at: newSize) { _ in
-      handedSingularSource = true
-      return nil
-    }
-    #expect(!handedSingularSource && browser.error != nil)
     await sketches.shutdown()
     await library.closeLibrary()
   }

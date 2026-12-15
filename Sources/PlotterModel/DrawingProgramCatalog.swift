@@ -127,6 +127,7 @@ public enum DrawingProgramCatalogError: Error, Equatable, Sendable {
 /// DrawingProgram/LogicalStroke/Polyline primitives; execution never sees a
 /// circle, polygon, or object-specific command.
 public enum DrawingProgramCatalog {
+  @TaskLocal package static var observeDirectCompilation: (@Sendable () -> Void)?
   private static let curveWidth = 96.0
   public static let entries: [DrawingProgramCatalogEntry] = [
     entry(.line, "Line", 100, 100),
@@ -160,6 +161,15 @@ public enum DrawingProgramCatalog {
     style: StrokeStyle,
     tessellation: CurveTessellationPolicy = .catalogDefault
   ) throws -> DrawingProgram {
+    observeDirectCompilation?()
+    return try StrokeCompiler.compile(document(for: id, style: style, tessellation: tessellation))
+  }
+
+  public static func document(
+    for id: DrawingCatalogEntryID,
+    style: StrokeStyle,
+    tessellation: CurveTessellationPolicy = .catalogDefault
+  ) throws -> StrokeDocument {
     let metadata = entry(for: id)
     let paths: [Polyline<FieldSpace>]
     switch id {
@@ -212,11 +222,11 @@ public enum DrawingProgramCatalog {
         ordering: UInt32(index)
       )
     }
-    return try DrawingProgram(
+    return StrokeDocument(
       id: programID,
       fieldExtent: metadata.fieldExtent,
       strokes: strokes,
-      source: DrawingSourceProvenance(
+      source: try DrawingSourceProvenance(
         kind: "built-in-vector-catalog",
         sourceIdentifier: sourceIdentifier
       )

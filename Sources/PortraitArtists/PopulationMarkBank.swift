@@ -39,7 +39,7 @@ package struct PopulationMarkBank: Codable, Sendable {
 
     let sources = PopulationArtist.sources(for: study)
     let requested = Set(sources + (includeContinuations ? [.continuation] : []))
-    var result = existing?.bank.layers.filter { requested.contains($0.key) } ?? [:]
+    var result = existing?.bank.layers.filter { requested.contains($0.key) && inferred[$0.key] == nil } ?? [:]
     let needed = sources.filter { result[$0] == nil }
     if needed.isEmpty && (!includeContinuations || result[.continuation] != nil) {
       layers = result

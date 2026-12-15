@@ -22,21 +22,26 @@ package struct PopulationNativeProducer: DrawingProducing {
     }
   }
 
-  package struct Settings: Sendable {
+  package struct Settings: Codable, Sendable {
     let candidateID: UUID
     let style: StrokeStyle
     let nominalPenWidthMM: Double?
     let provenance: Data
+    let populationSeed: UInt64?
 
-    package init(candidateID: UUID, style: StrokeStyle, nominalPenWidthMM: Double?, provenance: Data) {
+    package init(candidateID: UUID, style: StrokeStyle, nominalPenWidthMM: Double?, provenance: Data,
+      populationSeed: UInt64? = nil) {
       self.candidateID = candidateID
       self.style = style
       self.nominalPenWidthMM = nominalPenWidthMM
       self.provenance = provenance
+      self.populationSeed = populationSeed
     }
   }
 
-  package init() {}
+  private let host: ArtistHost
+
+  package init(host: ArtistHost = .shared) { self.host = host }
 
   package func produce(input: Input, settings: Settings) async throws -> DrawingProduction<FrozenImageInputRecord> {
     try Task.checkCancellation()
@@ -49,8 +54,12 @@ package struct PopulationNativeProducer: DrawingProducing {
     }
     let receipt = try DrawingProducerReceipt(id: "adaptiveplotter.population", version: "1",
       recordJSON: settings.provenance)
-    let program = try Self.program(raster: input.raster, paths: input.paths, style: settings.style,
-      candidateID: settings.candidateID, provenance: settings.provenance)
+    let extent = try Self.fieldExtent(for: input.raster)
+    let request = ArtistRequest(input: try PortraitDrawingImages.artistInput(data: input.source,
+      raster: input.raster, fieldExtent: extent), settings: settings,
+      identity: ArtistIdentity(artist: "adaptiveplotter.population", revision: "1"), seed: settings.populationSeed)
+    let authored = try await host.draw(Selection(raster: input.raster, paths: input.paths), request: request)
+    let program = try authored.requireProgram()
     guard let prepared = try PortraitDrawingImages.input(result: .init(raster: input.raster, program: program),
       data: input.source, photo: input.photo,
       identity: .init(issuer: input.photo.reference.issuer, revision: input.inputID ?? settings.candidateID)) else {
@@ -66,6 +75,28 @@ package struct PopulationNativeProducer: DrawingProducing {
   /// The editor, preview and retained output share one coordinate conversion.
   package static func program(raster: PortraitRaster, paths: [[CGPoint]], style: StrokeStyle,
     candidateID: UUID, provenance: Data) throws -> DrawingProgram {
+    try StrokeCompiler.compile(document(raster: raster, paths: paths, style: style,
+      candidateID: candidateID, provenance: provenance))
+  }
+
+  package static func fieldExtent(for raster: PortraitRaster) throws -> Size2<FieldSpace> {
+    let aspect = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
+    return try Size2(width: 100 * aspect, height: 100)
+  }
+
+  private struct Selection: Artist {
+    let raster: PortraitRaster
+    let paths: [[CGPoint]]
+
+    func draw(_ request: ArtistRequest<Settings>, using context: ArtistContext) async throws -> StrokeDocument {
+      let settings = request.settings
+      return try document(raster: raster, paths: paths, style: settings.style,
+        candidateID: settings.candidateID, provenance: settings.provenance)
+    }
+  }
+
+  private static func document(raster: PortraitRaster, paths: [[CGPoint]], style: StrokeStyle,
+    candidateID: UUID, provenance: Data) throws -> StrokeDocument {
     let receiptDigest = ExchangeDigest.hash(provenance)
     let analysisDigest = ExchangeDigest.hash(Data(raster.provenance.utf8))
     let identifier = "population-v1|candidate=\(candidateID)|analysis=\(analysisDigest)|recipe=\(receiptDigest)"
@@ -88,7 +119,7 @@ package struct PopulationNativeProducer: DrawingProducing {
       return try LogicalStroke(id: StrokeID(PortraitVectorizer.stableID("\(identifier)|stroke=\(index)")),
         path: Polyline(points: points), style: style, ordering: UInt32(index))
     }
-    return try DrawingProgram(id: ProgramID(candidateID), fieldExtent: extent,
+    return try StrokeDocument(id: ProgramID(candidateID), fieldExtent: extent,
       strokes: strokes, source: DrawingSourceProvenance(kind: "portrait", sourceIdentifier: identifier))
   }
 }

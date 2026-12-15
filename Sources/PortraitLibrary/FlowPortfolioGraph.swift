@@ -347,7 +347,8 @@ package struct FlowMaterialSource: Sendable {
       strokeStyle: pen, nominalPenWidthMM: context.profile.nominalWidthMM, materialContext: context)
     let input = PortraitFlowDrawingProducer.Input(data: data, input: parent.input, parent: .present(reference), photo: photo)
     let result = try await PortraitImageAnalyzer().render(.init(data: data, pose: .front, style: .flowEdges,
-      options: analysisOptions, cachedRaster: raster, strokeStyle: pen, vectorOptions: settings.vectorOptions))
+      options: analysisOptions, cachedRaster: raster, strokeStyle: pen, vectorOptions: settings.vectorOptions,
+      inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM))
     return try PortraitFlowDrawingProducer.admit(result: result, input: input, settings: settings, origin: .providedArtifacts)
   }
 }

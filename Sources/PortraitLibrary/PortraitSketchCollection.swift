@@ -24,6 +24,7 @@ package final class PortraitSketchCollection {
   private var selectionRevision: UInt64 = 0
   private var closing = false
   @ObservationIgnored private var inFlight = 0
+  @ObservationIgnored private var redrawCancellation: (@MainActor () -> Void)?
   @ObservationIgnored private var photoMetadataWork: Task<String?, Never>?
   @ObservationIgnored private var drainWaiters: [CheckedContinuation<Void, Never>] = []
   private func admit() throws {
@@ -37,13 +38,20 @@ package final class PortraitSketchCollection {
   package var hasMore: Bool { cursor != nil }
   package var selectionEpoch: UInt64 { selectionRevision }
   package var isClosing: Bool { closing }
+  package func setRedrawCancellation(_ cancel: (@MainActor () -> Void)?) {
+    redrawCancellation = cancel
+  }
+  private func advanceSelection() {
+    selectionRevision &+= 1
+    redrawCancellation?()
+  }
   package func clearSelection() {
-    selectionRevision &+= 1; selected = nil; selectionID = nil
+    advanceSelection(); selected = nil; selectionID = nil
   }
 
   package func selectTemporary(_ drawing: Drawing) {
     guard !closing else { return }
-    selectionRevision &+= 1
+    advanceSelection()
     selectionID = .temporary(UUID()); selected = drawing
   }
   /// Only an already-validated bound value may enter this synchronous path.
@@ -51,12 +59,12 @@ package final class PortraitSketchCollection {
   package func selectLoaded(_ drawing: Drawing) throws {
     guard !closing else { throw DrawingLibraryError.closed }
     guard let reference = drawing.reference else { throw DrawingExchangeError.mismatchedParent }
-    selectionRevision &+= 1
+    advanceSelection()
     selected = drawing; selectionID = .retained(reference)
   }
   package func select(_ reference: DrawingRef) async throws {
     try admit(); defer { finished() }
-    selectionRevision &+= 1
+    advanceSelection()
     let revision = selectionRevision
     let drawing = try await library.drawing(reference)
     guard !closing, revision == selectionRevision, !Task.isCancelled else { throw CancellationError() }
@@ -70,8 +78,16 @@ package final class PortraitSketchCollection {
     return try await library.drawing(receipt.reference)
   }
   package func retainAuthoredStroke(_ drawing: Drawing, intent: DrawingLibraryRetentionIntent) async throws -> Drawing {
+    try await retainBeforeCancellation(drawing, reason: "hand-authored-stroke", intent: intent)
+  }
+  package func retainRedrawnDrawing(_ drawing: Drawing, dependencies: [DrawingRef],
+    intent: DrawingLibraryRetentionIntent) async throws -> Drawing {
     try admit(); defer { finished() }
-    let receipt = try await library.retainUnlessCancelled(drawing, reason: "hand-authored-stroke", intent: intent)
+    return try await library.retainStudioRedraw(drawing, dependencies: dependencies, intent: intent)
+  }
+  private func retainBeforeCancellation(_ drawing: Drawing, reason: String, intent: DrawingLibraryRetentionIntent) async throws -> Drawing {
+    try admit(); defer { finished() }
+    let receipt = try await library.retainUnlessCancelled(drawing, reason: reason, intent: intent)
     return try await library.drawing(receipt.reference)
   }
   package enum StrokeEdit: Sendable {
@@ -273,7 +289,42 @@ package final class PortraitSketchCollection {
     try proof.assertUnchanged()
   }
   package func shutdown() async {
-    closing = true; selectionRevision &+= 1
+    closing = true; advanceSelection()
     if inFlight > 0 { await withCheckedContinuation { drainWaiters.append($0) } }
+  }
+}
+
+private extension DrawingLibrary {
+  func retainStudioRedraw(_ drawing: Drawing, dependencies: [DrawingRef],
+    intent: DrawingLibraryRetentionIntent) throws -> Drawing {
+    try Task.checkCancellation()
+    // Opening reconciles any durable publication already admitted before a
+    // later mutation. A new durable publication requires current dependencies.
+    try open()
+    try Task.checkCancellation()
+    let prepared = try prepareRetention(drawing, reason: "redraw-at-size", intent: intent)
+    if try preparedIntent(prepared.token, requestDigest: prepared.request, database: commonReadDatabase()) == nil {
+      // Private prepared bytes can outlive a failed attempt. Recheck their
+      // exact dependencies in the Library actor before any new publication.
+      do {
+        guard case .present(let inputRef) = drawing.input else { throw DrawingExchangeError.mismatchedParent }
+        for dependency in dependencies {
+          try Task.checkCancellation()
+          guard try self.drawing(dependency).input == .present(inputRef) else {
+            throw DrawingExchangeError.mismatchedParent
+          }
+        }
+        _ = try input(inputRef)
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        discardPending(intent.id)
+        throw DrawingExchangeError.unsupportedFeature("The exact retained Flow lineage or input is unavailable")
+      }
+    }
+    try Task.checkCancellation()
+    // The matching committed intent reconciles its original occurrence.
+    let receipt = try commitRetention(prepared)
+    return try self.drawing(receipt.reference)
   }
 }

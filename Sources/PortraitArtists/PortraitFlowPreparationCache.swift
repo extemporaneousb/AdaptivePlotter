@@ -8,7 +8,6 @@ package actor PortraitFlowPreparationCache {
   private struct Key: Equatable {
     let source: PortraitSourcePreparation.Key
     let options: PortraitAnalysisOptions
-    let photo: PhotoRef?
     let maximumDimension: Int
     let analysisRevision = "portrait-analysis-v2"
   }
@@ -25,8 +24,8 @@ package actor PortraitFlowPreparationCache {
   private var raster: PortraitRaster?
   private var rasterSHA256: String?
   private struct InputBinding {
-    let width: Double
-    let height: Double
+    let photo: PhotoRef
+    let field: Size2<FieldSpace>
     let input: FrozenImageInputRecord
     var retainedByteCount: Int {
       input.assets.reduce(0) { $0 + $1.bytes.count } + input.photo.assets.reduce(0) { $0 + $1.bytes.count }
@@ -62,8 +61,7 @@ package actor PortraitFlowPreparationCache {
     return prepared
   }
 
-  private func prepare(data: Data, extent: PortraitSourceCropExtent?, options: PortraitAnalysisOptions,
-    photo: PhotoRef? = nil)
+  private func prepare(data: Data, extent: PortraitSourceCropExtent?, options: PortraitAnalysisOptions)
     throws -> (PortraitSourcePreparation, PortraitRaster, Key, PortraitRenderTimings, String) {
     try Task.checkCancellation()
     let clock = ContinuousClock(), began = clock.now
@@ -72,7 +70,7 @@ package actor PortraitFlowPreparationCache {
     timings.sourceCacheHit = source?.key == sourceKey
     let prepared = try preparedSource(data: data, extent: extent)
     timings.sourceMS = Self.ms(began.duration(to: clock.now))
-    let nextKey = Key(source: sourceKey, options: options, photo: photo, maximumDimension: 320)
+    let nextKey = Key(source: sourceKey, options: options, maximumDimension: 320)
     let analyzed: PortraitRaster
     if key == nextKey, let raster {
       analyzed = raster; timings.rasterCacheHit = true
@@ -91,19 +89,20 @@ package actor PortraitFlowPreparationCache {
   }
 
   package func analyzedRaster(data: Data, options: PortraitAnalysisOptions,
-    sourcePixelExtent: PortraitSourceCropExtent? = nil, photoReference: PhotoRef? = nil) throws -> PortraitRaster {
-    try prepare(data: data, extent: sourcePixelExtent, options: options, photo: photoReference).1
+    sourcePixelExtent: PortraitSourceCropExtent? = nil) throws -> PortraitRaster {
+    try prepare(data: data, extent: sourcePixelExtent, options: options).1
   }
 
   func render(input: PortraitFlowDrawingProducer.Input,
-    settings: PortraitFlowDrawingProducer.Settings) async throws -> (PortraitRenderResult, String) {
+    settings: PortraitFlowDrawingProducer.Settings, host: ArtistHost) async throws -> (PortraitRenderResult, String) {
     let (prepared, analyzed, requestKey, preparationTimings, rasterDigest) = try prepare(data: input.data,
-      extent: input.sourcePixelExtent, options: settings.analysisOptions, photo: input.photo?.reference)
+      extent: input.sourcePixelExtent, options: settings.analysisOptions)
     // Await may reenter the actor; only the matching key may publish.
-    var result = try await PortraitImageAnalyzer().render(.init(data: input.data,
+    var result = try await PortraitImageAnalyzer(artistHost: host).render(.init(data: input.data,
       pose: .front, style: .flowEdges, options: settings.analysisOptions, cachedRaster: analyzed,
       strokeStyle: settings.strokeStyle, vectorOptions: settings.vectorOptions,
-      sourcePixelExtent: input.sourcePixelExtent, flowWorkspace: workspace, preparedSource: prepared))
+      sourcePixelExtent: input.sourcePixelExtent, flowWorkspace: workspace, preparedSource: prepared,
+      inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM))
     try Task.checkCancellation()
     if key == requestKey, let completed = result.flowWorkspace {
       workspace = completed.retainedByteCount <= workspaceByteLimit ? completed : nil
@@ -121,17 +120,17 @@ package actor PortraitFlowPreparationCache {
     try Task.checkCancellation()
     guard let photo = input.photo else { return nil }
     let requestKey = Key(source: .init(data: input.data, sourcePixelExtent: input.sourcePixelExtent),
-      options: settings.analysisOptions, photo: photo.reference, maximumDimension: 320)
+      options: settings.analysisOptions, maximumDimension: 320)
     let matches = key == requestKey && raster == result.raster
-    if matches, let binding = inputBinding,
-      binding.width == result.program.fieldExtent.width, binding.height == result.program.fieldExtent.height {
+    if matches, let binding = inputBinding, binding.photo == photo.reference,
+      binding.field == result.program.fieldExtent {
       return binding.input
     }
     let frozen = try PortraitDrawingImages.input(result: result, data: input.data, photo: photo,
       identity: .init(issuer: photo.reference.issuer))
     try Task.checkCancellation()
     if matches, let frozen {
-      let binding = InputBinding(width: result.program.fieldExtent.width, height: result.program.fieldExtent.height, input: frozen)
+      let binding = InputBinding(photo: photo.reference, field: result.program.fieldExtent, input: frozen)
       // Count shared assets conservatively and rematerialize oversize inputs.
       inputBinding = binding.retainedByteCount <= 16 * 1_024 * 1_024 ? binding : nil
     }

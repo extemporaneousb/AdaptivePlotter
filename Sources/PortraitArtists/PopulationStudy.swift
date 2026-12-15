@@ -1,4 +1,5 @@
 import Foundation
+import PortraitCore
 
 package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
   case styles, audition, flowVariants, linework, models, restraint, accents
@@ -44,28 +45,58 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
     default: []
     }
   }
+
+  package func modelRuntime(using inference: SwiftSketchInference) async throws -> ExchangeDigest? {
+    guard self == .models else { return nil }
+    guard let identity = try await inference.runtimeIdentity() else {
+      throw SwiftSketchError.unavailable("The Model study has no verified local runtime identity.")
+    }
+    return identity
+  }
 }
 
 extension PortraitLinePool {
-  package func matches(study: PopulationStudy) -> Bool {
-    !isHistorical && Set(order) == Set(PopulationArtist.sources(for: study) + [.continuation])
+  package func matches(study: PopulationStudy, runtime: ExchangeDigest?) -> Bool {
+    !isHistorical && (study != .models || hasCurrentModelBank(runtime))
+      && Set(order) == Set(PopulationArtist.sources(for: study) + [.continuation])
+  }
+
+  private func hasCurrentModelBank(_ runtime: ExchangeDigest?) -> Bool {
+    runtime != nil && swiftSketchReceipt?.runtimeIdentity == runtime
   }
 
   /// Only the registered adapters can invoke an external model. Cache hits,
   /// including downgrades from a larger study, require no new inference.
   package static func prepare(raster: PortraitRaster, width: Double, study: PopulationStudy,
-    extending previous: Self?) async throws -> Self {
+    extending previous: Self?, source: Data? = nil, host: ArtistHost = .shared,
+    temporaryParent: URL? = nil, inference: SwiftSketchInference = .shared) async throws -> Self {
     try Task.checkCancellation()
     let cached = previous.flatMap { $0.fieldWidth == width && $0.raster == raster ? $0 : nil }
-    if let cached, cached.matches(study: study) { return cached }
+    // A fresh bank with no reusable model marks relies on the inference
+    // service's initial and terminal checks.
+    let runtime = cached?.swiftSketchReceipt?.runtimeIdentity == nil
+      ? nil : try await study.modelRuntime(using: inference)
+    if let cached, cached.matches(study: study, runtime: runtime) { return cached }
+    let replaceModel = cached?.hasCurrentModelBank(runtime) != true
     var paths = [PopulationArtist: [[CGPoint]]]()
-    for artist in PopulationArtist.sources(for: study) where cached?.bank.layers[artist] == nil {
+    var swiftSketchReceipt: SwiftSketchInference.Receipt?
+    for artist in PopulationArtist.sources(for: study)
+      where cached?.bank.layers[artist] == nil || (artist == .swiftSketch && replaceModel) {
       guard artist.input != .face || raster.faceBounds != nil else { throw PopulationError.noFace }
       if case .prediction(let infer) = artist.renderer {
         try Task.checkCancellation()
-        paths[artist] = try await infer(raster, width)
+        let prediction = try await infer(raster, width, source, host, temporaryParent, inference)
+        paths[artist] = prediction.paths
+        if artist == .swiftSketch {
+          guard let actualRuntime = prediction.receipt.runtimeIdentity,
+            runtime == nil || actualRuntime == runtime else {
+            throw SwiftSketchError.unavailable("The installed SwiftSketch runtime changed while preparing the Model study. Retry the study.")
+          }
+          swiftSketchReceipt = prediction.receipt
+        }
       }
     }
-    return try Self(raster: raster, width: width, study: study, extending: cached, inferred: paths)
+    return try Self(raster: raster, width: width, study: study, extending: cached, inferred: paths,
+      swiftSketchReceipt: swiftSketchReceipt)
   }
 }

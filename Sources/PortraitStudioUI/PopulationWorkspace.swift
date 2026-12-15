@@ -396,7 +396,8 @@ extension PortraitAuthoringModel {
       let prepared = try await PopulationNativeDrawing.prepare(in: store.library, photo: record.summary.photo,
         source: data, raster: record.pool.raster, paths: paths,
         style: style, nominalPenWidthMM: width, title: member.name,
-        provenance: record.provenance(member), candidateID: member.id, inputID: record.summary.root)
+        provenance: record.provenance(member), candidateID: member.id, inputID: record.summary.root,
+        populationSeed: record.search.seed)
       let next = try await store.retainPopulationMember(member.id, prepared: prepared,
         eventID: eventID, eventDate: eventDate, in: record)
       self.population.retentionRevision &+= 1

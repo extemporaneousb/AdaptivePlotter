@@ -74,15 +74,34 @@ machine calibration, execution and physical evidence.
 
 `Drawing` owns immutable Drawing, Photo and ImageInput records, their reference
 types and the Drawing Exchange codecs. It depends on `PlotterModel` for geometry
-and value types. `PortraitCore` re-exports Drawing and retains the portrait-specific
-SwiftSketch protocol. Camera frame values and image conversion live in `PlotterModel`,
-so artists can consume pixels without importing a camera driver or a controller.
+and value types. `Drawing.ArtistHost` invokes typed asynchronous artists, applies
+request and available target budgets, and gives artists bounded feedback from
+`PlotterModel.StrokeCompiler`. Native artists construct a `StrokeDocument`
+directly. The host reuses identical compiler output across feedback and final
+acceptance. It returns input, settings, model and seed provenance separately
+from the compiled document and retains typed failure provenance if an artist
+ends before returning a document. Image geometry identifies oriented crop
+coordinates and the separate raw encoded pixel transform used by Drawing Exchange. `PortraitCore` re-exports Drawing and retains the
+portrait-specific SwiftSketch worker protocol. Camera frame values and image
+conversion live in `PlotterModel`, so artists can consume pixels without
+importing a camera driver or a controller. Compiler
+work is pure for an identical typed document. A live identical waiter can join
+before the actor clears earlier canceled waiters. Only a live waiter can adopt
+the completed result for reuse. SwiftSketch owns a separate process slot and
+requires continuing demand plus a verified current runtime.
 
 `PortraitArtists` owns the Flow Edge renderer, `FlowArtistRecipe`, `FlowArtistFeatures`,
 `FlowArtistTraining` and immutable `FlowArtistCheckpoint` contracts. The model has
 an image-conditioned drawing-preference head and contextual whole-stroke deletion
 head. Fitting depends on model-owned observation DTOs, not on library or UI types,
-so there is no reverse dependency from Artists into Library.
+so there is no reverse dependency from Artists into Library. Flow and the other
+native portrait renderers pass a bound raster and its source geometry to the
+host. Flow holds bounded source decode, crop evidence and mark workspaces
+independently. The pinned local SwiftSketch adapter authors crop-space strokes
+from raw model curves. Population and Evolution compose normalized marks
+before their selected output passes the same compiler. Procedural catalog
+entries build typed documents in `PlotterModel`; their Drawing producer also
+uses the host.
 
 `DrawingLibrary` owns the common concrete actor, strict schema-12 SQLite catalog,
 writer lease, transactional metadata and immutable `objects/sha256` assets. It

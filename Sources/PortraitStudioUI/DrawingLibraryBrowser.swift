@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import DrawingLibrary
 import PlotterModel
+import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 import SwiftUI
@@ -21,16 +22,15 @@ package struct DrawingBrowserHandoffRequest {
 }
 package typealias DrawingBrowserHandoff = @MainActor (Drawing, DrawingBrowserHandoffRequest) async -> String?
 
-/// Source selection and requested physical dimensions for a future artist host.
-@MainActor
-package struct DrawingRedrawAtSizeRequest {
-  package let drawing: DrawingRef
-  package let input: FrozenImageInputRecord
-  package let intendedSize: Size2<MachineSpace>
-  fileprivate let current: @MainActor () -> Bool
-  package var isCurrent: Bool { current() }
+package struct DrawingRedrawSizing: Sendable {
+  let field: Size2<FieldSpace>
+  package let initialHeight: Double
+  package let hasWidthEvidence: Bool
+
+  package func size(atHeight height: Double) -> Size2<MachineSpace>? {
+    try? Size2(width: height * field.width / field.height, height: height)
+  }
 }
-package typealias DrawingBrowserRedraw = @MainActor (DrawingRedrawAtSizeRequest) async -> String?
 
 @Observable @MainActor
 package final class DrawingLibraryBrowserModel {
@@ -38,6 +38,19 @@ package final class DrawingLibraryBrowserModel {
   package private(set) var editor: PortraitLineEditModel?
   package private(set) var strokeDraft: StrokeAuthoringDraft?
   package private(set) var isBusy = false
+  package private(set) var redrawPhase: RedrawPhase?
+  package enum RedrawPhase { case verifyingAndGenerating, retaining }
+  private struct PendingRedraw {
+    let parent: DrawingRef
+    let size: Size2<MachineSpace>
+    let intent: DrawingLibraryRetentionIntent
+    let drawing: Drawing
+    let dependencies: [DrawingRef]
+  }
+  private let redrawProducer: PortraitFlowDrawingProducer?
+  @ObservationIgnored private var redrawTask: Task<Void, Never>?
+  @ObservationIgnored private var redrawOperation: UUID?
+  @ObservationIgnored private var pendingRedraw: PendingRedraw?
   package private(set) var isClosed = false
   package private(set) var error: String?
   private var editedNames: [DrawingRef: String] = [:]
@@ -52,7 +65,16 @@ package final class DrawingLibraryBrowserModel {
   @ObservationIgnored private var requestRevision: UInt64 = 0
   @ObservationIgnored private var selectionTask: Task<Void, Never>?
   @ObservationIgnored private var strokeTask: Task<Void, Never>?
-  package init(sketches: PortraitSketchCollection) { self.sketches = sketches }
+  package init(sketches: PortraitSketchCollection) {
+    self.sketches = sketches; redrawProducer = nil
+  }
+  private init(sketches: PortraitSketchCollection, redrawProducer: PortraitFlowDrawingProducer) {
+    self.sketches = sketches; self.redrawProducer = redrawProducer
+  }
+  package static func portraitStudio(sketches: PortraitSketchCollection,
+    redrawProducer: PortraitFlowDrawingProducer = .init()) -> DrawingLibraryBrowserModel {
+    .init(sketches: sketches, redrawProducer: redrawProducer)
+  }
   private func current(_ revision: UInt64) -> Bool { !isClosed && !sketches.isClosing && revision == requestRevision }
   package func load() async {
     guard !isClosed else { return }
@@ -61,6 +83,7 @@ package final class DrawingLibraryBrowserModel {
   }
   package func restore(_ route: DrawingLibraryRoute, loadBrowseEntries: Bool = true, isStillCurrent: @escaping @MainActor () -> Bool = { true }) async {
     guard !isClosed, !sketches.isClosing, !Task.isCancelled, isStillCurrent() else { return }
+    cancelRedraw()
     let selected = route.drawing
     requestRevision &+= 1; let revision = requestRevision
     selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring(); sketches.clearSelection(); sketches.invalidateBrowse()
@@ -84,6 +107,7 @@ package final class DrawingLibraryBrowserModel {
     } catch { if current(revision), isStillCurrent(), !Task.isCancelled { self.error = error.localizedDescription } }
   }
   @discardableResult package func select(_ reference: DrawingRef?) -> Task<Void, Never> {
+    cancelRedraw()
     requestRevision &+= 1
     let revision = requestRevision
     selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring()
@@ -131,6 +155,7 @@ package final class DrawingLibraryBrowserModel {
   }
   package func dismissEditor() { editor?.close(); editor = nil }
   package func close() {
+    cancelRedraw()
     isClosed = true; requestRevision &+= 1
     selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring(); isBusy = false
   }
@@ -157,27 +182,145 @@ package final class DrawingLibraryBrowserModel {
     let failure = await handoff(request.drawing, request)
     if request.isCurrent { error = failure }
   }
-  package func redrawSelected(at size: Size2<MachineSpace>, using handoff: DrawingBrowserRedraw) async {
+  package func redrawSizing(for drawing: Drawing) async throws -> DrawingRedrawSizing {
+    guard redrawProducer != nil else { throw RedrawUnavailable.studioOnly }
+    let lineage = try await redrawLineage(from: drawing)
+    let recipe = lineage.last ?? drawing
+    return .init(field: recipe.program.fieldExtent,
+      initialHeight: drawing.units.intendedPhysicalFieldMM?.height ?? 100,
+      hasWidthEvidence: PortraitFlowDrawingProducer.hasRedrawWidthEvidence(recipe))
+  }
+
+  @discardableResult package func redrawSelected(_ ref: DrawingRef, at size: Size2<MachineSpace>,
+    route: Binding<DrawingLibraryRoute>) -> Task<Void, Never>? {
+    let opening = route.wrappedValue
     guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, strokeDraft == nil,
-      let drawing = sketches.selected, let ref = drawing.reference,
-      PortraitLineEditModel.canShowSource(drawing), case .present(let inputRef) = drawing.input else { return }
-    requestRevision &+= 1
-    let revision = requestRevision
-    let epoch = sketches.selectionEpoch
-    let isCurrent: @MainActor () -> Bool = { [weak self] in
-      guard let self else { return false }
-      return self.current(revision) && self.sketches.selectionEpoch == epoch && !Task.isCancelled
-    }
+      let redrawProducer, sketches.selected?.reference == ref,
+      opening.drawing == ref else { return nil }
+    if let pendingRedraw, pendingRedraw.parent != ref || pendingRedraw.size != size { cancelRedraw() }
+    let selection = sketches.selectionEpoch
+    let operation = UUID()
+    redrawOperation = operation
+    redrawPhase = pendingRedraw == nil ? .verifyingAndGenerating : .retaining
     isBusy = true
-    defer { if current(revision) { isBusy = false } }
-    do {
-      let input = try await sketches.library.input(inputRef)
-      guard isCurrent() else { return }
-      _ = try DrawingSourceProjection(drawing: drawing, input: input)
-      let failure = await handoff(.init(drawing: ref, input: input, intendedSize: size, current: isCurrent))
-      if isCurrent() { error = failure }
-    } catch {
-      if isCurrent() { self.error = error.localizedDescription }
+    error = nil
+    sketches.setRedrawCancellation { [weak self] in self?.cancelRedraw() }
+    let task = Task { [weak self] in
+      guard let self else { return }
+      @MainActor func checkCurrent() throws {
+        guard self.redrawOperation == operation, !self.isClosed, !self.sketches.isClosing,
+          self.sketches.selectionEpoch == selection, self.sketches.selected?.reference == ref,
+          route.wrappedValue == opening, !Task.isCancelled else { throw CancellationError() }
+      }
+      defer {
+        if self.redrawOperation == operation {
+          if (try? checkCurrent()) == nil { self.cancelRedraw() }
+          else { self.finishRedraw() }
+        }
+      }
+      do {
+        try checkCurrent()
+        let pending: PendingRedraw
+        if let prepared = self.pendingRedraw { pending = prepared }
+        else {
+          let exact = try await self.sketches.library.drawing(ref)
+          try checkCurrent()
+          guard exact.reference == ref else { throw RedrawUnavailable.lineage }
+          let lineage = try await self.redrawLineage(from: exact, checkCurrent: checkCurrent)
+          try checkCurrent()
+          guard case .present(let inputRef) = exact.input else { throw RedrawUnavailable.source }
+          let input: FrozenImageInputRecord
+          do { input = try await self.sketches.library.input(inputRef) }
+          catch { throw RedrawUnavailable.source }
+          try checkCurrent()
+          if let photo = opening.photo, input.photo.reference != photo { throw RedrawUnavailable.source }
+          let library = self.sketches.library
+          let produced = try await redrawProducer.redraw(parent: exact, recipeLineage: lineage,
+            retainedInput: input, size: size, loadDrawing: { try await library.drawing($0) })
+          try checkCurrent()
+          pending = .init(parent: ref, size: size, intent: .init(), drawing: produced.drawing,
+            dependencies: produced.dependencies)
+          self.pendingRedraw = pending
+        }
+        self.redrawPhase = .retaining
+        let retained = try await self.sketches.retainRedrawnDrawing(pending.drawing,
+          dependencies: pending.dependencies, intent: pending.intent)
+        try checkCurrent()
+        guard let child = retained.reference else { throw RedrawUnavailable.lineage }
+        self.pendingRedraw = nil
+        if opening.activeCollection != .children {
+          await self.sketches.load()
+          try checkCurrent()
+        }
+        var destination = opening
+        destination.drawing = child
+        if opening.activeCollection == .children { destination.branchParent = ref }
+        self.finishRedraw()
+        try self.sketches.selectLoaded(retained)
+        route.wrappedValue = destination
+      } catch is CancellationError {
+        // A Library commit already admitted on its actor can finish. A
+        // cancelled request never publishes that result as current selection.
+      } catch {
+        if (try? checkCurrent()) != nil { self.error = Self.redrawMessage(for: error) }
+      }
+    }
+    redrawTask = task
+    return task
+  }
+
+  package func cancelRedraw() {
+    guard redrawTask != nil || pendingRedraw != nil else { return }
+    let settling = redrawTask
+    settling?.cancel()
+    if let pendingRedraw { sketches.discardRetentionPreparations([pendingRedraw.intent.id], after: settling) }
+    pendingRedraw = nil
+    finishRedraw()
+  }
+
+  private func finishRedraw() {
+    redrawOperation = nil
+    redrawTask = nil
+    if redrawPhase != nil { isBusy = false }
+    redrawPhase = nil
+    if pendingRedraw == nil { sketches.setRedrawCancellation(nil) }
+  }
+
+  private func redrawLineage(from drawing: Drawing,
+    checkCurrent: @MainActor () throws -> Void = { try Task.checkCancellation() }) async throws -> [Drawing] {
+    guard case .present = drawing.input else { throw RedrawUnavailable.source }
+    var recipe = drawing
+    var lineage: [Drawing] = []
+    while !PortraitFlowDrawingProducer.supportsRedraw(recipe) {
+      try checkCurrent()
+      guard PortraitFlowDrawingProducer.isRedrawLineageEdit(recipe) else { throw RedrawUnavailable.artist }
+      guard lineage.count < 64, case .present(let parentRef) = recipe.parent else { throw RedrawUnavailable.lineage }
+      do { recipe = try await sketches.library.drawing(parentRef) }
+      catch { throw RedrawUnavailable.lineage }
+      try checkCurrent()
+      guard recipe.reference == parentRef, recipe.input == drawing.input else { throw RedrawUnavailable.lineage }
+      lineage.append(recipe)
+    }
+    return lineage
+  }
+
+  fileprivate static func redrawMessage(for error: any Error) -> String {
+    switch error {
+    case DrawingExchangeError.unsupportedFeature(let reason), DrawingExchangeError.digestMismatch(let reason):
+      "Redraw unavailable. \(reason)."
+    default: error.localizedDescription
+    }
+  }
+
+  private enum RedrawUnavailable: LocalizedError {
+    case studioOnly, source, artist, lineage
+    var errorDescription: String? {
+      switch self {
+      case .studioOnly: "Redraw at Size is available in Portrait Studio."
+      case .source: "Redraw requires an accessible retained photo and exact crop."
+      case .artist: "This drawing has no supported Flow recipe for redraw."
+      case .lineage: "The exact retained Flow lineage is unavailable."
+      }
     }
   }
 
@@ -359,7 +502,6 @@ package final class DrawingLibraryBrowserModel {
 package struct DrawingLibraryBrowser: View {
   package let sketches: PortraitSketchCollection
   package let handoff: DrawingBrowserHandoff?
-  private let redraw: DrawingBrowserRedraw?
   @Environment(\.drawingPresentationPolicy) private var presentationPolicy
   @Binding private var route: DrawingLibraryRoute
   private let openStudio: (PhotoRef) async -> String?
@@ -385,9 +527,8 @@ package struct DrawingLibraryBrowser: View {
   package init(sketches: PortraitSketchCollection, close: @escaping () -> Void, handoff: DrawingBrowserHandoff? = nil,
     route: Binding<DrawingLibraryRoute> = .constant(.init()), openStudio: @escaping (PhotoRef) async -> String? = { _ in nil },
     review: @escaping (Drawing) -> AnyView = { _ in AnyView(EmptyView()) },
-    model: DrawingLibraryBrowserModel? = nil, embedded: Bool = false, detailOnly: Bool = false, browsedDrawing: DrawingLibraryEntry? = nil,
-    redraw: DrawingBrowserRedraw? = nil) {
-    self.sketches = sketches; self.close = close; self.handoff = handoff; self.redraw = redraw
+    model: DrawingLibraryBrowserModel? = nil, embedded: Bool = false, detailOnly: Bool = false, browsedDrawing: DrawingLibraryEntry? = nil) {
+    self.sketches = sketches; self.close = close; self.handoff = handoff
     _route = route; self.openStudio = openStudio; self.review = review
     self.embedded = embedded; self.detailOnly = detailOnly; self.browsedDrawing = browsedDrawing
     _model = State(initialValue: model ?? DrawingLibraryBrowserModel(sketches: sketches))
@@ -478,10 +619,7 @@ package struct DrawingLibraryBrowser: View {
                   Text("Use Size in AdaptivePlotter to reprepare these exact strokes.")
                     .font(.caption).foregroundStyle(.secondary)
                 }
-                LibraryDrawingRedrawControls(eligible: PortraitLineEditModel.canShowSource(drawing),
-                  nominalSize: drawing.units.intendedPhysicalFieldMM, redraw: redraw.map { handoff in
-                    { size in await model.redrawSelected(at: size, using: handoff) }
-                  }).id(ref)
+                LibraryDrawingRedrawControls(drawing: drawing, model: model, route: $route).id(ref)
               }
               HStack {
                 Button("Edit") { _ = model.beginEdit() }.accessibilityIdentifier("drawing.library.edit").disabled(!PortraitLineEditModel.supports(drawing))
@@ -540,7 +678,13 @@ package struct DrawingLibraryBrowser: View {
           } else { Text("Select a drawing.").foregroundStyle(.secondary) }
         }.padding() }
       } }
-      if model.isBusy { ProgressView().controlSize(.small) }
+      if let phase = model.redrawPhase {
+        HStack {
+          ProgressView().controlSize(.small)
+          Text(phase == .verifyingAndGenerating ? "Verifying recipe and redrawing…" : "Saving redraw…")
+          Button("Cancel") { model.cancelRedraw() }.accessibilityIdentifier("drawing.library.redraw.cancel")
+        }
+      } else if model.isBusy { ProgressView().controlSize(.small) }
       if let error = model.error { Text(error).foregroundStyle(.red) }
       else if let error = sketches.error { Text("Library unavailable: " + error).foregroundStyle(.red) }
     }.padding().frame(minWidth: detailOnly ? 420 : 760, minHeight: 500).accessibilityIdentifier("drawing.library.browser")
@@ -551,6 +695,7 @@ package struct DrawingLibraryBrowser: View {
       }
       .onChange(of: sketches.selected?.reference) { _, ref in if !detailOnly, let ref { route.drawing = ref } }
       .onDisappear {
+        model.cancelRedraw()
         strokeExportTask?.cancel()
         activePanel?.cancel(nil)
         if !embedded { model.close() }
@@ -647,33 +792,52 @@ private struct LibraryDrawingRevisionPreview: View {
 }
 
 private struct LibraryDrawingRedrawControls: View {
-  let eligible: Bool
-  let redraw: (@MainActor (Size2<MachineSpace>) async -> Void)?
-  @State private var width: Double
-  @State private var height: Double
-
-  init(eligible: Bool, nominalSize: Size2<FieldSpace>?, redraw: (@MainActor (Size2<MachineSpace>) async -> Void)?) {
-    self.eligible = eligible
-    self.redraw = redraw
-    _width = State(initialValue: nominalSize?.width ?? 0)
-    _height = State(initialValue: nominalSize?.height ?? 0)
-  }
+  let drawing: Drawing
+  let model: DrawingLibraryBrowserModel
+  @Binding var route: DrawingLibraryRoute
+  @State private var sizing: DrawingRedrawSizing?
+  @State private var unavailable: String?
+  @State private var height: Double?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      if let redraw, eligible {
+      if let sizing {
+        let size = height.flatMap { sizing.size(atHeight: $0) }
         HStack {
-          TextField("Width (mm)", value: $width, format: .number)
           TextField("Height (mm)", value: $height, format: .number)
+            .accessibilityIdentifier("drawing.library.redraw.height")
+          if let size {
+            Text("Width: \(size.width, format: .number.precision(.fractionLength(0...2))) mm")
+              .fixedSize()
+          }
         }
-        let size = try? Size2<MachineSpace>(width: width, height: height)
-        Button("Redraw at Size") { if let size { Task { await redraw(size) } } }.disabled(size == nil)
-        Text("Use the retained crop to generate new artwork for these dimensions.")
+        Button("Redraw at Size") {
+          if let reference = drawing.reference, let size { model.redrawSelected(reference, at: size, route: $route) }
+        }.disabled(size == nil).accessibilityIdentifier("drawing.library.redraw")
+        Text("Generate artwork for the intended size. Plotter checks the actual target separately.")
           .font(.caption).foregroundStyle(.secondary)
+        if !sizing.hasWidthEvidence {
+          Text("No pen width is available for this redraw. Flow may generate the same stroke geometry.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
       } else {
-        Button("Redraw at Size") {}.disabled(true)
-        Text(eligible ? "Requires an artist that accepts the requested size." : "Exact retained photo crop unavailable.")
-          .font(.caption).foregroundStyle(.secondary)
+        Button("Redraw at Size") {}.disabled(true).accessibilityIdentifier("drawing.library.redraw")
+        Text(unavailable ?? "Checking the retained Flow recipe…").font(.caption).foregroundStyle(.secondary)
+      }
+    }
+    .task(id: route.drawing) {
+      let reference = drawing.reference
+      @MainActor func isCurrent() -> Bool {
+        !Task.isCancelled && route.drawing == reference && model.sketches.selected?.reference == reference
+      }
+      guard isCurrent() else { return }
+      do {
+        let value = try await model.redrawSizing(for: drawing)
+        guard isCurrent() else { return }
+        sizing = value
+        height = value.initialHeight
+      } catch {
+        if isCurrent() { unavailable = DrawingLibraryBrowserModel.redrawMessage(for: error) }
       }
     }
   }
