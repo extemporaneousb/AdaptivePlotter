@@ -1,6 +1,7 @@
 import Foundation
 import DrawingLibrary
 import PortraitCore
+import PlotterModel
 
 public struct DrawingDestinationDelivery: Codable, Equatable, Sendable {
   public let id: UUID
@@ -18,6 +19,8 @@ public struct DrawingDestinationResponse: Codable, Equatable, Sendable {
   public let engine: UUID
   public let digest: ExchangeDigest
   public let reply: DrawingDestinationReply
+  public let authoringTarget: DrawingDestinationAuthoringTarget?
+  public let authoringTargetDigest: ExchangeDigest?
 }
 /// Each side writes only its own subtree. File names are derived exclusively
 /// from typed identities; document URLs are carrier inputs, never execution commands.
@@ -56,11 +59,13 @@ public struct DrawingDestinationPreparationRecovery: Sendable {
 @MainActor public final class DrawingDestinationFileServer {
   private let service: DrawingDestination
   private let library: DrawingLibrary
+  private let observedTarget: @MainActor (DrawingPreparedTicket) -> (DrawingTarget, DrawingPlacement)?
   public let root: URL
   private var closing = false
   private var tail: Task<URL, Error>?
-  public init(service: DrawingDestination, library: DrawingLibrary, root: URL = DrawingDestinationFiles.defaultRoot) {
-    self.service = service; self.library = library; self.root = root
+  public init(service: DrawingDestination, library: DrawingLibrary, root: URL = DrawingDestinationFiles.defaultRoot,
+    observedTarget: @escaping @MainActor (DrawingPreparedTicket) -> (DrawingTarget, DrawingPlacement)? = { _ in nil }) {
+    self.service = service; self.library = library; self.root = root; self.observedTarget = observedTarget
   }
   public func closeAdmission() { closing = true }
   public func close() async { closeAdmission(); _ = try? await tail?.value }
@@ -107,12 +112,39 @@ public struct DrawingDestinationPreparationRecovery: Sendable {
       }
     }
     let reply = try await service.handle(delivery.request)
-    let response = DrawingDestinationResponse(delivery: delivery.id, client: delivery.client, engine: description.engine, digest: digest, reply: reply)
+    let authoringTarget = await authoringObservation(for: delivery, digest: digest, reply: reply, engine: description.engine)
+    var response = DrawingDestinationResponse(delivery: delivery.id, client: delivery.client, engine: description.engine,
+      digest: digest, reply: reply, authoringTarget: authoringTarget, authoringTargetDigest: try authoringTarget?.evidenceDigest())
+    var payload = try DrawingArtifactCoding.encoder().encode(response)
+    if authoringTarget != nil, payload.count > DrawingDestinationFiles.maximumControlBytes {
+      response = .init(delivery: delivery.id, client: delivery.client, engine: description.engine, digest: digest,
+        reply: reply, authoringTarget: nil, authoringTargetDigest: nil)
+      payload = try DrawingArtifactCoding.encoder().encode(response)
+    }
     try await library.commitRecords([.init(kind: kind, id: delivery.id,
-      payload: try DrawingArtifactCoding.encoder().encode(response))])
+      payload: payload)])
     try DrawingDestinationFiles.publish(response, to: destination)
     return destination
   }
+  private func authoringObservation(for delivery: DrawingDestinationDelivery, digest: ExchangeDigest,
+    reply: DrawingDestinationReply, engine: UUID) async -> DrawingDestinationAuthoringTarget? {
+    guard case .prepare(let ref) = delivery.request, case .prepared(let ticket) = reply,
+      ticket.facts.drawing == ref, ticket.facts.destination == engine, ticket.authoringTargetDigest != nil,
+      ticket.facts.plan.byteLength <= DrawingDestinationAuthoringTarget.maximumPlanBytes else { return nil }
+    do {
+      let options = try await library.asset(ticket.facts.options.object, maximumBytes: DrawingDestinationAuthoringTarget.maximumOptionsBytes)
+      let exact = try await library.drawingWithSelectedFiles(ref)
+      let path = "data/drawings/\(ref.issuer.uuidString.lowercased())/\(ref.revision.uuidString.lowercased())/drawing.json"
+      let source = try exact.files.record(at: path, maximumBytes: DrawingDestinationAuthoringTarget.maximumDrawingBytes)
+      let programDigest = try DrawingDestinationAuthoringTarget.sourceProgramAsset(in: source, reference: ref)
+      let program = try exact.files.record(programDigest, maximumBytes: DrawingDestinationAuthoringTarget.maximumSourceProgramBytes)
+      guard let (target, placement) = observedTarget(ticket), exact.drawing.program.fieldExtent == target.field else { return nil }
+      return try .init(delivery: delivery.id, client: delivery.client, requestDigest: digest, ticket: ticket,
+        sourceField: exact.drawing.program.fieldExtent, placement: placement, optionsBytes: options, drawingBytes: source,
+        sourceProgramBytes: program, target: target)
+    } catch { return nil }
+  }
+
   /// Recovery is intentionally Prepare-only. A durable control file is never
   /// authority to submit merely because the engine was relaunched. Previously
   /// processed refusals are republished as transport receipts without replaying
@@ -212,22 +244,40 @@ public struct DrawingDestinationPreparationRecovery: Sendable {
   /// Observe only responses whose engine/client/delivery/digest all match.
   /// Retiring transport work never erases the engine's durable request/job facts.
   public func acknowledge(_ delivery: DrawingDestinationDelivery, engine: UUID) async throws -> DrawingDestinationReply? {
-    guard let reply = try response(for: delivery, engine: engine) else { return nil }
+    try await acknowledgeResponse(delivery, engine: engine)?.reply
+  }
+  private func acknowledgeResponse(_ delivery: DrawingDestinationDelivery, engine: UUID) async throws -> DrawingDestinationResponse? {
+    guard let response = try correlatedResponse(for: delivery, engine: engine) else { return nil }
+    let acknowledged: DrawingDestinationResponse
+    if let observation = response.authoringTarget {
+      if let drawing = try? await library.drawing(observation.drawing) {
+        guard drawing.program.fieldExtent == observation.target.field else { throw DrawingDestinationRefusal.invalidDelivery }
+        acknowledged = response
+      } else {
+        // Deleting local artwork while Prepare is pending can simply remove its
+        // optional authoring context. The destination's exact reply still settles.
+        acknowledged = .init(delivery: response.delivery, client: response.client, engine: response.engine,
+          digest: response.digest, reply: response.reply, authoringTarget: nil, authoringTargetDigest: nil)
+      }
+    } else { acknowledged = response }
     try await library.commitRecords([], removing: [.init(kind: pendingKind, id: delivery.id)])
     let request = DrawingDestinationFiles.requestURL(root: root, client: delivery.client, delivery: delivery.id)
     try? FileManager.default.removeItem(at: request)
     if let carrier = delivery.authoredCarrier { try? FileManager.default.removeItem(at: carrier) }
-    return reply
+    return acknowledged
   }
   @discardableResult public func recoverPending() async throws -> [DrawingDestinationReply] {
-    var replies: [DrawingDestinationReply] = []
+    try await recoverPendingResponses().map(\.reply)
+  }
+  public func recoverPendingResponses() async throws -> [DrawingDestinationResponse] {
+    var replies: [DrawingDestinationResponse] = []
     let deliveries = try await pending()
     let engines = (try? FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("engines"), includingPropertiesForKeys: nil)) ?? []
     for delivery in deliveries {
       var observed = false
       for directory in engines {
         guard let engine = UUID(uuidString: directory.lastPathComponent) else { continue }
-        if let reply = try await acknowledge(delivery, engine: engine) { replies.append(reply); observed = true; break }
+        if let response = try await acknowledgeResponse(delivery, engine: engine) { replies.append(response); observed = true; break }
       }
       if !observed {
         if case .prepare(let ref) = delivery.request, let carrier = delivery.authoredCarrier,
@@ -241,11 +291,23 @@ public struct DrawingDestinationPreparationRecovery: Sendable {
     return replies
   }
   public func response(for delivery: DrawingDestinationDelivery, engine: UUID) throws -> DrawingDestinationReply? {
+    try correlatedResponse(for: delivery, engine: engine)?.reply
+  }
+  private func correlatedResponse(for delivery: DrawingDestinationDelivery, engine: UUID) throws -> DrawingDestinationResponse? {
     let url = DrawingDestinationFiles.responseURL(root: root, engine: engine, client: delivery.client, delivery: delivery.id)
     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
     let response = try DrawingDestinationFiles.read(DrawingDestinationResponse.self, from: url)
     guard response.delivery == delivery.id, response.client == delivery.client, response.engine == engine,
-      response.digest == .hash(try DrawingArtifactCoding.encoder().encode(delivery)) else { throw DrawingDestinationRefusal.invalidDelivery }
-    return response.reply
+      delivery.engine == nil || delivery.engine == engine,
+      response.digest == .hash(try DrawingArtifactCoding.encoder().encode(delivery)),
+      try response.authoringTarget.map({
+        guard case .prepare(let reference) = delivery.request, case .prepared(let ticket) = response.reply else { return false }
+        return try $0.matches(drawing: reference, delivery: delivery.id, client: delivery.client, engine: engine,
+          requestDigest: response.digest, ticket: ticket)
+      }) ?? true,
+      try response.authoringTarget?.evidenceDigest() == response.authoringTargetDigest else {
+      throw DrawingDestinationRefusal.invalidDelivery
+    }
+    return response
   }
 }

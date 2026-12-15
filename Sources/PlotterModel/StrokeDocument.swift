@@ -102,6 +102,7 @@ public struct StrokeDiagnostic: Error, LocalizedError, Equatable, Sendable {
     case unsupportedVersion
     case expectedField
     case invalidField
+    case mismatchedField
     case fieldLimit
     case missingNumber
     case invalidNumber
@@ -126,6 +127,7 @@ public struct StrokeDiagnostic: Error, LocalizedError, Equatable, Sendable {
       case .unsupportedVersion: "Stroke supports only VERSION 1."
       case .expectedField: "Expected one FIELD width height line before the strokes."
       case .invalidField: "Field width and height must be positive."
+      case .mismatchedField: "The Stroke field does not match the requested dimensions."
       case .fieldLimit: "Stroke text field dimensions must be between 1e-9 and 1e9 field units."
       case .missingNumber: "Expected a decimal number."
       case .invalidNumber: "Expected a finite, representable decimal number."
@@ -151,7 +153,7 @@ public struct StrokeDiagnostic: Error, LocalizedError, Equatable, Sendable {
   public let strokeID: StrokeID?
   public let pointIndex: Int?
 
-  init(
+  package init(
     _ code: Code, location: StrokeSourceLocation? = nil, strokeID: StrokeID? = nil,
     pointIndex: Int? = nil
   ) {

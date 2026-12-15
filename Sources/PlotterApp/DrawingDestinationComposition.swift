@@ -17,7 +17,7 @@ import PlotterModel
         let drawing = try await library.drawing(ref)
         guard isStillCurrent(), await application.projectDrawing(drawing, isStillCurrent: isStillCurrent) == nil else { return nil }
         if application.canShowUnplacedDrawing(ref) { return .referencePreview(ref) }
-        return try application.preparedDestinationDrawing(ref, engine: engine).map { .planned($0) }
+        return try application.preparedDestinationDrawing(ref, engine: engine, captureAuthoringTarget: true).map { .planned($0) }
       }, current: { [weak application] facts in
         try application?.preparedDestinationDrawing(facts.drawing, engine: facts.destination)?.facts
       }, control: DrawingRunDestinationControl(runtime: application.drawingRunRuntime),
@@ -98,7 +98,8 @@ extension PlotterApplicationRuntime {
     guard drawingDestinationRecoveryAdmissionIsOpen else { return false }
     return (try? preparedDestinationDrawing(ticket.facts.drawing, engine: ticket.facts.destination)?.facts) == ticket.facts
   }
-  fileprivate func preparedDestinationDrawing(_ ref: DrawingRef, engine: UUID) throws -> DrawingPreparation? {
+  fileprivate func preparedDestinationDrawing(_ ref: DrawingRef, engine: UUID,
+    captureAuthoringTarget: Bool = false) throws -> DrawingPreparation? {
     let snapshot = drawingDraftSnapshot
     guard receivedDrawings.projectedDrawing?.reference == ref, let plan = snapshot.plan,
       let authored = snapshot.authoredProgram, receivedDrawings.projectedDrawing?.program == authored,
@@ -118,8 +119,12 @@ extension PlotterApplicationRuntime {
       readiness: String(describing: drawingRunSnapshot?.readiness),
       applicability: .hash(try JSONSerialization.data(withJSONObject: applicability, options: [.sortedKeys, .withoutEscapingSlashes])),
       environment: facts.environment == .live ? .live : .simulation)
+    let targetDigest: ExchangeDigest?
+    if captureAuthoringTarget, let (target, _) = observedAuthoringTarget(for: snapshot, plan: plan, field: authored.fieldExtent) {
+      targetDigest = try DrawingDestinationAuthoringTarget.targetDigest(target)
+    } else { targetDigest = nil }
     return try .init(drawing: ref, destination: engine, draftRevision: snapshot.projection.draftRevision.rawValue,
-      plan: plan, options: options)
+      plan: plan, options: options, authoringTargetDigest: targetDigest)
   }
 }
 

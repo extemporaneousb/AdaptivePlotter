@@ -37,6 +37,14 @@ package final class DrawingLibraryBrowserModel {
   package let sketches: PortraitSketchCollection
   package private(set) var editor: PortraitLineEditModel?
   package private(set) var strokeDraft: StrokeAuthoringDraft?
+  private(set) var codexDraft: StudioCodexDraft?
+  package var isAuthoringStroke: Bool { strokeDraft != nil || codexDraft != nil || agentComparison != nil }
+  private(set) var agentComparison: StudioAgentComparisonModel?
+  package var hasPendingComparisonDecision: Bool {
+    agentComparison.map { $0.humanChoice == nil } ?? false
+  }
+  @ObservationIgnored private var comparisonCandidate: (ref: DrawingRef, value: StudioCodexCandidate)?
+  let codexTransport: (any CodexModelTransport)?
   package private(set) var isBusy = false
   package private(set) var redrawPhase: RedrawPhase?
   package enum RedrawPhase { case verifyingAndGenerating, retaining }
@@ -68,20 +76,25 @@ package final class DrawingLibraryBrowserModel {
   @ObservationIgnored private var requestRevision: UInt64 = 0
   @ObservationIgnored private var selectionTask: Task<Void, Never>?
   @ObservationIgnored private var strokeTask: Task<Void, Never>?
+  @ObservationIgnored private var codexTask: Task<Void, Never>?
+  @ObservationIgnored private var codexSettlement: Task<Void, Never>?
   package init(sketches: PortraitSketchCollection) {
-    self.sketches = sketches; redrawProducer = nil
+    self.sketches = sketches; redrawProducer = nil; codexTransport = nil
     corpusCaptureStatus = PortraitCorpusCaptureStatus()
   }
   private init(sketches: PortraitSketchCollection, redrawProducer: PortraitFlowDrawingProducer,
-    corpusCaptureStatus: PortraitCorpusCaptureStatus) {
+    corpusCaptureStatus: PortraitCorpusCaptureStatus, codexTransport: (any CodexModelTransport)?) {
     self.sketches = sketches
     self.redrawProducer = redrawProducer
     self.corpusCaptureStatus = corpusCaptureStatus
+    self.codexTransport = codexTransport
   }
   package static func portraitStudio(sketches: PortraitSketchCollection,
     redrawProducer: PortraitFlowDrawingProducer = .init(),
-    corpusCaptureStatus: PortraitCorpusCaptureStatus? = nil) -> DrawingLibraryBrowserModel {
-    .init(sketches: sketches, redrawProducer: redrawProducer, corpusCaptureStatus: corpusCaptureStatus ?? .init())
+    corpusCaptureStatus: PortraitCorpusCaptureStatus? = nil,
+    codexTransport: (any CodexModelTransport)? = nil) -> DrawingLibraryBrowserModel {
+    .init(sketches: sketches, redrawProducer: redrawProducer, corpusCaptureStatus: corpusCaptureStatus ?? .init(),
+      codexTransport: codexTransport)
   }
   private func current(_ revision: UInt64) -> Bool { !isClosed && !sketches.isClosing && revision == requestRevision }
   package func load() async {
@@ -93,6 +106,7 @@ package final class DrawingLibraryBrowserModel {
     guard !isClosed, !sketches.isClosing, !Task.isCancelled, isStillCurrent() else { return }
     cancelRedraw()
     let selected = route.drawing
+    if comparisonCandidate?.ref != selected { comparisonCandidate = nil }
     requestRevision &+= 1; let revision = requestRevision
     selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring(); sketches.clearSelection(); sketches.invalidateBrowse()
     isBusy = true
@@ -168,7 +182,7 @@ package final class DrawingLibraryBrowserModel {
     selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring(); isBusy = false
   }
   package var canSendSelected: Bool {
-    !isClosed && !isBusy && !sketches.isClosing && editor == nil && strokeDraft == nil && !sketches.isLoading
+    !isClosed && !isBusy && !sketches.isClosing && editor == nil && !isAuthoringStroke && !sketches.isLoading
       && sketches.selected.map { $0.reference != nil && !$0.program.strokes.isEmpty && $0.capabilities.supported.contains(.plot) } == true
   }
   package func makeHandoffRequest() -> DrawingBrowserHandoffRequest? {
@@ -202,7 +216,7 @@ package final class DrawingLibraryBrowserModel {
   @discardableResult package func redrawSelected(_ ref: DrawingRef, at size: Size2<MachineSpace>,
     route: Binding<DrawingLibraryRoute>) -> Task<Void, Never>? {
     let opening = route.wrappedValue
-    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, strokeDraft == nil,
+    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, !isAuthoringStroke,
       let redrawProducer, sketches.selected?.reference == ref,
       opening.drawing == ref else { return nil }
     if let pendingRedraw, pendingRedraw.parent != ref || pendingRedraw.size != size { cancelRedraw() }
@@ -413,7 +427,7 @@ package final class DrawingLibraryBrowserModel {
     catch { if current(revision), !Task.isCancelled { self.error = error.localizedDescription } }
   }
   @discardableResult package func beginStrokeAuthoring() -> StrokeAuthoringDraft? {
-    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, strokeDraft == nil else { return nil }
+    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, !isAuthoringStroke else { return nil }
     requestRevision &+= 1
     let draft = StrokeAuthoringDraft()
     strokeDraft = draft
@@ -429,6 +443,149 @@ package final class DrawingLibraryBrowserModel {
     }
     strokeTask = nil
     strokeDraft = nil
+    dismissCodexAuthoring()
+    dismissAgentComparison()
+  }
+
+  @discardableResult func beginCodexAuthoring(route: DrawingLibraryRoute,
+    observation: DrawingDestinationAuthoringTarget? = nil) -> StudioCodexDraft? {
+    guard let codexTransport, !isClosed, !isBusy, !sketches.isClosing, editor == nil, !isAuthoringStroke else { return nil }
+    requestRevision &+= 1
+    let selected = sketches.selected.flatMap { $0.reference == route.drawing && route.drawing != nil ? $0 : nil }
+    let input: ImageInputRef?
+    if let reference = route.input { input = reference }
+    else if case .present(let reference) = selected?.input { input = reference }
+    else { input = nil }
+    let target = observation.flatMap { $0.drawing == selected?.reference ? $0 : nil }
+    let draft = StudioCodexDraft(photoReference: input, photoOwner: route.photo,
+      observation: target, model: codexTransport.identity)
+    codexDraft = draft
+    error = nil
+    return draft
+  }
+
+  func dismissCodexAuthoring() {
+    let running = codexTask
+    let draft = codexDraft
+    let candidate = draft?.candidate
+    running?.cancel()
+    if let candidate {
+      sketches.discardRetentionPreparations([candidate.intent.id], after: running)
+    }
+    if candidate != nil || running != nil {
+      trackCodexSettlement(Task {
+        await running?.value
+        if let candidate, draft?.candidate?.intent.id == candidate.intent.id {
+          await candidate.capture?.finish(rejecting: CancellationError(), parents: candidate.parents,
+            lineageUnavailable: candidate.lineageUnavailable)
+        }
+      })
+    }
+    codexTask = nil
+    codexDraft = nil
+  }
+
+  private func trackCodexSettlement(_ next: Task<Void, Never>) {
+    let prior = codexSettlement
+    codexSettlement = Task {
+      await prior?.value
+      await next.value
+    }
+  }
+
+  package func stopCodexWork() async {
+    dismissCodexAuthoring()
+    dismissAgentComparison()
+    await codexSettlement?.value
+  }
+
+  private func codexRequest(_ draft: StudioCodexDraft, route: Binding<DrawingLibraryRoute>) -> @MainActor () -> Bool {
+    let opening = route.wrappedValue
+    let revision = requestRevision
+    let epoch = sketches.selectionEpoch
+    return { [weak self, weak draft] in
+      guard let self, let draft else { return false }
+      return self.current(revision) && self.sketches.selectionEpoch == epoch
+        && route.wrappedValue == opening && self.codexDraft === draft && !Task.isCancelled
+    }
+  }
+
+  @discardableResult func generateCodex(_ draft: StudioCodexDraft, correcting: Bool,
+    route: Binding<DrawingLibraryRoute>) -> Task<Void, Never> {
+    let current = codexRequest(draft, route: route)
+    guard current(), let codexTransport, let task = draft.run(correcting: correcting, transport: codexTransport,
+      library: sketches.library, status: corpusCaptureStatus, current: current) else { return Task {} }
+    codexTask = task
+    return task
+  }
+
+  @discardableResult func saveCodex(_ draft: StudioCodexDraft, route: Binding<DrawingLibraryRoute>) -> Task<Void, Never> {
+    let current = codexRequest(draft, route: route)
+    guard current(), let candidate = draft.beginSave() else { return Task {} }
+    let task = Task {
+      do {
+        let retained = try await sketches.retainAuthoredStroke(candidate.value.drawing,
+          intent: candidate.intent, reason: "codex-authored-stroke")
+        draft.saved()
+        if let reference = retained.reference {
+          await candidate.capture?.finish(drawing: reference, boundInput: retained.input,
+            previewRecipe: .init(physicalHeightMM: candidate.value.requestedSize?.height ?? CorpusPreviewRecipe(retained).physicalHeightMM,
+              appearance: candidate.value.appearance),
+            parents: candidate.parents, corrected: !candidate.parents.isEmpty, lineageUnavailable: candidate.lineageUnavailable)
+          guard current() else { return }
+          codexTask = nil
+          codexDraft = nil
+          if candidate.value.photo != nil { comparisonCandidate = (reference, candidate.value) }
+          var destination = route.wrappedValue
+          destination.showDrawing(reference, forPhoto: candidate.value.photo?.frozen.photo.reference)
+          route.wrappedValue = destination
+          await restore(destination, isStillCurrent: { route.wrappedValue == destination })
+        }
+      } catch {
+        if current() { draft.saveFailed(error) }
+      }
+    }
+    codexTask = task
+    return task
+  }
+
+  func canCompareCodex(_ drawing: Drawing) -> Bool {
+    guard let reference = drawing.reference else { return false }
+    guard let comparisonCandidate, comparisonCandidate.ref == reference, let photo = comparisonCandidate.value.photo,
+      PortraitImageAnalyzer.cachedRasterIsCompatible(photo.raster, with: .flowEdges) else { return false }
+    return !isAuthoringStroke && !isBusy && editor == nil
+  }
+
+  @discardableResult
+  func compareCodex(_ drawing: Drawing, route: Binding<DrawingLibraryRoute>, flowFirst: Bool = Bool.random(),
+    beforeDisplayDecode: @escaping @Sendable () async -> Void = {}) -> Task<Void, Never>? {
+    let opening = route.wrappedValue
+    guard canCompareCodex(drawing), let codexTransport, let candidate = comparisonCandidate?.value,
+      sketches.selected?.reference == drawing.reference else { return nil }
+    let revision = requestRevision
+    let epoch = sketches.selectionEpoch
+    let comparison = StudioAgentComparisonModel(candidate: candidate, retained: drawing, library: sketches.library,
+      transport: codexTransport, status: corpusCaptureStatus, flowFirst: flowFirst, beforeDisplayDecode: beforeDisplayDecode, current: { [weak self] in
+        guard let self else { return false }
+        return self.current(revision) && self.sketches.selectionEpoch == epoch && route.wrappedValue == opening
+      })
+    agentComparison = comparison
+    return comparison.prepare()
+  }
+
+  func openComparedDrawing(_ drawing: Drawing, route: Binding<DrawingLibraryRoute>) async {
+    guard let comparison = agentComparison, comparison.exposed, comparison.humanChoice != nil,
+      let reference = drawing.reference, comparison.pair?.drawings.contains(where: { $0.reference == reference }) == true else { return }
+    dismissAgentComparison()
+    var destination = route.wrappedValue
+    destination.showDrawing(reference, forPhoto: comparison.candidate.photo?.frozen.photo.reference)
+    route.wrappedValue = destination
+    await restore(destination, isStillCurrent: { route.wrappedValue == destination })
+  }
+
+  func dismissAgentComparison() {
+    if let settling = agentComparison?.close() { trackCodexSettlement(settling) }
+    agentComparison = nil
   }
 
   private func strokeRequest(_ route: Binding<DrawingLibraryRoute>, draft: StrokeAuthoringDraft? = nil) -> @MainActor () -> Bool {
@@ -531,7 +688,7 @@ package final class DrawingLibraryBrowserModel {
 
   package func exportStroke(_ reference: DrawingRef, route: Binding<DrawingLibraryRoute>,
     choose: @MainActor () async -> URL?) async {
-    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, strokeDraft == nil,
+    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, !isAuthoringStroke,
       let drawing = sketches.selected, drawing.reference == reference else { return }
     requestRevision &+= 1
     let revision = requestRevision
@@ -576,6 +733,7 @@ package struct DrawingLibraryBrowser: View {
   private let close: () -> Void
   private let embedded: Bool
   private let detailOnly: Bool
+  private let authoringTarget: DrawingDestinationAuthoringTarget?
   private let browsedDrawing: DrawingLibraryEntry?
   private struct Request: Equatable { let scope: DrawingLibraryScopeKey; let drawing: DrawingRef? }
   private var request: Request { .init(scope: route.scopeKey, drawing: detailOnly ? route.drawing : nil) }
@@ -583,10 +741,12 @@ package struct DrawingLibraryBrowser: View {
   package init(sketches: PortraitSketchCollection, close: @escaping () -> Void, handoff: DrawingBrowserHandoff? = nil,
     route: Binding<DrawingLibraryRoute> = .constant(.init()), openStudio: @escaping (PhotoRef) async -> String? = { _ in nil },
     review: @escaping (Drawing) -> AnyView = { _ in AnyView(EmptyView()) },
-    model: DrawingLibraryBrowserModel? = nil, embedded: Bool = false, detailOnly: Bool = false, browsedDrawing: DrawingLibraryEntry? = nil) {
+    model: DrawingLibraryBrowserModel? = nil, embedded: Bool = false, detailOnly: Bool = false, browsedDrawing: DrawingLibraryEntry? = nil,
+    authoringTarget: DrawingDestinationAuthoringTarget? = nil) {
     self.sketches = sketches; self.close = close; self.handoff = handoff
     _route = route; self.openStudio = openStudio; self.review = review
     self.embedded = embedded; self.detailOnly = detailOnly; self.browsedDrawing = browsedDrawing
+    self.authoringTarget = authoringTarget
     _model = State(initialValue: model ?? DrawingLibraryBrowserModel(sketches: sketches))
   }
   package var body: some View {
@@ -595,25 +755,40 @@ package struct DrawingLibraryBrowser: View {
       HStack {
         Text(embedded ? "Photos and retained drawings" : "Library").font(.title2)
         Picker("Collection", selection: showsPhotos) { Text("Photos").tag(true); Text("Drawings").tag(false) }
-          .pickerStyle(.segmented).frame(width: 200).disabled(model.strokeDraft != nil)
+          .pickerStyle(.segmented).frame(width: 200).disabled(model.isAuthoringStroke)
         if route.activeCollection == .children {
           Button("All Drawings") { sketches.clearSelection(); route.collection = .drawings; route.branchParent = nil; route.photo = nil; route.input = nil; route.drawing = nil }
-            .disabled(model.strokeDraft != nil)
+            .disabled(model.isAuthoringStroke)
         }
         Spacer()
+        if model.codexTransport != nil {
+          Button("Prompt Codex") { model.beginCodexAuthoring(route: route, observation: authoringTarget) }
+            .accessibilityIdentifier("drawing.codex.author")
+            .disabled(model.isBusy || model.editor != nil || model.isAuthoringStroke)
+        }
         Button("Author Stroke") { model.beginStrokeAuthoring() }
           .accessibilityIdentifier("drawing.library.stroke.author")
-          .disabled(model.isBusy || model.editor != nil || model.strokeDraft != nil)
+          .disabled(model.isBusy || model.editor != nil || model.isAuthoringStroke)
         Button("Import Drawing", systemImage: "square.and.arrow.down") { Task { await importPublication(result: false) } }
-          .accessibilityIdentifier("drawing.library.import").disabled(model.isBusy || model.strokeDraft != nil)
+          .accessibilityIdentifier("drawing.library.import").disabled(model.isBusy || model.isAuthoringStroke)
         Button("Import Result", systemImage: "tray.and.arrow.down") { Task { await importPublication(result: true) } }
-          .accessibilityIdentifier("drawing.library.importResult").disabled(model.isBusy || model.strokeDraft != nil)
+          .accessibilityIdentifier("drawing.library.importResult").disabled(model.isBusy || model.isAuthoringStroke)
         if !embedded { Button("Close") { model.close(); close() }
           .keyboardShortcut(.escape, modifiers: presentationPolicy.modalUnavailableReason == nil ? [] : [.command])
           .accessibilityIdentifier("drawing.library.close") }
       }
       }
-      if let draft = model.strokeDraft, !detailOnly {
+      if let comparison = model.agentComparison {
+        StudioAgentComparisonView(model: comparison, open: { drawing in
+          Task { await model.openComparedDrawing(drawing, route: $route) }
+        }, close: { model.dismissAgentComparison() })
+      } else if let draft = model.codexDraft, !detailOnly {
+        StudioCodexAuthoringView(draft: draft, library: sketches.library, generate: { correcting in
+          model.generateCodex(draft, correcting: correcting, route: $route)
+        }, save: {
+          model.saveCodex(draft, route: $route)
+        }, close: { model.dismissCodexAuthoring() })
+      } else if let draft = model.strokeDraft, !detailOnly {
         StrokeAuthoringView(draft: draft, openFile: {
           model.openStrokeFile(draft, route: $route, choose: { await chooseStrokeURL(saving: false) })
         }, save: {
@@ -649,6 +824,10 @@ package struct DrawingLibraryBrowser: View {
         }
         ScrollView { VStack(alignment: .leading, spacing: 12) {
           if let drawing = sketches.selected, let ref = drawing.reference, !detailOnly || route.drawing == ref {
+            if model.canCompareCodex(drawing) {
+              Button("Create matched Flow and compare") { model.compareCodex(drawing, route: $route) }
+                .accessibilityIdentifier("drawing.codex.compare")
+            }
             TextField("Drawing name (optional)", text: Binding(get: { drawingName }, set: { value in
               drawingName = value
               guard namingReference == ref else { return }
@@ -751,6 +930,7 @@ package struct DrawingLibraryBrowser: View {
       }
       .onChange(of: sketches.selected?.reference) { _, ref in if !detailOnly, let ref { route.drawing = ref } }
       .onDisappear {
+        model.dismissAgentComparison()
         model.cancelRedraw()
         strokeExportTask?.cancel()
         activePanel?.cancel(nil)

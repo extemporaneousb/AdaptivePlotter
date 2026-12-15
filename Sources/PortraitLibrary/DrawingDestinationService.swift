@@ -88,7 +88,7 @@ import PlotterRuntime
       if case .referencePreview(ref) = projection { return .referencePreview(ref) }
       guard case .planned(let preparation) = projection, preparation.facts.drawing == ref,
         preparation.facts.destination == engine else { return .refused(.preparationUnavailable) }
-      let ticket = DrawingPreparedTicket(facts: preparation.facts)
+      let ticket = DrawingPreparedTicket(facts: preparation.facts, authoringTargetDigest: preparation.authoringTargetDigest)
       let assets = Self.assets(preparation)
       try await transition {
         try await self.library.commitRecords([.init(kind: self.preparedKind, id: ticket.id,

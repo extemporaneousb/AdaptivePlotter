@@ -94,8 +94,15 @@ extension DrawingLibrary {
       if preview == nil { mark(.preview, "No exact preview was captured.") }
       else { mark(.previewReplay, "The exact captured preview has no supported replay recipe.") }
     }
+    let targetBasisAttempt: UUID?
+    if let witness = capture.evidence.first(where: { $0.role == .targetObservation }) {
+      let observation = try JSONDecoder().decode(DrawingDestinationAuthoringTarget.self, from: witness.bytes)
+      let basis = try observation.verify()
+      targetBasisAttempt = try corpusAttemptIDs(for: [observation.drawing: basis.program])[observation.drawing]
+      if targetBasisAttempt == nil { mark(.lineage, "The prepared artwork has no exact retained corpus occurrence.") }
+    } else { targetBasisAttempt = nil }
     let attempt = CorpusAttempt(id: capture.id, outcome: capture.outcome, origin: capture.origin,
-      provenance: capture.provenance, custody: custody, sourceProof: sourceProof, drawing: capture.drawing, drawingProof: drawingEvidence?.1, parents: capture.parents,
+      provenance: capture.provenance, custody: custody, sourceProof: sourceProof, drawing: capture.drawing, drawingProof: drawingEvidence?.1, targetBasisAttempt: targetBasisAttempt, parents: capture.parents,
       document: capture.document.map(CorpusDocument.init), program: capture.program, canonicalStroke: canonicalStroke,
       preview: preview.map(CorpusBlob.init), previewRecipe: capture.previewRecipe, rawOutput: capture.rawOutput.map(CorpusBlob.init),
       diagnostics: capture.diagnostics, compilerDiagnostics: capture.compilerDiagnostics, evidence: capture.evidence.map { .init(role: $0.role, blob: .init($0.bytes)) },

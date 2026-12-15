@@ -372,7 +372,7 @@ package enum PortraitVectorizer {
       strokeStyle: strokeStyle, vectorOptions: vectorOptions, flowLayers: flowLayers))
   }
 
-  static func fieldExtent(for raster: PortraitRaster) throws -> Size2<FieldSpace> {
+  package static func fieldExtent(for raster: PortraitRaster) throws -> Size2<FieldSpace> {
     try Size2(width: 100 * (raster.sourceCropExtent?.aspectRatio
       ?? (Double(raster.width - 1) / Double(raster.height - 1))), height: 100)
   }

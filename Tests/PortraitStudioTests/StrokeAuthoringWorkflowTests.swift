@@ -337,6 +337,7 @@ struct StrokeAuthoringWorkflowTests {
     #expect(fixture.sketches.selected == nil && fixture.route.drawing == nil)
     #expect(try await library.drawings().entries.map(\.reference) == [control.reference])
     #expect(await library.pendingEditResources().count == 0)
+    #expect(browser.corpusCaptureStatus.issue == nil)
     let history = try await library.corpusHistory()
     if retain {
       guard case .attempt(let cancelled) = try #require(history.first) else { Issue.record("Missing cancelled authored attempt"); return }
@@ -569,10 +570,10 @@ private final class StrokeSaveFixture {
   func removeRoot() { try? FileManager.default.removeItem(at: root) }
 }
 
-private extension DrawingLibrary {
+extension DrawingLibrary {
   func strokePendingReference(_ id: UUID) -> DrawingRef? { pendingRetentions[id]?.reference }
 
-  func strokeSaveGate(_ gate: DrawingEditCommitGate, failing: Bool) throws {
+  fileprivate func strokeSaveGate(_ gate: DrawingEditCommitGate, failing: Bool) throws {
     let catalog = try commonCatalog()
     catalog.injectFault = { boundary in
       guard boundary == .beforeSQLCommit else { return }

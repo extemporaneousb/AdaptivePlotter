@@ -7,6 +7,7 @@ import PortraitCore
 public struct CorpusPresentedCandidate: Codable, Equatable, Sendable, Identifiable {
   public let id: UUID
   public let attempt: UUID?
+  public let attemptUnavailable: String?
   public let drawing: DrawingRef?
   public let source: PhotoRef?
   public let program: DrawingProgram?
@@ -17,12 +18,16 @@ public struct CorpusPresentedCandidate: Codable, Equatable, Sendable, Identifiab
 
   public init(id: UUID, attempt: UUID? = nil, drawing: DrawingRef? = nil,
     program: DrawingProgram? = nil, previewPNG: Data? = nil, previewRecipe: CorpusPreviewRecipe? = nil, missing: String? = nil, source: PhotoRef? = nil,
-    displayGeometry: CorpusPresentedGeometry? = nil) {
-    self.id = id; self.attempt = attempt; self.drawing = drawing; self.program = program; self.source = source
+    displayGeometry: CorpusPresentedGeometry? = nil, attemptUnavailable: String? = nil) {
+    self.id = id; self.attempt = attempt; self.attemptUnavailable = attemptUnavailable
+    self.drawing = drawing; self.program = program; self.source = source
     preview = previewPNG.map(CorpusBlob.init); self.previewRecipe = previewRecipe; self.missing = missing; self.displayGeometry = displayGeometry
   }
 
   func verify() throws {
+    if let attemptUnavailable, (attempt != nil || !CorpusLimits.text(attemptUnavailable)) {
+      throw CorpusError.invalid("A linked attempt cannot also claim explicitly missing evidence.")
+    }
     if let preview { try preview.verifyPNG() }
     if let previewRecipe {
       guard let program, let preview, try previewRecipe.render(program) == preview.bytes else {
@@ -40,6 +45,62 @@ public struct CorpusPresentedCandidate: Codable, Equatable, Sendable, Identifiab
   }
 }
 
+/// The shared input and rendering basis of a matched Studio pair.
+public struct CorpusMatchedDrawingComparison: Codable, Equatable, Sendable {
+  public enum Producer: String, Codable, Sendable {
+    case nativeFlow = "adaptiveplotter.flow-native"
+    case codexStroke = "adaptiveplotter.codex-stroke"
+  }
+  public let producers: [Producer]
+  public let input: ImageInputRef
+  public let reference: CorpusBlob
+  public let field: Size2<FieldSpace>
+  public let requestedSize: Size2<MachineSpace>?
+  public let target: DrawingTarget?
+  public let budget: ArtistBudget
+  public let appearance: DrawingStrokeAppearance
+
+  public init(input: ImageInputRef, referencePNG: Data, field: Size2<FieldSpace>, requestedSize: Size2<MachineSpace>?,
+    target: DrawingTarget?, budget: ArtistBudget, appearance: DrawingStrokeAppearance, producers: [Producer]) {
+    self.input = input; reference = .init(referencePNG); self.field = field
+    self.requestedSize = requestedSize; self.target = target; self.budget = budget; self.appearance = appearance
+    self.producers = producers
+  }
+
+  func verify(_ candidates: [CorpusPresentedCandidate]) throws {
+    try reference.verifyPNG()
+    guard target.map({ $0.field == field && $0.intendedSize == requestedSize }) ?? true,
+      budget.maximumStrokes > 0, budget.maximumPoints > 0, budget.maximumFeedbackCalls == 0,
+      candidates.count == 2, producers.count == 2, Set(producers) == [.nativeFlow, .codexStroke],
+      Set(candidates.compactMap(\.drawing)).count == 2,
+      Set(candidates.compactMap(\.attempt)).count == candidates.compactMap(\.attempt).count,
+      candidates.allSatisfy({ $0.attempt != nil || $0.attemptUnavailable != nil }) else {
+      throw CorpusError.invalid("Matched pair requires distinct native and Codex Drawings, with exact attempt links or missing reasons.")
+    }
+    for item in candidates {
+      guard item.drawing != nil, let program = item.program, program.fieldExtent == field, let geometry = item.displayGeometry,
+        geometry == CorpusPresentedGeometry(field: geometry.field, geometry: .authored(program,
+          physicalHeightMM: requestedSize?.height ?? 100, appearance: appearance)), geometry.matchesArtwork(of: program),
+        program.strokes.count <= min(budget.maximumStrokes, target?.budget.maximumStrokes ?? .max),
+        program.strokes.reduce(0, { $0 + $1.path.points.count }) <= min(budget.maximumPoints, target?.budget.maximumPoints ?? .max)
+      else { throw CorpusError.invalid("A matched pair candidate differs from the pinned field, budget or appearance.") }
+    }
+  }
+
+  func verify(_ attempt: CorpusAttempt, producer: Producer) throws {
+    let recordedProducer = try attempt.drawingProof?.producerIdentifier()
+    guard attempt.outcome == .accepted || attempt.outcome == .corrected,
+      recordedProducer == producer.rawValue, attempt.provenance?.identity.artist == producer.rawValue else {
+      throw CorpusError.invalid("Matched attempt does not identify the pinned native or Codex producer.")
+    }
+    guard let provenance = attempt.provenance, case .image(_, _, .present(let source)) = provenance.input,
+      source == input, provenance.requestedSize == requestedSize, provenance.target == target,
+      provenance.budget == budget, attempt.evidence.contains(where: { $0.role == .preparedInput && $0.blob == reference }) else {
+      throw CorpusError.invalid("A matched attempt has different input pixels, target, size or budget.")
+    }
+  }
+}
+
 public struct CorpusComparison: Codable, Equatable, Sendable, Identifiable {
   public let id: UUID
   public let candidates: [CorpusPresentedCandidate]
@@ -48,11 +109,12 @@ public struct CorpusComparison: Codable, Equatable, Sendable, Identifiable {
   public let blind: Bool
   public let source: PhotoRef?
   public let presentation: RankingCapsuleRef?
+  public let matched: CorpusMatchedDrawingComparison?
 
   public init(id: UUID, candidates: [CorpusPresentedCandidate], prompt: String, conditions: [String: String],
-    blind: Bool = false, source: PhotoRef? = nil, presentation: RankingCapsuleRef? = nil) {
+    blind: Bool = false, source: PhotoRef? = nil, presentation: RankingCapsuleRef? = nil, matched: CorpusMatchedDrawingComparison? = nil) {
     self.id = id; self.candidates = candidates; self.prompt = prompt; self.conditions = conditions
-    self.blind = blind; self.source = source; self.presentation = presentation
+    self.blind = blind; self.source = source; self.presentation = presentation; self.matched = matched
   }
 
   func verify() throws {
@@ -62,6 +124,7 @@ public struct CorpusComparison: Codable, Equatable, Sendable, Identifiable {
       throw CorpusError.invalid("Invalid recorded presentation.")
     }
     for candidate in candidates { try candidate.verify() }
+    try matched?.verify(candidates)
   }
 }
 
@@ -87,6 +150,7 @@ public enum CorpusAssessmentAnswer: Codable, Equatable, Sendable {
   case rejected([UUID])
   case restored([UUID])
   case abstained(reason: String)
+  case agentFailure(code: String)
   case diagnostics([CorpusDiagnostic])
   case controllerCompletion(state: String, dispatch: String)
   case inkObservation(state: String, evidence: ExchangeDigest)
@@ -103,26 +167,32 @@ public struct CorpusAssessment: Codable, Equatable, Sendable, Identifiable {
   public let resultProof: CorpusResultProof?
   public let rankingProof: CorpusBlob?
   public let flowPruneProof: CorpusFlowPruneProof?
+  public let agentRationale: String?
 
   public init(id: UUID, target: CorpusAssessmentTarget, author: CorpusAssessmentAuthor,
     answer: CorpusAssessmentAnswer, exchangeAssessment: AssessmentRef? = nil, supersedes: UUID? = nil,
-    exchangeRanking: RankingCapsuleRef? = nil) {
-    self.init(id: id, target: target, author: author, answer: answer,
-      exchangeAssessment: exchangeAssessment, supersedes: supersedes, exchangeRanking: exchangeRanking, resultProof: nil)
+    exchangeRanking: RankingCapsuleRef? = nil, agentRationale: String? = nil) {
+    self.init(id: id, target: target, author: author, answer: answer, exchangeAssessment: exchangeAssessment,
+      supersedes: supersedes, exchangeRanking: exchangeRanking, resultProof: nil, agentRationale: agentRationale)
   }
 
   init(id: UUID, target: CorpusAssessmentTarget, author: CorpusAssessmentAuthor,
     answer: CorpusAssessmentAnswer, exchangeAssessment: AssessmentRef? = nil,
     supersedes: UUID? = nil, exchangeRanking: RankingCapsuleRef? = nil, resultProof: CorpusResultProof?,
-    rankingProof: CorpusBlob? = nil, flowPruneProof: CorpusFlowPruneProof? = nil) {
+    rankingProof: CorpusBlob? = nil, flowPruneProof: CorpusFlowPruneProof? = nil, agentRationale: String? = nil) {
     self.id = id; self.target = target; self.author = author; self.answer = answer
     self.exchangeAssessment = exchangeAssessment; self.supersedes = supersedes
     self.exchangeRanking = exchangeRanking; self.resultProof = resultProof; self.rankingProof = rankingProof
-    self.flowPruneProof = flowPruneProof
+    self.flowPruneProof = flowPruneProof; self.agentRationale = agentRationale
   }
 
   func verify() throws {
     let text = CorpusLimits.text
+    if let agentRationale {
+      guard case .agent = author, case .selected = answer, text(agentRationale) else {
+        throw CorpusError.invalid("Only a completed agent selection can carry an agent rationale.")
+      }
+    }
     switch author {
     case .controller, .inkObserver: break
     default:
@@ -153,6 +223,7 @@ public struct CorpusAssessment: Codable, Equatable, Sendable, Identifiable {
       switch answer {
       case .ranking, .selected: break
       case .abstained(let reason) where text(reason): break
+      case .agentFailure(let code) where text(code): break
       default: throw CorpusError.invalid("Agent judgment has an unsupported answer.")
       }
     case let (.compiler(revision), .diagnostics(diagnostics), .attempt)

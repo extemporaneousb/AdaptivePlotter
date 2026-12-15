@@ -1,9 +1,11 @@
 import OSLog
 import PortraitStudioUI
+import DrawingLibrary
 import EpisodeCore
 import EpisodeRuntime
 import Foundation
 import Observation
+import PortraitCore
 import PlotterEpisodeModel
 import PlotterEpisodeRuntime
 import PlotterModel
@@ -3075,6 +3077,24 @@ final class PlotterApplicationRuntime:
     case .refused(let refusal): return refusal.localizedDescription
     case .unavailable: return "Device preparation unavailable."
     }
+  }
+
+  func observedAuthoringTarget(_ ticket: DrawingPreparedTicket) -> (DrawingTarget, DrawingPlacement)? {
+    guard preparedDrawingIsCurrent(ticket), let artwork = receivedDrawings.projectedDrawing,
+      artwork.reference == ticket.facts.drawing, let plan = drawingDraftSnapshot.plan,
+      plan.revisionID == ticket.facts.planID, ExchangeDigest(plan.contentHash) == ticket.facts.planHash else { return nil }
+    return observedAuthoringTarget(for: drawingDraftSnapshot, plan: plan, field: artwork.program.fieldExtent)
+  }
+
+  func observedAuthoringTarget(for draft: PlotterDrawingDraftSnapshot, plan: ExecutionPlanRevision,
+    field: Size2<FieldSpace>) -> (DrawingTarget, DrawingPlacement)? {
+    guard let plot = currentPreparedPlot(for: draft, material: currentDrawingTargetMaterial),
+      plot.plan.revisionID == plan.revisionID, plot.plan.contentHash == plan.contentHash,
+      plot.preparation.capture.target.field == field,
+      plot.preparation.capture.target.drawableRegion == plan.drawableRegion,
+      plot.preparation.capture.target.calibration == plan.provenance,
+      (try? plan.placement.controllerEdgeLengths(for: field)) == plot.preparation.capture.target.intendedSize else { return nil }
+    return (plot.preparation.capture.target, plan.placement)
   }
 
   private func currentPreparedPlot(for draft: PlotterDrawingDraftSnapshot,

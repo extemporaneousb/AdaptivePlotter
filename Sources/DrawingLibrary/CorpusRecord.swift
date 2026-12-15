@@ -32,7 +32,7 @@ public enum CorpusAttemptOrigin: String, Codable, Sendable {
 }
 
 public enum CorpusArtifactRole: String, Codable, Sendable, CaseIterable {
-  case preparedInput, analysis, workerInput, workerPreview, workerProvenance, workerResponse, modelReceipt
+  case preparedInput, analysis, workerInput, workerPreview, workerProvenance, workerResponse, modelReceipt, targetObservation
 }
 
 public struct CorpusArtifactCapture: Sendable {
@@ -205,6 +205,7 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
   public let sourceProof: CorpusSourceProof?
   public let drawing: DrawingRef?
   public let drawingProof: CorpusDrawingProof?
+  public let targetBasisAttempt: UUID?
   public let parents: [UUID]
   public let document: CorpusDocument?
   public let program: DrawingProgram?
@@ -304,14 +305,28 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
         }
       }) else { throw CorpusError.invalid("Stroke location map does not cover the captured candidate.") }
     }
+    let hasObservation = evidence.contains { $0.role == .targetObservation }
+    if hasObservation || targetBasisAttempt != nil {
+      guard hasObservation, targetBasisAttempt != id, provenance?.identity.artist == CodexStrokeProfile.producer else {
+        throw CorpusError.invalid("Prepare basis needs observed Codex target evidence.")
+      }
+    }
     if provenance?.identity.artist == HandAuthoredStroke.producer {
       try verifyHandAuthoredStroke()
+    } else if provenance?.identity.artist == CodexStrokeProfile.producer {
+      try verifyCodexStroke()
     } else if let document, let rawOutput, document.locations != nil, let style = document.strokes.first?.style {
       guard try StrokeText.parse(rawOutput.bytes, id: document.id, source: document.source, style: style) == document.document else {
         throw CorpusError.invalid("Raw Stroke text differs from the typed candidate or source locations.")
       }
     }
-    if let program, let document {
+    if let document, let provenance, provenance.identity.artist == CodexStrokeProfile.producer {
+      try verifyCodexCompilation(document.document, provenance: provenance)
+    } else if let program, let document {
+      if let provenance {
+        do { try ArtistHost.validateBudget(document.document, budget: provenance.budget, target: provenance.target) }
+        catch is ArtistDiagnostic { throw CorpusError.invalid("Typed Stroke exceeds its admitted artist budget.") }
+      }
       guard try StrokeCompiler.compile(document.document) == program else {
         throw CorpusError.invalid("Typed Stroke does not compile to the exact program.")
       }
@@ -344,10 +359,115 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
     for artifact in evidence {
       switch artifact.role {
       case .preparedInput, .workerInput, .workerPreview: try artifact.blob.verifyPNG()
+      case .targetObservation:
+        guard provenance?.identity.artist == CodexStrokeProfile.producer else {
+          throw CorpusError.invalid("A target observation requires its matching Codex request profile.")
+        }
+        try artifact.blob.verify()
       default: try artifact.blob.verify()
       }
     }
     try verifyModelArtifacts(facts: Set(facts))
+  }
+
+  private func verifyCodexCompilation(_ document: StrokeDocument, provenance: ArtistProvenance) throws {
+    // A stopped invocation may have returned a typed candidate before evaluation.
+    if program == nil && compilerDiagnostics == nil && (outcome == .cancelled || outcome == .failed) { return }
+    let replayed: DrawingProgram?
+    let diagnostic: ArtistDiagnostic?
+    do {
+      try ArtistHost.validateBudget(document, budget: provenance.budget, target: provenance.target)
+      replayed = try StrokeCompiler.compile(document)
+      diagnostic = nil
+    } catch let refusal as ArtistDiagnostic {
+      if program != nil { throw CorpusError.invalid("Typed Stroke exceeds its admitted artist budget.") }
+      replayed = nil
+      diagnostic = refusal
+    } catch let refusal as StrokeDiagnostic {
+      replayed = nil
+      diagnostic = .stroke(refusal)
+    }
+    let observations = diagnostic.map { [CorpusDiagnostic($0)] } ?? []
+    guard program == replayed, compilerDiagnostics == observations else {
+      throw CorpusError.invalid("Retained Codex evaluation differs from the ArtistHost admission order and diagnostic.")
+    }
+  }
+
+  func prepareObservation() throws -> DrawingDestinationAuthoringTarget? {
+    guard let blob = evidence.first(where: { $0.role == .targetObservation })?.blob else { return nil }
+    let witness = try JSONDecoder().decode(DrawingDestinationAuthoringTarget.self, from: blob.bytes)
+    guard try DrawingArtifactCoding.encoder().encode(witness) == blob.bytes else {
+      throw CorpusError.invalid("Prepare evidence differs from its exact typed encoding.")
+    }
+    return witness
+  }
+
+  private func verifyCodexStroke() throws {
+    guard let provenance, provenance.identity.revision == CodexStrokeProfile.revision,
+      let modelRevision = provenance.identity.modelRevision, case .sample(let sample) = provenance.attempt,
+      sample == id else { throw CorpusError.invalid("Codex attempt identity or profile differs.") }
+    let settings = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: provenance.settingsJSON)
+    if let corrected = settings.correctionOf {
+      guard corrected != id, settings.refusedRaw != nil, settings.refusedDiagnostics != nil,
+        parents == [corrected] || (parents.isEmpty && missing.contains { $0.fact == .lineage }) else {
+        throw CorpusError.invalid("Codex correction does not bind its refused input.")
+      }
+    } else if !parents.isEmpty || settings.refusedRaw != nil || settings.refusedDiagnostics != nil {
+      throw CorpusError.invalid("Codex first pass has correction inputs.")
+    }
+    let png = evidence.first { $0.role == .preparedInput }?.blob
+    let luminance = evidence.first { $0.role == .analysis }?.blob
+    switch provenance.input {
+    case .blank:
+      guard png == nil, luminance == nil, settings.preparedPNG == nil else {
+        throw CorpusError.invalid("Blank Codex request has photo evidence.")
+      }
+    case .image:
+      struct Prepared: Decodable { let raster: ExchangeAssetDescriptor }
+      guard let png, let luminance, let proof = sourceProof?.input, png.digest == settings.preparedPNG else {
+        throw CorpusError.invalid("Codex photo request lacks its exact prepared raster.")
+      }
+      let raster = try JSONDecoder().decode(Prepared.self, from: proof.bytes).raster
+      guard raster.asset.encoding == "array-float64", raster.asset.object == luminance.digest,
+        try DrawingPreparedRaster.pngOrEncodedOriginal(.init(descriptor: raster, bytes: luminance.bytes)) == png.bytes else {
+        throw CorpusError.invalid("Codex request pixels differ from its retained ImageInput.")
+      }
+    case .unavailable:
+      throw CorpusError.invalid("Codex cannot submit an unavailable input.")
+    }
+
+    let observed = evidence.first { $0.role == .targetObservation }?.blob
+    let observation = try prepareObservation()
+    guard settings.targetObservation == observed?.digest, observation?.target == provenance.target,
+      observation.map({ $0.sourceField == settings.field && $0.target.intendedSize == provenance.requestedSize }) ?? true else {
+      throw CorpusError.invalid("Codex target does not match the observed Prepare evidence.")
+    }
+    if let observation { _ = try observation.verify() }
+    if let document {
+      guard let rawOutput, try settings.parse(rawOutput.bytes) == document.document else {
+        throw CorpusError.invalid("Codex raw Stroke differs from its typed candidate.")
+      }
+    } else if outcome == .rejected {
+      guard let rawOutput, compilerDiagnostics == nil else {
+        throw CorpusError.invalid("Codex parser refusal does not bind an exact response.")
+      }
+      do { _ = try settings.parse(rawOutput.bytes) }
+      catch let diagnostic as StrokeDiagnostic {
+        guard diagnostics == [CorpusDiagnostic(.stroke(diagnostic))] else {
+          throw CorpusError.invalid("Codex parser diagnostics do not replay.")
+        }
+        return
+      }
+      throw CorpusError.invalid("Codex response does not replay its parser refusal.")
+    }
+    if let drawingProof {
+      struct Receipt: Decodable { let profile: String; let model: String; let modelRevision: String }
+      let receipt = try JSONDecoder().decode(Receipt.self, from: drawingProof.producer.bytes)
+      guard receipt.profile == CodexStrokeProfile.producer + "/" + CodexStrokeProfile.revision,
+        receipt.model + "/" + receipt.modelRevision == modelRevision else {
+        throw CorpusError.invalid("Codex model identity differs from the bound Drawing receipt.")
+      }
+    }
   }
 
   private func verifyHandAuthoredStroke() throws {

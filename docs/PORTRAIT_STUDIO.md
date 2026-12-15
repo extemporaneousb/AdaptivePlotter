@@ -105,6 +105,100 @@ Stroke validation checks the artwork in its authored field. AdaptivePlotter
 reports placement and controller-resolution requirements at the chosen size in
 its Drawing preview and Draw readiness.
 
+## Prompt Codex for a Stroke drawing
+
+In **Photos**, choose **Prompt Codex**. **Blank field** starts at 100 × 100
+field units. For a photo-backed drawing, select a prepared item under
+**Photo variants**, open **Prompt Codex**, and choose that variant as the
+input. A selected photo-backed Drawing can also supply its exact variant.
+Studio uses the retained crop and its field. The original photo stays in
+the Library and the remote submission carries the prepared raster.
+
+Enter the drawing instructions and, optionally, the intended height in
+millimeters. When the exact selected Drawing has a returned device
+preparation, **Use target from Prepare** offers that prior observation,
+including field, physical size, and whether the resolution came from
+simulation or controller readback. Studio offers this option only when
+AdaptivePlotter can return the exact bounded local evidence from Prepare.
+A placement-only response carries no device context. Prepare the new drawing
+independently in AdaptivePlotter.
+
+Before **Generate**, read the remote processing disclosure and allow that
+submission. Private corpus retention is independent. **Cancel** stops
+waiting for the response and prevents a late result from replacing the
+current selection. A parsing or compiler refusal shows its diagnostics.
+**Correct Once** sends the exact refusal and diagnostics along with the
+original submitted context after separate approval. Studio offers one
+correction per draft when the exact refused text and diagnostics fit the
+submission limit. If they exceed the limit, the draft shows the diagnostics
+and the size limit. Private retention can preserve the exact refused response
+when it was enabled for the attempt.
+
+A compiled result uses the Studio renderer. **Save Drawing** opens it in
+the same editing, source overlay, and export workflow as other retained
+Drawings. **Retry Save** uses the same compiled drawing and retention intent.
+Enabled private corpus capture can hold the attempt, exact output, and
+compiler observations. If you select a target from Prepare, private retention
+also pins the prior authored geometry, options, placement and Drawing
+identity so the verified plan from Prepare can be reproduced. This evidence
+stays local. Remote submission includes only the disclosed drawing
+constraints. The corpus groups the prior artwork with the new attempt,
+including when the new input is blank. If the prior artwork has no verified
+retained occurrence, the connected group is available for inspection only.
+Closing an unsaved compiled draft records the private
+attempt as cancelled, with the compiled program preserved when retention
+permits. The portable producer receipt records model and profile identity.
+The ordinary photo-backed Drawing Exchange still includes its verified
+source dependencies.
+
+For the just-saved selected photo-backed result, while its exact crop is
+still loaded in the Studio session, **Create matched Flow and compare**
+creates a second retained Drawing from the same prepared crop, field, requested
+size, historical target when selected, and shared stroke and point ceilings.
+Studio shows A and B in randomized order with the same appearance and
+renderer. You may recognize artwork that you saw before the comparison.
+Your selection or **Skip** is recorded separately from any model judgment.
+Choose or skip to reveal the model outcome and reopen the private corpus.
+If you close first, the private corpus can preserve a completed assessment with
+the human judgment still unanswered. A pair missing an exact native or Codex attempt stays available
+for inspection only in the private corpus.
+After choosing or skipping, open either side for editing or preparation.
+**Ask Codex to judge** requires its own authorization to send the ordered
+reference images. A failed request, explicit abstention, and unanswered
+presentation are distinct evidence.
+
+Studio uses the reviewed signed Codex CLI 0.177.1 with the
+`gpt-6.2-astra` high-reasoning profile. It checks the executable and effective
+restricted configuration before sending artwork. The process starts in an
+isolated temporary directory with tool access disabled. Its managed provider
+uses standard request metadata such as an invocation identifier, client
+platform and model settings, and can open a non-generating service connection
+before the turn. The request may have reached the service by the time you
+cancel. To start a new sample, close the draft and explicitly approve the
+new submission. **Retry Save** is local and sends no model request.
+
+For initial Studio sign-in, go to your home directory and use the first-party
+CLI's **ChatGPT sign-in** with the dedicated macOS Keychain scope. Studio
+requires a directory owned by your user with mode 0700 and a direct path
+without symlinks. Complete the normal sign-in flow in your browser. Enter
+credentials only in the first-party sign-in flow.
+
+```sh
+cd "$HOME"
+install -d -m 700 "$HOME/Library/Application Support/PortraitStudio/CodexIdentity"
+CODEX_HOME="$HOME/Library/Application Support/PortraitStudio/CodexIdentity" \
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex" \
+  -c 'cli_auth_credentials_store="keyring"' login
+```
+
+The checked profile uses its own Keychain scope. General Codex project
+profiles, account configuration and API keys stay outside it. Studio reports
+an unsupported installation or isolation, required sign-in, timeout or
+invalid response before an artwork becomes available. The release checks
+covered the exact signed executable against a synthetic private provider and
+a fresh signed-out Keychain scope with networking blocked. A real hosted
+Studio turn awaits dedicated sign-in. See [current evidence](CURRENT_EVIDENCE.md#studio-codex-authoring-and-matched-comparison-2026-12-15).
+
 ## Edit a retained Drawing
 
 In Portrait Studio, open **Photos** and choose **Drawings**, or select a photo
@@ -943,7 +1037,7 @@ attempts and feedback**. Retention is off by default. Studio checks consent at
 operation admission. Turning it off revokes the authority of operations already
 in flight. Existing entries stay available in private review.
 
-Studio records Author Stroke checks, Flow redraws, Population and Model study attempts and saves, explicit edits, comparisons and returned result evidence.
+Studio records Author Stroke checks, authorized Codex attempts, Flow redraws, Population and Model study attempts and saves, explicit edits, comparisons and returned result evidence.
 Available records distinguish a new execution, cached work, retained edits,
 compiler diagnostics, human decisions and agent assessments. A comparison can
 remain unanswered. Explicit Skip represents an abstention. Corrections and

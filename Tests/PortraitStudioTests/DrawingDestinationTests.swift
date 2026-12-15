@@ -229,6 +229,71 @@ import Testing
     do { _ = try await server.receive(requestURL); Issue.record("Oversized request accepted") } catch {}
     await engineLibrary.closeLibrary(); await fixture.library.closeLibrary()
   }
+  @Test("A target commitment preserves prepared facts and deterministic submit while legacy tickets preserve their bytes")
+  func authoringCommitmentPreservesSubmission() async throws {
+    let fixture = try await DestinationFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let previous = fixture.service()
+    let legacy = try await fixture.ticket(previous)
+    struct HistoricalTicket: Encodable { let id: UUID; let facts: DrawingPreparedFacts }
+    let priorBytes = try DrawingArtifactCoding.encoder().encode(HistoricalTicket(id: legacy.id, facts: legacy.facts))
+    #expect(try DrawingArtifactCoding.encoder().encode(legacy) == priorBytes)
+    #expect(try JSONDecoder().decode(DrawingPreparedTicket.self, from: priorBytes) == legacy)
+    let key = DrawingRequestKey(namespace: UUID())
+    let previousReply = try await previous.handle(.submit(key, legacy))
+    await previous.close()
+    let verifiedTarget = ExchangeDigest.hash(Data("Synthetic target digest".utf8))
+    let current = DrawingDestinationService(library: fixture.library, returnDirectory: fixture.root.appendingPathComponent("results"),
+      prepare: { ref, engine, _ in .planned(try .init(drawing: ref, destination: engine, draftRevision: 1,
+        plan: fixture.plan, options: fixture.options, authoringTargetDigest: verifiedTarget)) },
+      current: { $0 })
+    #expect(try await current.handle(.submit(key, legacy)) == previousReply)
+    let bound = try await fixture.ticket(current)
+    #expect(bound.facts == legacy.facts && bound.authoringTargetDigest == verifiedTarget)
+    let boundKey = DrawingRequestKey(namespace: UUID())
+    let accepted = try await current.handle(.submit(boundKey, bound))
+    guard case .decision(let refusal) = accepted else { throw DrawingDestinationRefusal.preparationUnavailable }
+    #expect(refusal.reason == .issuanceSeamUnavailable)
+    #expect(try await current.handle(.submit(boundKey, bound)) == accepted)
+    let omitted = DrawingPreparedTicket(id: bound.id, facts: bound.facts)
+    #expect(try await current.handle(.submit(boundKey, omitted)) == .refused(.requestConflict))
+    await current.close()
+    await fixture.library.closeLibrary()
+  }
+
+  @Test("Oversized optional Prepare evidence leaves the exact ordinary acknowledgement intact")
+  func oversizedAuthoringObservationKeepsPrepare() async throws {
+    let fixture = try await DestinationFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let root = fixture.root.appendingPathComponent("bounded-prepare")
+    let client = DrawingDestinationClient(library: fixture.library, root: root)
+    let options = DrawingDestinationOptions(drawBorder: false, sheetPlacementIsCurrent: true,
+      paperCoverageIsCurrent: true, readiness: String(repeating: "s", count: DrawingDestinationAuthoringTarget.maximumOptionsBytes),
+      applicability: fixture.options.applicability, environment: .simulation)
+    let offered = ExchangeDigest.hash(Data("Synthetic observation commitment".utf8))
+    let service = DrawingDestinationService(library: fixture.library, returnDirectory: fixture.root.appendingPathComponent("results"),
+      prepare: { ref, engine, _ in .planned(try .init(drawing: ref, destination: engine, draftRevision: 1,
+        plan: fixture.plan, options: options, authoringTargetDigest: offered)) },
+      current: { $0 })
+    let server = DrawingDestinationFileServer(service: service, library: fixture.library, root: root, observedTarget: { _ in
+      Issue.record("Oversized options should be refused before looking for an authoring target.")
+      return nil
+    })
+    let delivery = try await client.enqueue(.prepare(fixture.reference), drawing: fixture.reference)
+    let request = DrawingDestinationFiles.requestURL(root: root, client: delivery.client, delivery: delivery.id)
+    let replyPath = try await server.receive(request)
+    let response = try DrawingDestinationFiles.read(DrawingDestinationResponse.self, from: replyPath)
+    guard case .prepared(let ticket) = response.reply else { throw DrawingDestinationRefusal.preparationUnavailable }
+    #expect(ticket.facts.options.byteLength > DrawingDestinationAuthoringTarget.maximumOptionsBytes)
+    #expect(ticket.facts.planID == fixture.plan.revisionID && ticket.facts.drawing == fixture.reference)
+    #expect(response.authoringTarget == nil && response.authoringTargetDigest == nil)
+    #expect(try await client.recoverPendingResponses() == [response])
+    #expect(try await fixture.library.records(kind: "adaptiveplotter.destination.job").isEmpty)
+    await server.close()
+    await service.close()
+    await fixture.library.closeLibrary()
+  }
+
   @Test("Failed result publication retries without creating another job")
   func failedReturn() async throws {
     let fixture = try await DestinationFixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }

@@ -56,7 +56,8 @@ struct PortraitStudioApp: App {
       if let launchError {
         ContentUnavailableView("Drawing Library configuration", systemImage: "folder.badge.questionmark", description: Text(launchError))
       } else {
-        PortraitStudioAuthoringWindow(authoring: authoring, acquisition: acquisition, library: library, delegate: delegate)
+        PortraitStudioAuthoringWindow(authoring: authoring, acquisition: acquisition, library: library, delegate: delegate,
+          codexTransport: CodexArtistClient())
       }
     }.defaultSize(width: 1440, height: 940)
       .commands { PortraitStudioFileCommands() }
@@ -106,12 +107,13 @@ struct PortraitStudioAuthoringWindow: View {
     })
   }
   init(authoring: PortraitAuthoringModel, acquisition: PortraitStudioModel, library: DrawingLibrary,
-    delegate: PortraitStudioApplicationDelegate, route: Binding<DrawingLibraryRoute>? = nil, showsCaptureLight: Bool = true) {
+    delegate: PortraitStudioApplicationDelegate, route: Binding<DrawingLibraryRoute>? = nil, showsCaptureLight: Bool = true,
+    codexTransport: (any CodexModelTransport)? = nil) {
     self.authoring = authoring; self.acquisition = acquisition; self.library = library; self.delegate = delegate
     routeOverride = route; self.showsCaptureLight = showsCaptureLight
     _corpusReview = State(initialValue: StudioCorpusReviewModel(library: library))
     _browserModel = State(initialValue: DrawingLibraryBrowserModel.portraitStudio(sketches: acquisition.sketches,
-      corpusCaptureStatus: authoring.corpusCaptureStatus))
+      corpusCaptureStatus: authoring.corpusCaptureStatus, codexTransport: codexTransport))
     let location = library.directoryURL.standardizedFileURL.resolvingSymlinksInPath()
     let isDefault = location == PortraitStudioApp.defaultLibraryURL.standardizedFileURL.resolvingSymlinksInPath()
     let key = "PortraitStudio.libraryRoute.v1" + (isDefault ? "" : "." + location.path)
@@ -135,7 +137,8 @@ struct PortraitStudioAuthoringWindow: View {
       handoff: { drawing, request in
         guard request.isCurrent else { return "Drawing handoff was cancelled." }
         return await prepareDrawingAtDestination(drawing, isStillCurrent: { request.isCurrent })
-      }, route: route, openStudio: openPhoto, model: browserModel, embedded: true, detailOnly: detailOnly, browsedDrawing: browsedDrawing)
+      }, route: route, openStudio: openPhoto, model: browserModel, embedded: true, detailOnly: detailOnly,
+      browsedDrawing: browsedDrawing, authoringTarget: delegate.authoringTarget)
   }
   private func prepareDrawingAtDestination(_ drawing: Drawing,
     isStillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
@@ -277,6 +280,8 @@ struct PortraitStudioAuthoringWindow: View {
           sendReason: sendUnavailableReason, send: { Task { await sendToPlotter() } })
         Button("Private corpus…", systemImage: "lock.doc") { showsCorpusReview = true }
           .padding(.trailing, 12)
+          .disabled(browserModel.hasPendingComparisonDecision)
+          .help(browserModel.hasPendingComparisonDecision ? "Choose or skip before opening private comparison evidence." : "")
           .accessibilityIdentifier("portrait.corpusReview")
       }
       Divider()
@@ -329,6 +334,7 @@ struct PortraitStudioAuthoringWindow: View {
     .task {
       let launchEpoch = routeEpoch
       delegate.authoring = authoring
+      delegate.stopModelWork = { [browserModel] in await browserModel.stopCodexWork() }
       installDocumentHandling()
       delegate.restorePortfolioWindow = {
         openWindow(id: "portrait-studio")
@@ -359,13 +365,15 @@ final class PortraitStudioApplicationDelegate: NSObject, NSApplicationDelegate, 
   var acquisition: PortraitStudioModel?
   var library: DrawingLibrary?
   var restorePortfolioWindow: (() -> Void)?
+  var stopModelWork: (@MainActor () async -> Void)?
   /// AppKit response adapter; terminating remains the sole admission flag.
   var replyToTermination: @MainActor (NSApplication, Bool) -> Void = {
     $0.reply(toApplicationShouldTerminate: $1)
   }
   private var revealDrawing: ((DrawingRef) -> Void)?
   private var pendingDrawingReveal: DrawingRef?
-  private var pendingDestinationReplies: [DrawingDestinationReply] = []
+  private var pendingDestinationReplies: [DrawingDestinationResponse] = []
+  @Published private(set) var authoringTarget: DrawingDestinationAuthoringTarget?
   private var pendingDrawingDocuments: [URL] = []
   private var drawingDocumentTask: Task<Void, Never>?
   private var terminating = false
@@ -427,7 +435,7 @@ final class PortraitStudioApplicationDelegate: NSObject, NSApplicationDelegate, 
     let client = destinationClient ?? DrawingDestinationClient(library: library, root: destinationRoot)
     destinationClient = client
     do {
-      pendingDestinationReplies += try await client.recoverPending()
+      pendingDestinationReplies += try await client.recoverPendingResponses()
       presentRecoveredDestinationReplies()
     } catch {
       if !terminating { documentError = "Drawing handoff recovery failed: " + error.localizedDescription }
@@ -436,13 +444,21 @@ final class PortraitStudioApplicationDelegate: NSObject, NSApplicationDelegate, 
   private func presentRecoveredDestinationReplies() {
     guard !terminating else { return }
     let replies = pendingDestinationReplies; pendingDestinationReplies = []
-    for reply in replies {
+    for response in replies {
+      let reply = response.reply
       if case .refused = reply { documentError = "The drawing could not be prepared. Review it in AdaptivePlotter." }
       if case .referencePreview = reply {
+        authoringTarget = nil
         documentError = nil
         destinationStatus = "Drawing opened in AdaptivePlotter. Restore placement calibration to prepare a motion plan."
       }
-      if case .prepared = reply { documentError = nil; destinationStatus = "Preparation received from AdaptivePlotter. Review the preview before choosing Draw." }
+      if case .prepared = reply {
+        authoringTarget = response.authoringTarget
+        documentError = nil
+        destinationStatus = response.authoringTarget == nil
+          ? "Preparation received from AdaptivePlotter. No authoring target was available. Review the preview before choosing Draw."
+          : "Preparation received from AdaptivePlotter. Review the preview before choosing Draw."
+      }
     }
   }
   func installDocumentHandling(library: DrawingLibrary, acquisition: PortraitStudioModel,
@@ -510,6 +526,7 @@ final class PortraitStudioApplicationDelegate: NSObject, NSApplicationDelegate, 
     }
     terminating = true
     Task {
+      await stopModelWork?()
       if await authoring?.shutdown() == false {
         terminating = false
         await drawingDocumentTask?.value

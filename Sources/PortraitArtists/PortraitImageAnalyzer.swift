@@ -71,6 +71,7 @@ package struct PortraitRenderRequest: Sendable {
   package var inputReference: SourceLink<ImageInputRef> = .none
   package var nominalPenWidthMM: Double? = nil
   package var capture: ArtistCapture? = nil
+  package var budget: ArtistBudget = .standard
 
   package init(
     data: Data,
@@ -87,7 +88,8 @@ package struct PortraitRenderRequest: Sendable {
     target: DrawingTarget? = nil,
     inputReference: SourceLink<ImageInputRef> = .none,
     nominalPenWidthMM: Double? = nil,
-    capture: ArtistCapture? = nil
+    capture: ArtistCapture? = nil,
+    budget: ArtistBudget = .standard
   ) {
     self.data = data
     self.pose = pose
@@ -104,6 +106,7 @@ package struct PortraitRenderRequest: Sendable {
     self.inputReference = inputReference
     self.nominalPenWidthMM = nominalPenWidthMM
     self.capture = capture
+    self.budget = budget
   }
 }
 
@@ -288,7 +291,7 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
       }
       let result = try await artistHost.draw(PortraitVectorArtist(raster: raster, layers: flowLayers),
         request: .init(input: input, requestedSize: request.requestedSize, target: request.target,
-          settings: settings, identity: identity, capture: request.capture))
+          settings: settings, identity: identity, budget: request.budget, capture: request.capture))
       let program = try result.requireProgram()
       timings.vectorMS = Self.milliseconds(started.duration(to: clock.now))
       let transformSummary: String?

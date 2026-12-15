@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct DrawableMachineRegion: Hashable, Codable, Sendable, CanonicalEncodable {
@@ -369,6 +370,37 @@ public enum DrawingPlanner {
       strokes: planned,
       checkpoints: checkpoints
     )
+  }
+
+  /// The optional ordinary frame is an authored stroke under the same placement.
+  /// Learning's retained calibration Border never participates in this composition.
+  package static func includingBorder(
+    program: DrawingProgram, artworkPlan: ExecutionPlanRevision, region: DrawableMachineRegion
+  ) throws -> (program: DrawingProgram, placement: DrawingPlacement, strokeID: StrokeID) {
+    let frame = DrawingFrameGeometry(extent: program.fieldExtent, placement: artworkPlan.placement)
+    guard frame.isContained(in: region) else {
+      throw PlotterModelError.invalidValue("The drawing frame is outside the accepted Boundary.")
+    }
+    let cameraMarker = artworkPlan.placement.cameraGeometry == nil ? "" : "|camera-geometry-v1"
+    let seed = "ordinary-drawing-frame-v1|\(program.contentHash)|\(artworkPlan.contentHash)"
+    let bytes = Array(SHA256.hash(data: Data(seed.utf8)).prefix(16))
+    let id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+      bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    guard let style = program.strokes.first?.style else {
+      throw PlotterModelError.invalidValue("The artwork has no pen style for its frame.")
+    }
+    var strokes = [LogicalStroke(id: StrokeID(id),
+      path: try Polyline(points: frame.fieldCorners + [frame.fieldCorners[0]]),
+      style: style, semanticRole: .drawing, ordering: 0)]
+    strokes += program.strokes.enumerated().map { index, stroke in
+      LogicalStroke(id: stroke.id, path: stroke.path, style: stroke.style,
+        semanticRole: stroke.semanticRole, ordering: UInt32(index + 1))
+    }
+    // Retain the composition marker consumed by candidate/no-redraw evidence.
+    return (try DrawingProgram(id: ProgramID(id), fieldExtent: program.fieldExtent,
+      strokes: strokes, source: DrawingSourceProvenance(kind: program.source.kind,
+        sourceIdentifier: "\(program.source.sourceIdentifier)\(cameraMarker)|draw-border-v1|artwork=\(program.contentHash)")),
+      artworkPlan.placement, StrokeID(id))
   }
 
   /// Segment clipping emits a new pen-down fragment after every excursion

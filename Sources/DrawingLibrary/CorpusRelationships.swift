@@ -14,13 +14,16 @@ extension CorpusRecord {
     switch self {
     case .attempt(let attempt):
       try attempt.verifyPopulationModelRoot(resolve: record)
+      try attempt.verifyCodexCorrection(resolve: record)
+      try attempt.verifyPrepareBasis(resolve: record)
     case .comparison(let presentation):
-      for candidate in presentation.candidates {
+      for (index, candidate) in presentation.candidates.enumerated() {
         guard let link = candidate.attempt, let retained = try record(link) else { continue }
         guard case .attempt(let attempt) = retained else {
           throw CorpusError.invalid("A presentation candidate references a different record kind.")
         }
         try candidate.verify(attempt: attempt, source: presentation.source)
+        if let matched = presentation.matched { try matched.verify(attempt, producer: matched.producers[index]) }
       }
     case .assessment(let assessment):
       if let previous = assessment.supersedes, let linked = try record(previous) {
@@ -70,17 +73,53 @@ extension CorpusRecord {
     switch self {
     case .attempt(let attempt):
       if case .unavailable = attempt.custody { return true }
+      if attempt.evidence.contains(where: { $0.role == .targetObservation }), attempt.targetBasisAttempt == nil { return true }
       if attempt.missing.contains(where: { $0.fact == .lineage }) { return true }
       if attempt.drawing != nil, attempt.drawingProof == nil { return true }
       if case .unavailable = attempt.drawingProof?.parent { return true }
       if case .unavailable = attempt.drawingProof?.input { return true }
       return false
     case .comparison(let comparison):
+      if comparison.matched != nil, comparison.candidates.contains(where: { $0.attempt == nil }) { return true }
       return comparison.source == nil && comparison.candidates.contains {
         $0.attempt == nil && $0.drawing == nil && $0.source == nil
       }
     case .assessment:
       return false
+    }
+  }
+}
+
+private extension CorpusAttempt {
+  func verifyPrepareBasis(resolve: (UUID) throws -> CorpusRecord?) throws {
+    guard let basisID = targetBasisAttempt, let observation = try prepareObservation(),
+      let related = try resolve(basisID) else { return }
+    let basis = try observation.verify()
+    guard case .attempt(let retained) = related, retained.drawing == observation.drawing,
+      let program = retained.program, program.id == basis.program, ExchangeDigest(program.contentHash) == basis.programHash,
+      program.fieldExtent == observation.sourceField,
+      let proof = retained.drawingProof, proof.input == basis.input, proof.parent == basis.parent else {
+      throw CorpusError.invalid("Prepared artwork differs from its retained basis and source lineage.")
+    }
+  }
+
+  func verifyCodexCorrection(resolve: (UUID) throws -> CorpusRecord?) throws {
+    guard let provenance, provenance.identity.artist == CodexStrokeProfile.producer, let parentID = parents.first else { return }
+    let settings = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: provenance.settingsJSON)
+    guard let linked = try resolve(parentID) else { return }
+    guard case .attempt(let attempt) = linked, attempt.outcome == .rejected,
+      let prior = attempt.provenance, settings.correctionOf == parentID,
+      settings.refusedRaw == attempt.rawOutput?.digest,
+      settings.refusedDiagnostics == .hash(try DrawingArtifactCoding.encoder().encode(attempt.diagnostics)),
+      prior.identity == provenance.identity, prior.input == provenance.input,
+      prior.instructions == provenance.instructions, prior.requestedSize == provenance.requestedSize,
+      prior.target == provenance.target, prior.budget == provenance.budget else {
+      throw CorpusError.invalid("Codex correction does not match the exact predecessor refusal.")
+    }
+    let original = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: prior.settingsJSON)
+    guard original.correctionOf == nil, original.field == settings.field, original.style == settings.style,
+      original.preparedPNG == settings.preparedPNG, original.targetObservation == settings.targetObservation else {
+      throw CorpusError.invalid("Codex correction altered its pinned input, field or context.")
     }
   }
 }

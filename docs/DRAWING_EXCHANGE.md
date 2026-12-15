@@ -230,6 +230,22 @@ responses without rewriting, and reveals a matching current ticket once without 
 Explicit user handoff may foreground the destination. View-owned route/layout callbacks
 and dynamic request/ticket guards prevent stale completion from retargeting selection.
 
+A correlated Prepare file reply can include an optional authoring observation
+from the destination's existing matching device preparation. The observation
+binds the exact source Drawing, destination, client, delivery, ticket,
+placement, target and declared environment. The destination adds a checksum of
+the captured target to the ticket at Prepare. It comes from the existing
+prepared device capture and covers the whole target, including resolution,
+pen policy and material. Native Draw and older tickets can omit this
+additional testimony. The shared planner reconstructs
+the original framed or unframed plan from the pinned authored Stroke program
+and options, then verifies the existing ticket's exact plan asset, revision
+and hash. The bounded observation travels only in the local control protocol.
+A reference-only preview or a Prepare outside the proof limits omits the
+observation. Studio can explicitly reuse its constraints as authoring input.
+The execution ticket and issuance digest authorize the original operation
+only. A newly authored Drawing requires its own Prepare.
+
 Result publication streams its seal, builds a same-directory private ZIP, synchronizes
 it and installs with exclusive atomic rename. A verified same-job result is reused;
 a divergent target is preserved. `includedAsOf` belongs to the chosen immutable

@@ -9,6 +9,11 @@ ROOT = Path(__file__).resolve().parent.parent
 GUARD = ROOT / "Scripts/check_repository_contract.sh"
 CLIENT = Path("Sources/PortraitArtists/SwiftSketchClient.swift")
 REVIEWED_CLIENT = (ROOT / CLIENT).read_bytes()
+CODEX = Path("Sources/PortraitStudio/CodexArtistClient.swift")
+CODEX_PROTOCOL = Path("Sources/PortraitStudio/CodexArtistProtocol.swift")
+CODEX_TRANSPORT = Path("Sources/PortraitStudioUI/CodexArtistTransport.swift")
+REVIEWED_CODEX_FILES = {path: (ROOT / path).read_bytes() for path in (CODEX, CODEX_PROTOCOL, CODEX_TRANSPORT)}
+CODEX_REVIEW_ERROR = "Studio Codex driver, protocol or input contract changed"
 
 
 class RepositoryContractTests(unittest.TestCase):
@@ -57,6 +62,59 @@ class RepositoryContractTests(unittest.TestCase):
                 result = self.run_guard({CLIENT: REVIEWED_CLIENT, path: "let denied = Process()\n"})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("unapproved child-process", result.stderr)
+
+    def test_accepts_only_the_reviewed_studio_driver_protocol_and_input_contract(self):
+        result = self.run_guard({CLIENT: REVIEWED_CLIENT, **REVIEWED_CODEX_FILES})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_studio_subprocess_changes_or_protocol_drift_force_review(self):
+        changes = (
+            (CODEX, b"let argv =", b"let duplicate = Process()\n    let argv ="),
+            (CODEX, b'"stdio://"', b'"ws://localhost:3333"'),
+            (CODEX, b'"/usr/bin/sandbox-exec"', b'"/bin/sh"'),
+            (CODEX_PROTOCOL, b'"shell_type":"disabled"', b'"shell_type":"unified_exec"'),
+            (CODEX_TRANSPORT, b"maximumPromptBytes = 384 * 1024", b"maximumPromptBytes = 385 * 1024"),
+            (CODEX_TRANSPORT, b"prompt.utf8.count <= maximumPromptBytes", b"prompt.count <= maximumPromptBytes"),
+        )
+        for path, old, new in changes:
+            with self.subTest(path=path, change=old):
+                self.assertIn(old, REVIEWED_CODEX_FILES[path])
+                result = self.run_guard({**REVIEWED_CODEX_FILES, path: REVIEWED_CODEX_FILES[path].replace(old, new)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(CODEX_REVIEW_ERROR, result.stderr)
+        for path in (CODEX_PROTOCOL, CODEX_TRANSPORT):
+            with self.subTest(missing=path):
+                result = self.run_guard({name: data for name, data in REVIEWED_CODEX_FILES.items() if name != path})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(CODEX_REVIEW_ERROR, result.stderr)
+
+    def test_network_remains_forbidden_inside_the_reviewed_studio_driver(self):
+        for capability in ("URLSession", "URLRequest", "NWConnection", "NWListener"):
+            with self.subTest(capability=capability):
+                result = self.run_guard({**REVIEWED_CODEX_FILES,
+                                         CODEX: REVIEWED_CODEX_FILES[CODEX] + f"\nlet denied = {capability}()\n".encode()})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("network capability", result.stderr)
+
+    def test_direct_process_primitives_and_other_same_basename_sources_remain_forbidden(self):
+        for path, operation in (
+            (Path("Sources/Other/CodexArtistClient.swift"), "Darwin.posix_spawn"),
+            (Path("Sources/PortraitStudio/Other.swift"), "posix_spawnp"),
+            (Path("Sources/PlotterApp/Unexpected.swift"), "fork"),
+            (Path("Sources/Other/Unexpected.swift"), "vfork"),
+            (Path("Sources/Other/Unexpected.swift"), "execve"),
+            (Path("Sources/Other/Unexpected.swift"), "popen"),
+            (Path("Sources/Other/Unexpected.swift"), "Darwin.system"),
+            (Path("Sources/Other/Unexpected.swift"), "system"),
+            (Path("Sources/Other/Unexpected.swift"), "Process.init"),
+            (CODEX_PROTOCOL, "posix_spawn"),
+            (CODEX_TRANSPORT, "Process"),
+        ):
+            with self.subTest(path=path, operation=operation):
+                result = self.run_guard({**REVIEWED_CODEX_FILES,
+                                         path: REVIEWED_CODEX_FILES.get(path, b"") + f"\nlet denied = {operation}()\n".encode()})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unapproved child-process capability", result.stderr)
 
     def test_non_swift_product_source_remains_forbidden(self):
         for suffix in ("py", "js", "ts"):

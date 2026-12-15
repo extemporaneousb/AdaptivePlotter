@@ -71,7 +71,8 @@ final class AdaptivePlotterApplicationDelegate: NSObject, NSApplicationDelegate 
   var applicationRuntime: PlotterApplicationRuntime { composition.application }
   private let destinationRoot: URL
   private lazy var destinationFileServer = DrawingDestinationFileServer(service: applicationRuntime.drawingDestination,
-    library: applicationRuntime.receivedDrawings.sketches.library, root: destinationRoot)
+    library: applicationRuntime.receivedDrawings.sketches.library, root: destinationRoot,
+    observedTarget: { [weak self] ticket in self?.applicationRuntime.observedAuthoringTarget(ticket) })
   private struct PreparationReplyKey: Hashable { let client: UUID; let delivery: UUID }
   private var observedPreparationReplies: Set<PreparationReplyKey> = []
   private var revealPreparedDrawing: DrawingDestinationReveal?

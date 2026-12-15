@@ -12,6 +12,11 @@ public struct CorpusDrawingProof: Codable, Equatable, Sendable {
   public let parent: SourceLink<DrawingRef>
   public let input: SourceLink<ImageInputRef>
 
+  func producerIdentifier() throws -> String {
+    struct Header: Decodable { struct Producer: Decodable { let id: String }; let producer: Producer }
+    return try JSONDecoder().decode(Header.self, from: record.bytes).producer.id
+  }
+
   func verify(reference: DrawingRef) throws -> DrawingProgram {
     try record.verify(); try program.verify(); try producer.verify()
     struct Wire: Decodable {

@@ -23,7 +23,7 @@ package final class PortraitSketchCollection {
   private var cursor: DrawingLibraryCursor?
   private var selectionRevision: UInt64 = 0
   private var closing = false
-  @ObservationIgnored private var inFlight = 0
+  @ObservationIgnored package private(set) var inFlight = 0
   @ObservationIgnored private var redrawCancellation: (@MainActor () -> Void)?
   @ObservationIgnored private var photoMetadataWork: Task<String?, Never>?
   @ObservationIgnored private var drainWaiters: [CheckedContinuation<Void, Never>] = []
@@ -77,8 +77,9 @@ package final class PortraitSketchCollection {
     let receipt = try await library.retain(drawing, reason: reason)
     return try await library.drawing(receipt.reference)
   }
-  package func retainAuthoredStroke(_ drawing: Drawing, intent: DrawingLibraryRetentionIntent) async throws -> Drawing {
-    try await retainBeforeCancellation(drawing, reason: "hand-authored-stroke", intent: intent)
+  package func retainAuthoredStroke(_ drawing: Drawing, intent: DrawingLibraryRetentionIntent,
+    reason: String = "hand-authored-stroke") async throws -> Drawing {
+    try await retainBeforeCancellation(drawing, reason: reason, intent: intent)
   }
   package func retainRedrawnDrawing(_ drawing: Drawing, dependencies: [DrawingRef],
     intent: DrawingLibraryRetentionIntent) async throws -> Drawing {

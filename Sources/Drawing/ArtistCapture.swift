@@ -6,7 +6,7 @@ import PlotterModel
 public struct ArtistCapture: Sendable {
   public enum Use: Sendable { case executed, compilerReplay, workerReplay, workerJoin, retainedMarkBankReuse }
   public enum Artifact: Hashable, Sendable {
-    case rawOutput, preparedInput, analysis, workerInput, workerPreview, workerProvenance, workerResponse, modelReceipt
+    case rawOutput, preparedInput, analysis, workerInput, workerPreview, workerProvenance, workerResponse, modelReceipt, targetObservation
   }
 
   public enum Event: Sendable {

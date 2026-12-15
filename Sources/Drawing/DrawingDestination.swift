@@ -98,8 +98,10 @@ public struct DrawingPreparation: Sendable {
   public let facts: DrawingPreparedFacts
   public let planBytes: Data
   public let optionsBytes: Data
+  public let authoringTargetDigest: ExchangeDigest?
   public init(drawing: DrawingRef, destination: UUID, draftRevision: UInt64,
-    plan: ExecutionPlanRevision, options: DrawingDestinationOptions) throws {
+    plan: ExecutionPlanRevision, options: DrawingDestinationOptions, authoringTargetDigest: ExchangeDigest? = nil) throws {
+    self.authoringTargetDigest = authoringTargetDigest
     facts = try .init(drawing: drawing, destination: destination, draftRevision: draftRevision, plan: plan, options: options)
     planBytes = try DrawingArtifactCoding.encoder().encode(plan)
     optionsBytes = try DrawingArtifactCoding.encoder().encode(options)
@@ -108,7 +110,11 @@ public struct DrawingPreparation: Sendable {
 public struct DrawingPreparedTicket: Codable, Equatable, Sendable {
   public let id: UUID
   public let facts: DrawingPreparedFacts
-  public init(id: UUID = UUID(), facts: DrawingPreparedFacts) { self.id = id; self.facts = facts }
+  /// Optional authoring testimony. Execution admission still evaluates the prepared facts.
+  public let authoringTargetDigest: ExchangeDigest?
+  public init(id: UUID = UUID(), facts: DrawingPreparedFacts, authoringTargetDigest: ExchangeDigest? = nil) {
+    self.id = id; self.facts = facts; self.authoringTargetDigest = authoringTargetDigest
+  }
 }
 public enum DrawingJobPhase: String, Codable, Sendable { case refused, reconciling, accepted, cancelRequested, settled }
 public struct DrawingJobDecision: Codable, Equatable, Sendable {

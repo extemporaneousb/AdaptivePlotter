@@ -162,8 +162,9 @@ package actor PortraitCorpusCapture {
     if let boundProvenance { provenance = boundProvenance }
     else if case .present(let input) = boundInput { provenance = self.provenance?.bindingImageInput(input) }
     else { provenance = self.provenance }
-    let evidence = Self.artifactRoles.compactMap { first, second in
-      artifacts[first].map { CorpusArtifactCapture(second, bytes: $0) }
+    let evidence = Self.artifactRoles.compactMap { first, second -> CorpusArtifactCapture? in
+      if first == .targetObservation, provenance == nil { return nil }
+      return artifacts[first].map { CorpusArtifactCapture(second, bytes: $0) }
     }
     let hasPreview = previewPNG != nil || previewRecipe != nil
     var missingFacts = missing(for: provenance, document: document, program: program, drawing: drawing,
@@ -179,6 +180,13 @@ package actor PortraitCorpusCapture {
   }
 
   private func retain(_ attempt: CorpusAttemptCapture) async -> Bool {
+    // A settled observation can record cancellation even when its caller has
+    // already been cancelled. Keep the owning operation joined to the write.
+    let settlement = Task { await retainSettled(attempt) }
+    return await settlement.value
+  }
+
+  private func retainSettled(_ attempt: CorpusAttemptCapture) async -> Bool {
     do {
       try await library.retainCorpusAttempt(attempt, consent: consent)
     } catch {
@@ -200,6 +208,7 @@ package actor PortraitCorpusCapture {
     (.preparedInput, .preparedInput), (.analysis, .analysis), (.workerInput, .workerInput),
     (.workerPreview, .workerPreview), (.workerProvenance, .workerProvenance),
     (.workerResponse, .workerResponse), (.modelReceipt, .modelReceipt),
+    (.targetObservation, .targetObservation),
   ]
 
   private func missing(for provenance: ArtistProvenance?, document: StrokeDocument?, program: DrawingProgram?,

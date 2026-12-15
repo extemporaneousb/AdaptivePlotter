@@ -8,6 +8,69 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Studio Codex authoring and matched comparison, 2026-12-15
+
+[Studio workflow tests](../Tests/PortraitStudioTests/StudioCodexWorkflowTests.swift)
+used synthetic input and disposable Libraries. Blank Stroke took the shared
+compiler path, produced the same located geometry refusal as Author Stroke and
+sent the exact rejected bytes and mechanical observations for one correction.
+An injected storage error retried the same compiled Drawing and save intent.
+The edited Drawing reopened and crossed a sealed Drawing Exchange carrier.
+The Photo variant control sent the exact prepared luminance crop, reopened the
+Drawing cold, and aligned the same paths to the verified original through the
+common overlay both locally and after independently admitted Drawing Exchange.
+Cancellation, late-result replacement and a revoked private consent generation
+were exercised. An ASCII response and a shorter escape-heavy response retained
+their exact refusals when the correction would exceed the composed prompt's
+byte limit. A compound typed response exceeded its stroke ceiling and also
+contained invalid geometry. The retained first diagnostic matched the host's
+budget refusal and linked the subsequent correction.
+
+The matched Flow comparison used the same prepared input, field, dimensions,
+target state, stroke and point budgets, appearance and reference renderer. A/B
+sides were anonymized and randomized; an operator who saw the prior preview
+could recognize artwork. The fixtures retained an agent selection with its
+rubric and rationale, agent and human abstentions, and a malformed-agent
+failure with no human response. Independent Swift and Python readers verified
+the clean-directory comparison freeze. Python also reconstructed every
+prepared raster pixel for the 320 × 320 fixture from the sealed luminance
+asset. Re-pinned changes to a repair predecessor, a standalone admitted
+budget, producer order, comparison budget and reference pixels were refused.
+The corpus kept a pair with a missing exact attempt in an inspection-only
+group, even when another occurrence referenced the same Drawing. An injected
+failure before or after native commit released the pending preparation.
+With delayed image decoding the panel admitted no human or model judgment.
+The model outcome stayed out of the private review until human response or
+closure. Closing during an unsettled model turn retained no verdict.
+
+The [application spool tests](../Tests/PlotterAppTests/StrokeDestinationWorkflowTests.swift)
+used disposable machine, camera and calibration fixtures to prepare source-free
+and Photo-backed agent Drawings. The destination correlated the actual target
+without another machine query. Clean-directory replay verified the exact
+ticket and its framed or unframed plan. The genuine ticket's target checksum
+refused a coherently repinned device fact even after the private request and
+observation checksums were updated. An older ticket retained its original
+encoding and stable submit lookup. A blank authoring request using a prior held-out photo's target
+joined that prior group and could not reopen it as training material.
+Oversized optional proof left the ordinary Prepare available. A separate
+[simulation](../Tests/PlotterAppTests/DrawingDestinationCompositionTests.swift)
+opened an unplaced Drawing with no authoring target. Observed environment and
+resolution-source labels retained the fixture's separate declarations. No
+test exercised an attended device or verified physical ink.
+
+The [signed CLI tests](../Tests/PortraitStudioTests/CodexArtistClientTests.swift)
+exercised the exact CLI 0.177.1 in the restricted child process. Signed drawing,
+assessment and end-to-end Studio authoring and cold save used a private synthetic
+provider. The observed turn carried the selected fixture data in order, with
+an empty tool list. The process rejected unsolicited tool-shaped replies.
+The fresh isolated Keychain check reported authentication required and sent no
+network request. The managed Studio identity directory was absent at the
+separate existence check. The outstanding verification is one benign Studio
+drawing against the real hosted Astra provider after first-party sign-in.
+Cold Studio Drawing and private attempt receipts preserved the
+`synthetic-loopback` revision. These are fixture observations. Hosted model
+quality and preference remain unmeasured.
+
 ## Private Studio corpus and clean-directory verification, 2026-12-15
 
 [Studio workflow tests](../Tests/PortraitStudioTests/StudioCorpusWorkflowTests.swift)

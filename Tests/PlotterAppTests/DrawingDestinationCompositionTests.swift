@@ -21,8 +21,16 @@ import Testing
       let drawing = try drawingTestValue(program: portraitPersistenceCandidate(seed: 413).program)
       let retained = try await app.receivedDrawings.sketches.retain(drawing, reason: "test-handoff")
       let ref = try #require(retained.reference)
-      let reply = try await app.drawingDestination.handle(.prepare(ref))
-      #expect(reply == .referencePreview(ref))
+      let library = app.receivedDrawings.sketches.library
+      let spool = library.directoryURL.appendingPathComponent("unplaced-spool")
+      let client = DrawingDestinationClient(library: library, root: spool)
+      let server = DrawingDestinationFileServer(service: app.drawingDestination, library: library, root: spool,
+        observedTarget: { app.observedAuthoringTarget($0) })
+      let delivery = try await client.enqueue(.prepare(ref), drawing: ref)
+      let request = DrawingDestinationFiles.requestURL(root: spool, client: delivery.client, delivery: delivery.id)
+      _ = try await server.receive(request)
+      let response = try #require(try await client.recoverPendingResponses().first)
+      #expect(response.reply == .referencePreview(ref) && response.authoringTarget == nil)
       let window = DestinationWindowBindings()
       #expect(window.presentation.reveal(.unplaced(ref), application: app))
       #expect(window.route.drawing == ref && window.route.workspace == .plotter)

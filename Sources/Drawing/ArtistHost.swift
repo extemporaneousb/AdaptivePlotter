@@ -209,6 +209,11 @@ public actor ArtistHost {
       max(0, min(budget.maximumPoints, targetPoints, DrawingExchangeLimits.maximumPoints)))
   }
 
+  package static func validateBudget(_ candidate: StrokeDocument, budget: ArtistBudget, target: DrawingTarget?) throws {
+    let (strokes, points) = limits(budget, target: target)
+    _ = try pointCount(candidate, strokeLimit: strokes, pointLimit: points)
+  }
+
   private static func pointCount(_ candidate: StrokeDocument, strokeLimit: Int, pointLimit: Int) throws -> Int {
     try Task.checkCancellation()
     guard candidate.strokes.count <= strokeLimit else { throw ArtistDiagnostic.strokeBudget(maximum: strokeLimit) }

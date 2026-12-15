@@ -89,7 +89,15 @@ extension DrawingLibrary {
     }
     switch record {
     case .attempt(let attempt):
-      records(attempt.parents)
+      records(record.corpusDependencies)
+      if let observation = try attempt.prepareObservation() {
+        let basis = try observation.verify()
+        result.merge(try drawingLinks(observation.drawing, token: token))
+        result.anchors.append(token("program", basis.programHash.description))
+        if let parent = basis.parent.reference { result.merge(try drawingLinks(parent, token: token)) }
+        if let input = basis.input.reference { result.merge(try inputLinks(input, token: token)) }
+        if attempt.targetBasisAttempt == nil { result.unresolved.append("The prepared artwork has no exact retained corpus occurrence.") }
+      }
       if let reason = attempt.missing.first(where: { $0.fact == .lineage }) { result.unresolved.append(reason.reason) }
       result.anchors.append(token("candidate", attempt.id.corpusKey))
       if let program = attempt.program { result.anchors.append(token("program", program.contentHash.description)) }
@@ -116,6 +124,7 @@ extension DrawingLibrary {
         if let drawing = candidate.drawing { result.merge(try drawingLinks(drawing, token: token)) }
         if let source = candidate.source { result.merge(try photoLinks(source, token: token)) }
         if let program = candidate.program { result.anchors.append(token("program", program.contentHash.description)) }
+        if comparison.matched != nil, let reason = candidate.attemptUnavailable { result.unresolved.append(reason) }
         if candidate.attempt == nil && candidate.drawing == nil && candidate.source == nil && comparison.source == nil {
           result.unresolved.append("A presented candidate has no source or linked attempt.")
         }

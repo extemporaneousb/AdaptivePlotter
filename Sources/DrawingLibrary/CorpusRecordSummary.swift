@@ -33,7 +33,7 @@ enum CorpusSummaryKind: Codable, Equatable, Sendable {
   }
 
   enum Answer: String, Codable, Sendable {
-    case ranking, selection, correction, abstention, rejection, restoration, approval, diagnostics, completion, evidence
+    case ranking, selection, correction, abstention, rejection, restoration, approval, diagnostics, completion, evidence, failure
 
     init(_ answer: CorpusAssessmentAnswer) {
       switch answer {
@@ -41,6 +41,7 @@ enum CorpusSummaryKind: Codable, Equatable, Sendable {
       case .selected: self = .selection
       case .correction: self = .correction
       case .abstained: self = .abstention
+      case .agentFailure: self = .failure
       case .rejected: self = .rejection
       case .restored: self = .restoration
       case .approved: self = .approval

@@ -72,6 +72,27 @@ authoring catalog, acquires photos and composes the Flow Edge artist.
 `AdaptivePlotter` receives a selected immutable revision and owns placement,
 machine calibration, execution and physical evidence.
 
+The standalone Studio executable owns the restricted signed Codex subprocess.
+StudioUI supplies the typed transport request and manages explicit submission
+consent, cancellation and the active Drawing selection. The Codex artist
+parses returned Stroke through the same ArtistHost and compiler as other
+artists. Photo-backed requests send a PNG derived from the exact selected
+ImageInput. The original stays with its Library and DX custody. The transport
+and correction preflight share the limit on the UTF-8 bytes of the composed
+prompt, including JSON escaping. A matched Flow run uses the same prepared
+raster, target and request budget. Local comparison evidence records exact
+attempt IDs, anonymous side order and separate human and model outcomes.
+Studio reveals the model outcome after the human has chosen or skipped.
+Closing a comparison preserves any settled model outcome in the consented
+corpus. Missing exact attempts leave the connected group inspection-only.
+
+A local Prepare observation pins the prior Drawing and its exact ticket.
+The Drawing model replays the bounded source geometry and prepared options
+using the shared plan and frame composition. The original ticket pins the
+resulting plan bytes. A target-bearing corpus attempt joins the prior
+artwork's source and ancestry even when the new drawing starts blank.
+The remote request carries only the approved drawing constraints.
+
 `Drawing` owns immutable Drawing, Photo and ImageInput records, their reference
 types and the Drawing Exchange codecs. It depends on `PlotterModel` for geometry
 and value types. `Drawing.ArtistHost` invokes typed asynchronous artists, applies

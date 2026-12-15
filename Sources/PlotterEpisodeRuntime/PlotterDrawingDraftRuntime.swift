@@ -1,4 +1,3 @@
-import CryptoKit
 import EpisodeCore
 import Foundation
 import PlotterEpisodeModel
@@ -501,7 +500,7 @@ public enum PlotterDrawingPlanningAdapter {
       let artworkPlan = plan
       var frameStrokeID: StrokeID?
       if drawBorder {
-        let composed = try includingBorder(program: program, artworkPlan: plan,
+        let composed = try DrawingPlanner.includingBorder(program: program, artworkPlan: plan,
           region: drawableRegion)
         executionProgram = composed.program
         frameStrokeID = composed.strokeID
@@ -529,37 +528,6 @@ public enum PlotterDrawingPlanningAdapter {
         failure: String(describing: error)
       )
     }
-  }
-
-  /// The optional ordinary frame is an authored stroke under the same placement.
-  /// Learning's retained calibration Border never participates in this composition.
-  private static func includingBorder(
-    program: DrawingProgram, artworkPlan: ExecutionPlanRevision, region: DrawableMachineRegion
-  ) throws -> (program: DrawingProgram, placement: DrawingPlacement, strokeID: StrokeID) {
-    let frame = DrawingFrameGeometry(extent: program.fieldExtent, placement: artworkPlan.placement)
-    guard frame.isContained(in: region) else {
-      throw PlotterModelError.invalidValue("The drawing frame is outside the accepted Boundary.")
-    }
-    let cameraMarker = artworkPlan.placement.cameraGeometry == nil ? "" : "|camera-geometry-v1"
-    let seed = "ordinary-drawing-frame-v1|\(program.contentHash)|\(artworkPlan.contentHash)"
-    let bytes = Array(SHA256.hash(data: Data(seed.utf8)).prefix(16))
-    let id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-      bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
-    guard let style = program.strokes.first?.style else {
-      throw PlotterModelError.invalidValue("The artwork has no pen style for its frame.")
-    }
-    var strokes = [LogicalStroke(id: StrokeID(id),
-      path: try Polyline(points: frame.fieldCorners + [frame.fieldCorners[0]]),
-      style: style, semanticRole: .drawing, ordering: 0)]
-    strokes += program.strokes.enumerated().map { index, stroke in
-      LogicalStroke(id: stroke.id, path: stroke.path, style: stroke.style,
-        semanticRole: stroke.semanticRole, ordering: UInt32(index + 1))
-    }
-    // Retain the composition marker consumed by candidate/no-redraw evidence.
-    return (try DrawingProgram(id: ProgramID(id), fieldExtent: program.fieldExtent,
-      strokes: strokes, source: DrawingSourceProvenance(kind: program.source.kind,
-        sourceIdentifier: "\(program.source.sourceIdentifier)\(cameraMarker)|draw-border-v1|artwork=\(program.contentHash)")),
-      artworkPlan.placement, StrokeID(id))
   }
 
   /// Center the authored frame independently of sparse/asymmetric ink.

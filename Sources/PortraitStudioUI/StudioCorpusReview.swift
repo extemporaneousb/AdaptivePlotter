@@ -432,6 +432,7 @@ package struct StudioCorpusReview: View {
               Text("Alternative \(index + 1)")
               if let preview = candidate.preview { image(preview.bytes, label: "Alternative \(index + 1)") }
               else if let missing = candidate.missing { Text(missing).foregroundStyle(.secondary) }
+              if let attemptUnavailable = candidate.attemptUnavailable { Text(attemptUnavailable).foregroundStyle(.secondary) }
             }
           case .assessment(let value):
             Text(assessmentDetail(value)).font(.callout)
@@ -516,10 +517,12 @@ package struct StudioCorpusReview: View {
     case .ranking(let groups, let unranked):
       let tied = groups.map(alternatives).joined(separator: " › ")
       return [tied, unranked.isEmpty ? "" : "Unranked: " + alternatives(unranked)].filter { !$0.isEmpty }.joined(separator: "\n")
-    case .selected(let id): return alternatives([id])
+    case .selected(let id):
+      return [alternatives([id]), assessment.agentRationale].compactMap { $0 }.joined(separator: "\n")
     case .approved(let ids), .rejected(let ids), .restored(let ids): return alternatives(ids)
     case let .correction(from, to): return from.uuidString + " → " + to.uuidString
     case .abstained(let reason): return reason
+    case .agentFailure(let code): return "Agent failed (" + code + ")"
     case .diagnostics(let items):
       return items.isEmpty ? "The compiler returned no diagnostics." : items.map(\.detail).joined(separator: "\n")
     case let .controllerCompletion(state, dispatch): return state + " · " + dispatch

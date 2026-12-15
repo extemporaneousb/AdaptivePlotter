@@ -130,7 +130,7 @@ extension CorpusRecord {
   var corpusDependencies: [UUID] {
     let dependencies: [UUID]
     switch self {
-    case .attempt(let attempt): dependencies = attempt.parents
+    case .attempt(let attempt): dependencies = attempt.parents + [attempt.targetBasisAttempt].compactMap { $0 }
     case .comparison(let basis): dependencies = basis.candidates.compactMap(\.attempt)
     case .assessment(let assessment):
       var linked = [assessment.supersedes].compactMap { $0 }
@@ -153,6 +153,11 @@ extension CorpusRecord {
       if let parent = attempt.drawingProof?.parent.reference { identities.append("drawing:\(parent.digest)") }
       if let input = attempt.drawingProof?.input.reference { identities.append("input:\(input.digest)") }
       if let program = attempt.program { identities.append("program:\(program.contentHash)") }
+      if let observation = try? attempt.prepareObservation(), let basis = try? observation.verify() {
+        identities += ["drawing:\(observation.drawing.digest)", "program:\(basis.programHash)"]
+        if let parent = basis.parent.reference { identities.append("drawing:\(parent.digest)") }
+        if let input = basis.input.reference { identities.append("input:\(input.digest)") }
+      }
       switch attempt.custody {
       case let .library(photo, input, original):
         identities += ["photo:\(photo.digest)", "source:\(original)"]
