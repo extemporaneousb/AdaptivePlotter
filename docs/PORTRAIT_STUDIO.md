@@ -65,6 +65,46 @@ existing camera acquisition owner. Quit cancels and joins generation and fitting
 stops capture and waits for durable work. The standalone app has no controller,
 calibration, motion, paper-clearance or mechanical Learning controls.
 
+## Author a Stroke drawing
+
+In **Photos**, choose **Author Stroke** in the Drawing Library. Type in the scratch
+editor or choose **Open .stroke File…** for an existing source. Choose **Check
+and Save** to validate and retain a new source-free Drawing. Correct a reported
+line and column in the editor and try again. Diagnostics identify the stroke when
+available. Malformed UTF-8 appears as replacement characters in the editor.
+The first validation uses the exact file bytes so its diagnostic points to the
+original source. A validation failure leaves the Library and current selection
+intact. Closing during a save cancels a request still waiting for the Library.
+A save the Library has already accepted can finish after the editor closes.
+If a save reports a Library error, **Retry Save** uses the same save intent.
+
+```text
+FIELD 100 100
+STROKE 10 10 50 85 90 10
+STROKE 30 40 70 40
+```
+
+The first line sets field width and height. Every following stroke gives pen-down
+X Y pairs in path order, from the lower-left origin with X to the right and Y up.
+To close a stroke, give its first point again as its last point. Studio supplies
+its black reference style with nominal line width 0.4 and leaves the physical
+pen width unknown. Stroke files have a 4 MiB input limit. See the full
+[Stroke v1 syntax and limits](DRAWING_EXCHANGE.md#stroke-v1-authoring-text).
+
+The saved Drawing uses the normal Library preview, **Edit** and Done controls.
+Each membership save retains an exact parent. That parent carries the successfully
+submitted source in its producer receipt, including original spacing and line
+endings. **Export Stroke** writes canonical v1 text for a supported selection.
+Reimport gives the paths in the same order and direction under Studio's Stroke
+style, with fresh program and stroke IDs. Use **Export Drawing** to preserve the
+exact revision, source receipt, ancestry and pen style. It also handles Drawings
+whose styles, roles or size cannot be represented by Studio's Stroke export.
+
+**Send to Plotter** prepares the exact retained revision in AdaptivePlotter.
+Stroke validation checks the artwork in its authored field. AdaptivePlotter
+reports placement and controller-resolution requirements at the chosen size in
+its Drawing preview and Draw readiness.
+
 ## Edit a retained Drawing
 
 In Portrait Studio, open **Photos** and choose **Drawings**, or select a photo

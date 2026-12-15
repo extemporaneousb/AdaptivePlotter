@@ -43,7 +43,7 @@ package final class PortraitLineEditModel: Identifiable {
     let intents = takeOutstandingIntents()
     guard !intents.isEmpty else { return }
     let settlement: Task<Void, Never>? = isBusy ? Task { await self.awaitSaveSettlement() } : nil
-    sketches.discardStrokeEditPreparations(intents, after: settlement)
+    sketches.discardRetentionPreparations(intents, after: settlement)
   }
   private func takeOutstandingIntents() -> Set<UUID> {
     let intents = outstandingIntentIDs; outstandingIntentIDs.removeAll(); return intents
@@ -112,7 +112,7 @@ package final class PortraitLineEditModel: Identifiable {
       let saved = try await sketches.saveStrokeEdit(base: base, keptStrokeIDs: kept,
         parentIntentID: parentIntentID, editIntentID: editID)
       let obsolete = takeOutstandingIntents()
-      if !obsolete.isEmpty { await sketches.discardStrokeEditPreparations(obsolete).value }
+      if !obsolete.isEmpty { await sketches.discardRetentionPreparations(obsolete).value }
       guard !isClosed, !sketches.isClosing, !Task.isCancelled,
         sketches.selectionEpoch == openingSelectionEpoch else { return false }
       savedDrawing = saved; savedMask = mask; error = nil

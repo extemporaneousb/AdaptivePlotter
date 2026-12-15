@@ -72,6 +72,16 @@ extension DrawingLibrary {
     let prepared = try prepareRetention(drawing,title:title,reason:reason,closure:closure,intent:intent)
     return try commitRetention(prepared)
   }
+  /// Check inside the Library actor after any mailbox wait. Publication must
+  /// settle once the synchronous retention transaction begins.
+  package func retainUnlessCancelled(_ drawing: Drawing, reason: String,
+    intent: DrawingLibraryRetentionIntent) throws -> DrawingLibraryRetention {
+    try Task.checkCancellation()
+    try open()
+    try Task.checkCancellation()
+    return try retain(drawing, reason: reason, intent: intent)
+  }
+
   public func prepareRetention(_ drawing:Drawing,title:String?=nil,reason:String,
     closure:DrawingLibraryRetainedClosure = .empty,intent:DrawingLibraryRetentionIntent = .init())throws->DrawingLibraryPreparedRetention {
     try prepareRetention(drawing, title: title, reason: reason, closure: closure,

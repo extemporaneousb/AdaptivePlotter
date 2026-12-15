@@ -1,0 +1,187 @@
+import Foundation
+import Observation
+import PlotterModel
+import PortraitCore
+import SwiftUI
+
+/// Source files and canonical projections never replace the retained Drawing.
+package enum StrokeAuthoring {
+  package static let producerID = "adaptiveplotter.hand-authored-stroke"
+  package static let source = try! DrawingSourceProvenance(
+    kind: producerID, sourceIdentifier: "portrait-studio-stroke-v1")
+  package static let example = """
+    FIELD 100 100
+    STROKE 10 10 50 85 90 10
+    STROKE 30 40 70 40
+
+    """
+
+  struct SourceFile: Sendable {
+    let text: String
+    let exactBytes: Data
+  }
+
+  private struct Receipt: Codable {
+    let profile: String
+    let originalUTF8: Data
+  }
+
+  enum FileError: LocalizedError {
+    case wrongExtension
+    case unreadableSource
+    case sourceLimit
+    case receiptLimit
+    case unsupportedStyle
+
+    var errorDescription: String? {
+      switch self {
+      case .wrongExtension: "Choose a .stroke file."
+      case .unreadableSource: "Choose a regular Stroke text file."
+      case .sourceLimit: "Stroke source exceeds \(StrokeText.maximumBytes / (1024 * 1024)) MiB."
+      case .receiptLimit: "The original Stroke source exceeds the Drawing Exchange record limit."
+      case .unsupportedStyle:
+        "This drawing uses a different pen or width from Studio's Stroke style. Export Drawing to preserve its appearance."
+      }
+    }
+  }
+
+  static func message(for error: Error) -> String {
+    if let stroke = (error as? StrokeDiagnostic)?.strokeID {
+      return error.localizedDescription + " Stroke " + stroke.description + "."
+    }
+    return error.localizedDescription
+  }
+
+  static func read(_ url: URL) async throws -> SourceFile {
+    try await background {
+      guard url.pathExtension.lowercased() == "stroke" else { throw FileError.wrongExtension }
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+      guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+        throw FileError.unreadableSource
+      }
+      let file = try FileHandle(forReadingFrom: url)
+      defer { try? file.close() }
+      var data = Data()
+      while data.count <= StrokeText.maximumBytes {
+        try Task.checkCancellation()
+        guard let chunk = try file.read(upToCount: min(64 * 1024, StrokeText.maximumBytes + 1 - data.count)),
+          !chunk.isEmpty else { break }
+        data.append(chunk)
+      }
+      guard data.count <= StrokeText.maximumBytes else { throw FileError.sourceLimit }
+      // The editor displays replacement characters for malformed UTF-8.
+      // Validation still sees the original bytes until the operator edits.
+      return .init(text: String(decoding: data, as: UTF8.self), exactBytes: data)
+    }
+  }
+
+  static func compile(text: String, exactBytes: Data?, id: ProgramID) async throws -> Drawing {
+    try await background {
+      guard (exactBytes?.count ?? text.utf8.count) <= StrokeText.maximumBytes else { throw FileError.sourceLimit }
+      let original = exactBytes ?? Data(text.utf8)
+      let document = try StrokeText.parse(original, id: id, source: source, style: PortraitAuthoringModel.defaultStrokeStyle)
+      let program = try StrokeCompiler.compile(document)
+      try Task.checkCancellation()
+      let record = try DrawingArtifactCoding.encoder().encode(
+        Receipt(profile: producerID + "/1", originalUTF8: original))
+      guard record.count <= ExchangeJSON.maximumRecordBytes else { throw FileError.receiptLimit }
+      let producer = try DrawingProducerReceipt(id: producerID, version: "1", recordJSON: record)
+      return try Drawing(program: program, input: .none, parent: .none, producer: producer)
+    }
+  }
+
+  static func canonicalText(_ drawing: Drawing) async throws -> Data {
+    try await background {
+      try drawing.capabilities.require(.preview)
+      let projection = try StrokeText.writeCanonical(drawing.program)
+      guard projection.style == PortraitAuthoringModel.defaultStrokeStyle else { throw FileError.unsupportedStyle }
+      return projection.data
+    }
+  }
+
+  static func write(_ data: Data, to url: URL) async throws {
+    try await background {
+      guard url.pathExtension.lowercased() == "stroke" else { throw FileError.wrongExtension }
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+      try Task.checkCancellation()
+      try data.write(to: url, options: .atomic)
+    }
+  }
+
+  private static func background<Value: Sendable>(_ operation: @escaping @Sendable () throws -> Value) async throws -> Value {
+    try Task.checkCancellation()
+    let work = Task.detached(priority: .userInitiated, operation: operation)
+    return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+  }
+}
+
+@Observable @MainActor
+package final class StrokeAuthoringDraft {
+  package private(set) var text = StrokeAuthoring.example
+  private(set) var exactBytes: Data?
+  package var isBusy = false
+  package var diagnostic: StrokeDiagnostic?
+  package var error: String?
+  let programID = ProgramID()
+  let intentID = UUID()
+  /// Keep a validated submission retryable until the existing Library settles.
+  var submitted: Drawing?
+
+  package func edit(_ text: String) {
+    guard !isBusy, submitted == nil else { return }
+    self.text = text
+    exactBytes = nil
+    error = nil
+    diagnostic = nil
+  }
+
+  func replace(with file: StrokeAuthoring.SourceFile) {
+    text = file.text
+    exactBytes = file.exactBytes
+    error = nil
+    diagnostic = nil
+  }
+}
+
+@MainActor
+struct StrokeAuthoringView: View {
+  let draft: StrokeAuthoringDraft
+  let openFile: () -> Void
+  let save: () -> Void
+  let cancel: () -> Void
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Author Stroke").font(.title2)
+      Text("Coordinates start at the lower left. Start with FIELD, then give each STROKE as ordered X Y pairs.")
+        .foregroundStyle(.secondary)
+      TextEditor(text: Binding(get: { draft.text }, set: { draft.edit($0) }))
+        .font(.system(.body, design: .monospaced))
+        .disableAutocorrection(true)
+        .accessibilityLabel("Stroke source")
+        .accessibilityIdentifier("drawing.library.stroke.source")
+        .disabled(draft.isBusy || draft.submitted != nil)
+      if let diagnostic = draft.diagnostic {
+        Text(StrokeAuthoring.message(for: diagnostic)).foregroundStyle(.red).textSelection(.enabled)
+          .accessibilityIdentifier("drawing.library.stroke.diagnostic")
+      }
+      if let error = draft.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+      HStack {
+        Button("Open .stroke File…", action: openFile)
+          .disabled(draft.isBusy || draft.submitted != nil)
+          .accessibilityIdentifier("drawing.library.stroke.open")
+        Spacer()
+        if draft.isBusy {
+          ProgressView().controlSize(.small)
+          if draft.submitted != nil { Text("The Library may finish saving after you close.").foregroundStyle(.secondary) }
+        }
+        Button(draft.isBusy && draft.submitted != nil ? "Close" : "Cancel", action: cancel)
+        Button(draft.submitted == nil ? "Check and Save" : "Retry Save", action: save)
+          .disabled(draft.isBusy)
+          .accessibilityIdentifier("drawing.library.stroke.save")
+      }
+    }
+  }
+}

@@ -8,6 +8,52 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Stroke v1 authoring and simulated preparation, 2026-12-15
+
+The focused Swift run passed 71 tests. An independently computed program
+digest and stroke IDs matched text input, typed builder output, direct native
+construction and v1 decode. A retained program fixture preserved its digest.
+Generated binary64 coordinates round-tripped through canonical text without
+quantization. Decimal, source-byte, stroke and point limits refused
+oversized input. A 250,000-point compact-exponent document compiled,
+exported and reparsed. A near-limit versioned document retained exact
+canonical bytes. The version header would overflow the equivalent
+unversioned case, and parsing reported the responsible source location.
+Invalid typed and text polylines reported the same prospective stroke ID.
+
+Text field limits applied on import and export. Native construction and
+v1 decode preserved extents outside that text range and reopened a
+250,001-point native program without text serialization. Canonical export
+refused mixed styles and non-drawing roles. Typed decompilation preserved
+their paths, styles, roles, direction and ordering keys.
+
+The Studio workflow corrected a located source error, verified projected
+vertices and allocated an image with the existing canvas, saved a one-stroke
+removal and cold-reopened the retained child. Canonical export and reimport
+preserved geometry and style under a new identity. Drawing Exchange reopened
+the original revision and edited child with exact source bytes, ancestry
+and surviving stroke IDs. The two field shapes with width-to-height ratios
+of 1e-18 and 1e18 kept canvas and selection calculations finite. A thin axis
+can visually collapse at that magnification, and the membership editor's
+minimum scale can place extreme geometry beyond the reference viewport.
+
+A malformed file retained the offending original byte for diagnostics and
+could be corrected before retention. Closing a save queued behind the
+Library actor caused no Stroke revision. When closing followed transaction
+admission, successful and faulted transactions settled without late
+selection. Retrying failures before or after SQL commit resolved to one
+immutable occurrence. Studio also saved, exported and reparsed a 20,000-point
+compact-exponent drawing with the exact paths.
+
+The in-process Studio client delivered the exact edited revision through the
+normal destination transport and document ingress. The destination prepared
+a ticket bound to the exact placed plan and its transformed source paths.
+A valid text stroke too short for the configured controller resolution
+reached placement, then ordinary device admission refused it. A simulated
+port recorded zero requested pen, travel or drawing commands and no plot
+issuance. The fixture kept physical pen width unknown in the retained
+Drawing. Evidence covers software and simulation.
+
 ## Ordinary drawing integrity and placement checks, 2026-12-15
 
 The software simulator reproduced a 0.0002 mm commanded boundary overrun.

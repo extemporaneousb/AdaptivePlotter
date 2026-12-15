@@ -115,31 +115,31 @@ public struct DrawingProgram: Hashable, Sendable, Codable, CanonicalEncodable {
     strokes: [LogicalStroke],
     source: DrawingSourceProvenance
   ) throws {
-    guard !strokes.isEmpty else {
-      throw PlotterModelError.invalidValue("drawing program must contain a stroke")
+    do {
+      self = try StrokeCompiler.compile(StrokeDocument(
+        id: id, fieldExtent: fieldExtent, strokes: strokes, source: source))
+    } catch let diagnostic as StrokeDiagnostic {
+      switch diagnostic.code {
+      case .emptyProgram:
+        throw PlotterModelError.invalidValue("drawing program must contain a stroke")
+      case .duplicateStrokeID:
+        throw PlotterModelError.invalidValue("stroke IDs must be unique")
+      case .duplicateOrdering:
+        throw PlotterModelError.invalidValue("stroke ordering values must be unique")
+      case .outsideField:
+        throw PlotterModelError.invalidValue("stroke lies outside the declared field")
+      default:
+        throw diagnostic
+      }
     }
-    guard Set(strokes.map(\.id)).count == strokes.count else {
-      throw PlotterModelError.invalidValue("stroke IDs must be unique")
-    }
-    guard Set(strokes.map(\.ordering)).count == strokes.count else {
-      throw PlotterModelError.invalidValue("stroke ordering values must be unique")
-    }
-    let field = try AxisAlignedBounds<FieldSpace>(
-      minX: 0, minY: 0, maxX: fieldExtent.width, maxY: fieldExtent.height
-    )
-    guard
-      strokes.allSatisfy({ stroke in
-        stroke.path.points.allSatisfy { field.contains($0) }
-      })
-    else {
-      throw PlotterModelError.invalidValue("stroke lies outside the declared field")
-    }
+  }
 
-    self.id = id
+  init(validated document: StrokeDocument, orderedStrokes: [LogicalStroke]) throws {
+    id = document.id
     schemaVersion = Self.schemaVersion
-    self.fieldExtent = fieldExtent
-    self.strokes = strokes.sorted { $0.ordering < $1.ordering }
-    self.source = source
+    fieldExtent = document.fieldExtent
+    strokes = orderedStrokes
+    source = document.source
     contentHash = try canonicalDigest(
       of: DrawingProgramHashBasis(
         id: id,

@@ -120,6 +120,8 @@ package final class PortraitAuthoringModel {
   @ObservationIgnored private let purpose: FlowPortfolioPurpose?
   @ObservationIgnored let renderOverride: (@Sendable (Data, FlowArtistRecipe, StrokeStyle) async throws -> PortraitRenderResult)?
   @ObservationIgnored private let fitOverride: (@Sendable ([FlowArtistExample], [FlowArtistRanking]) async throws -> FlowArtistFitReport)?
+  nonisolated static let defaultStrokeStyle = try! StrokeStyle(nominalLineWidth: 0.4,
+    penProfileID: PenProfileID(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!))
   package private(set) var strokeStyle: StrokeStyle
   package private(set) var nominalPenWidthMM: Double?
 
@@ -134,8 +136,7 @@ package final class PortraitAuthoringModel {
     self.historyPolicy = historyPolicy
     self.directory = library?.directoryURL ?? directory; self.library = library; self.purpose = purpose
     self.nominalPenWidthMM = nominalPenWidthMM
-    self.strokeStyle = strokeStyle ?? (try! StrokeStyle(nominalLineWidth: 0.4,
-      penProfileID: PenProfileID(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!)))
+    self.strokeStyle = strokeStyle ?? Self.defaultStrokeStyle
     renderOverride = render; fitOverride = fit; self.metadataJoinHook = metadataJoinHook
   }
   package var selectedSource: FlowPortfolioSource? { document?.selectedSourceID.flatMap { presentationIndex?.sources[$0] } }

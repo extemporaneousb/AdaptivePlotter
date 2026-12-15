@@ -1846,6 +1846,17 @@ and background selection directly. A single pool of ordered, source-derived
 paths supports all current artists, controlled comparisons and descendants.
 Earlier drawings and judgments remain accessible with their original evidence.
 
+Studio's Drawing Library also accepts source-free Stroke text. **Author Stroke**
+opens a draft in which the user can type, paste, or open a `.stroke` file.
+**Check and Save** compiles the draft and retains an ordinary immutable
+revision with the exact accepted source bytes. **Retry Save** repeats a
+submitted retention intent after a recoverable save failure. A refused draft remains available for
+correction. Editing a retained revision uses the normal membership editor and
+preserves the retained parent. Canonical Stroke exports ordered geometry using
+Studio's effective authoring style. Use Drawing Exchange for the complete
+revision, including its precise identities, ancestry and source. Device
+preparation and explicit Draw use the existing owners.
+
 The durable authoring catalog belongs to Portrait Studio. Source bytes, prepared
 inputs, retained Drawing revisions, recipes, round outcomes, choices, immutable
 pruning revisions, ranking features/previews, judgments, exclusions, frozen training

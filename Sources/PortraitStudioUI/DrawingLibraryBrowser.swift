@@ -2,9 +2,11 @@ import AppKit
 import Foundation
 import Observation
 import DrawingLibrary
+import PlotterModel
 import PortraitCore
 import PortraitLibrary
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A transient UI request, not a new selection or persistence authority. Its
 /// full-ref predicate tolerates the handoff's own expected selection publication.
@@ -23,6 +25,7 @@ package typealias DrawingBrowserHandoff = @MainActor (Drawing, DrawingBrowserHan
 package final class DrawingLibraryBrowserModel {
   package let sketches: PortraitSketchCollection
   package private(set) var editor: PortraitLineEditModel?
+  package private(set) var strokeDraft: StrokeAuthoringDraft?
   package private(set) var isBusy = false
   package private(set) var isClosed = false
   package private(set) var error: String?
@@ -37,6 +40,7 @@ package final class DrawingLibraryBrowserModel {
   }
   @ObservationIgnored private var requestRevision: UInt64 = 0
   @ObservationIgnored private var selectionTask: Task<Void, Never>?
+  @ObservationIgnored private var strokeTask: Task<Void, Never>?
   package init(sketches: PortraitSketchCollection) { self.sketches = sketches }
   private func current(_ revision: UInt64) -> Bool { !isClosed && !sketches.isClosing && revision == requestRevision }
   package func load() async {
@@ -48,7 +52,7 @@ package final class DrawingLibraryBrowserModel {
     guard !isClosed, !sketches.isClosing, !Task.isCancelled, isStillCurrent() else { return }
     let selected = route.drawing
     requestRevision &+= 1; let revision = requestRevision
-    selectionTask?.cancel(); dismissEditor(); sketches.clearSelection(); sketches.invalidateBrowse()
+    selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring(); sketches.clearSelection(); sketches.invalidateBrowse()
     isBusy = true
     defer { if current(revision) { isBusy = false } }
     do {
@@ -71,7 +75,7 @@ package final class DrawingLibraryBrowserModel {
   @discardableResult package func select(_ reference: DrawingRef?) -> Task<Void, Never> {
     requestRevision &+= 1
     let revision = requestRevision
-    selectionTask?.cancel(); dismissEditor()
+    selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring()
     guard current(revision) else { return Task {} }
     if reference == nil { sketches.clearSelection(); isBusy = false; return Task {} }
     isBusy = true
@@ -92,7 +96,7 @@ package final class DrawingLibraryBrowserModel {
     return task
   }
   @discardableResult package func beginEdit() -> PortraitLineEditModel? {
-    guard !isClosed, !isBusy, !sketches.isClosing, let drawing = sketches.selected else { return nil }
+    guard !isClosed, !isBusy, !sketches.isClosing, strokeDraft == nil, let drawing = sketches.selected else { return nil }
     guard PortraitLineEditModel.supports(drawing) else {
       error = "Editing unavailable: this drawing requires unsupported features."; return nil
     }
@@ -117,10 +121,10 @@ package final class DrawingLibraryBrowserModel {
   package func dismissEditor() { editor?.close(); editor = nil }
   package func close() {
     isClosed = true; requestRevision &+= 1
-    selectionTask?.cancel(); dismissEditor(); isBusy = false
+    selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring(); isBusy = false
   }
   package var canSendSelected: Bool {
-    !isClosed && !isBusy && !sketches.isClosing && editor == nil && !sketches.isLoading
+    !isClosed && !isBusy && !sketches.isClosing && editor == nil && strokeDraft == nil && !sketches.isLoading
       && sketches.selected.map { $0.reference != nil && !$0.program.strokes.isEmpty && $0.capabilities.supported.contains(.plot) } == true
   }
   package func makeHandoffRequest() -> DrawingBrowserHandoffRequest? {
@@ -205,6 +209,112 @@ package final class DrawingLibraryBrowserModel {
     do { try await sketches.loadMore() }
     catch { if current(revision), !Task.isCancelled { self.error = error.localizedDescription } }
   }
+  @discardableResult package func beginStrokeAuthoring() -> StrokeAuthoringDraft? {
+    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, strokeDraft == nil else { return nil }
+    requestRevision &+= 1
+    let draft = StrokeAuthoringDraft()
+    strokeDraft = draft
+    error = nil
+    return draft
+  }
+
+  package func dismissStrokeAuthoring() {
+    let task = strokeTask
+    task?.cancel()
+    if let draft = strokeDraft, draft.submitted != nil {
+      sketches.discardRetentionPreparations([draft.intentID], after: task)
+    }
+    strokeTask = nil
+    strokeDraft = nil
+  }
+
+  private func strokeRequest(_ route: Binding<DrawingLibraryRoute>, draft: StrokeAuthoringDraft? = nil) -> @MainActor () -> Bool {
+    let opening = route.wrappedValue
+    let revision = requestRevision
+    let epoch = sketches.selectionEpoch
+    return { [weak self] in
+      guard let self else { return false }
+      return self.current(revision) && self.sketches.selectionEpoch == epoch
+        && route.wrappedValue == opening && self.strokeDraft === draft && !Task.isCancelled
+    }
+  }
+
+  @discardableResult package func openStrokeFile(_ draft: StrokeAuthoringDraft, route: Binding<DrawingLibraryRoute>,
+    choose: @escaping @MainActor () async -> URL?) -> Task<Void, Never> {
+    let current = strokeRequest(route, draft: draft)
+    guard current(), !draft.isBusy, draft.submitted == nil else { return Task {} }
+    draft.isBusy = true
+    let task = Task {
+      defer { draft.isBusy = false }
+      guard current(), let url = await choose(), current() else { return }
+      do {
+        let file = try await StrokeAuthoring.read(url)
+        if current() { draft.replace(with: file) }
+      } catch {
+        if current() { draft.diagnostic = nil; draft.error = error.localizedDescription }
+      }
+    }
+    strokeTask = task
+    return task
+  }
+
+  @discardableResult package func saveStroke(_ draft: StrokeAuthoringDraft, route: Binding<DrawingLibraryRoute>) -> Task<Void, Never> {
+    let current = strokeRequest(route, draft: draft)
+    guard current(), !draft.isBusy else { return Task {} }
+    draft.isBusy = true
+    draft.error = nil
+    draft.diagnostic = nil
+    let task = Task {
+      defer { draft.isBusy = false }
+      guard current() else { return }
+      do {
+        let drawing: Drawing
+        if let submitted = draft.submitted {
+          drawing = submitted
+        } else {
+          drawing = try await StrokeAuthoring.compile(text: draft.text, exactBytes: draft.exactBytes, id: draft.programID)
+        }
+        guard current() else { return }
+        draft.submitted = drawing
+        let retained = try await sketches.retainAuthoredStroke(drawing, intent: .init(id: draft.intentID))
+        draft.submitted = nil
+        guard current(), let reference = retained.reference else { return }
+        strokeTask = nil
+        strokeDraft = nil
+        var destination = route.wrappedValue
+        destination.showDrawing(reference)
+        route.wrappedValue = destination
+        await restore(destination, isStillCurrent: { route.wrappedValue == destination })
+      } catch let diagnostic as StrokeDiagnostic {
+        if current() { draft.diagnostic = diagnostic }
+      } catch {
+        if current() { draft.error = error.localizedDescription }
+      }
+    }
+    strokeTask = task
+    return task
+  }
+
+  package func exportStroke(_ reference: DrawingRef, route: Binding<DrawingLibraryRoute>,
+    choose: @MainActor () async -> URL?) async {
+    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, strokeDraft == nil,
+      let drawing = sketches.selected, drawing.reference == reference else { return }
+    requestRevision &+= 1
+    let revision = requestRevision
+    let current = strokeRequest(route)
+    guard current() else { return }
+    isBusy = true
+    defer { if self.current(revision) { isBusy = false } }
+    do {
+      let data = try await StrokeAuthoring.canonicalText(drawing)
+      guard current(), let url = await choose(), current() else { return }
+      try await StrokeAuthoring.write(data, to: url)
+      if current() { error = nil }
+    } catch {
+      if current() { self.error = "Stroke export unavailable. " + StrokeAuthoring.message(for: error) }
+    }
+  }
+
   package func report(_ message: String) { if !isClosed { error = message } }
 }
 
@@ -226,6 +336,7 @@ package struct DrawingLibraryBrowser: View {
     })
   }
   @State private var activePanel: NSSavePanel?
+  @State private var strokeExportTask: Task<Void, Never>?
   @State private var drawingName = ""
   @State private var namingReference: DrawingRef?
   private let close: () -> Void
@@ -250,21 +361,31 @@ package struct DrawingLibraryBrowser: View {
       HStack {
         Text(embedded ? "Photos and retained drawings" : "Library").font(.title2)
         Picker("Collection", selection: showsPhotos) { Text("Photos").tag(true); Text("Drawings").tag(false) }
-          .pickerStyle(.segmented).frame(width: 200)
+          .pickerStyle(.segmented).frame(width: 200).disabled(model.strokeDraft != nil)
         if route.activeCollection == .children {
           Button("All Drawings") { sketches.clearSelection(); route.collection = .drawings; route.branchParent = nil; route.photo = nil; route.input = nil; route.drawing = nil }
+            .disabled(model.strokeDraft != nil)
         }
         Spacer()
+        Button("Author Stroke") { model.beginStrokeAuthoring() }
+          .accessibilityIdentifier("drawing.library.stroke.author")
+          .disabled(model.isBusy || model.editor != nil || model.strokeDraft != nil)
         Button("Import Drawing", systemImage: "square.and.arrow.down") { Task { await importPublication(result: false) } }
-          .accessibilityIdentifier("drawing.library.import").disabled(model.isBusy)
+          .accessibilityIdentifier("drawing.library.import").disabled(model.isBusy || model.strokeDraft != nil)
         Button("Import Result", systemImage: "tray.and.arrow.down") { Task { await importPublication(result: true) } }
-          .accessibilityIdentifier("drawing.library.importResult").disabled(model.isBusy)
+          .accessibilityIdentifier("drawing.library.importResult").disabled(model.isBusy || model.strokeDraft != nil)
         if !embedded { Button("Close") { model.close(); close() }
           .keyboardShortcut(.escape, modifiers: presentationPolicy.modalUnavailableReason == nil ? [] : [.command])
           .accessibilityIdentifier("drawing.library.close") }
       }
       }
-      if let draft = model.editor {
+      if let draft = model.strokeDraft, !detailOnly {
+        StrokeAuthoringView(draft: draft, openFile: {
+          model.openStrokeFile(draft, route: $route, choose: { await chooseStrokeURL(saving: false) })
+        }, save: {
+          model.saveStroke(draft, route: $route)
+        }, cancel: { model.dismissStrokeAuthoring(); activePanel?.cancel(nil) })
+      } else if let draft = model.editor {
         DrawingMembershipEditor(model: draft, completion: {
           if model.finishEdit(draft), let reference = sketches.selected?.reference {
             if detailOnly { route.drawing = reference }
@@ -326,6 +447,13 @@ package struct DrawingLibraryBrowser: View {
                 Button("Export Drawing", systemImage: "square.and.arrow.up") { Task { await exportDrawing(ref) } }
                   .fixedSize()
                   .accessibilityIdentifier("drawing.library.export")
+                Button("Export Stroke") {
+                  guard strokeExportTask == nil else { return }
+                  strokeExportTask = Task {
+                    defer { strokeExportTask = nil }
+                    await model.exportStroke(ref, route: $route, choose: { await chooseStrokeURL(saving: true) })
+                  }
+                }.accessibilityIdentifier("drawing.library.stroke.export")
               }
             }.disabled(model.isBusy)
             if case .present(let parent) = drawing.parent {
@@ -369,9 +497,43 @@ package struct DrawingLibraryBrowser: View {
           isStillCurrent: { request == opening })
       }
       .onChange(of: sketches.selected?.reference) { _, ref in if !detailOnly, let ref { route.drawing = ref } }
-      .onDisappear { if !embedded { model.close() } else { model.dismissEditor() } }
+      .onDisappear {
+        strokeExportTask?.cancel()
+        activePanel?.cancel(nil)
+        if !embedded { model.close() }
+        else {
+          model.dismissEditor()
+          if !detailOnly { model.dismissStrokeAuthoring() }
+        }
+      }
       .onChange(of: presentationPolicy.modalUnavailableReason) { _, reason in if reason != nil { activePanel?.cancel(nil) } }
   }
+  private func chooseStrokeURL(saving: Bool) async -> URL? {
+    if let reason = presentationPolicy.modalUnavailableReason { model.report(reason); return nil }
+    guard !Task.isCancelled, activePanel == nil else { return nil }
+    let panel: NSSavePanel
+    if saving {
+      let save = NSSavePanel()
+      save.title = "Export Canonical Stroke"
+      save.nameFieldStringValue = "Drawing.stroke"
+      panel = save
+    } else {
+      let open = NSOpenPanel()
+      open.title = "Open Stroke Source"
+      open.canChooseFiles = true
+      open.canChooseDirectories = false
+      open.allowsMultipleSelection = false
+      panel = open
+    }
+    if let type = UTType(filenameExtension: "stroke", conformingTo: .plainText) {
+      panel.allowedContentTypes = [type]
+    }
+    activePanel = panel
+    defer { activePanel = nil }
+    guard await panel.begin() == .OK, !Task.isCancelled else { return nil }
+    return panel.url
+  }
+
   private func importPublication(result: Bool) async {
     if let reason = presentationPolicy.modalUnavailableReason { model.report(reason); return }
     let opening = route

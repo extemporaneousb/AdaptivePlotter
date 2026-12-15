@@ -69,6 +69,11 @@ package final class PortraitSketchCollection {
     let receipt = try await library.retain(drawing, reason: reason)
     return try await library.drawing(receipt.reference)
   }
+  package func retainAuthoredStroke(_ drawing: Drawing, intent: DrawingLibraryRetentionIntent) async throws -> Drawing {
+    try admit(); defer { finished() }
+    let receipt = try await library.retainUnlessCancelled(drawing, reason: "hand-authored-stroke", intent: intent)
+    return try await library.drawing(receipt.reference)
+  }
   /// Explicit membership completion is one admitted operation. Persistence never
   /// changes selection; its caller owns any guarded visible adoption.
   package func saveStrokeEdit(base: Drawing, keptStrokeIDs: [StrokeID],
@@ -115,10 +120,10 @@ package final class PortraitSketchCollection {
     try saved.capabilities.require(.edit)
     return saved
   }
-  /// Cache-only release of this editor's local preparations. Register before
+  /// Cache-only release of abandoned local preparations. Register before
   /// spawning the task so owner shutdown drains abandonment too. This never
   /// opens/recovers a Library or removes a durable journal/committed object.
-  @discardableResult package func discardStrokeEditPreparations(_ intents: Set<UUID>,
+  @discardableResult package func discardRetentionPreparations(_ intents: Set<UUID>,
     after settlement: Task<Void, Never>? = nil) -> Task<Void, Never> {
     inFlight += 1
     return Task {

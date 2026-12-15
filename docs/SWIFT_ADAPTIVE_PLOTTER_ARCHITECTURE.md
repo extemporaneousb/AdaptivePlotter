@@ -2480,6 +2480,15 @@ dependencies to AdaptivePlotter. The destination admits this revision to the
 existing Drawing draft. Plotter owns placement, paper, material, physical
 evidence and the explicit Draw action.
 
+`PlotterModel.StrokeDocument` is the typed input for authored polylines.
+`StrokeText` parses the bounded single-pen text form and carries source
+locations into `StrokeCompiler`. The same compiler validates and materializes
+`DrawingProgram` for direct native construction and v1 decoding. The compiled
+value retains the existing schema, host identity and canonical content hash.
+The [Stroke text contract](DRAWING_EXCHANGE.md#stroke-v1-authoring-text)
+defines canonical export and the limits of its geometry projection.
+Physical feasibility remains with the placement and execution owners.
+
 The two metric holdout entries live in `DrawingProgramCatalog` and resolve to
 ordinary line strokes. `OperatorWorkspace` projects their existing
 `selectCatalogItem` intents; the Placement Test Target menu and 100% action submit

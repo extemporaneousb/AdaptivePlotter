@@ -32,6 +32,84 @@ Readers accept omission of `requiredFeatures` on ExchangeIndex as empty to prese
 
 A source or parent declaration is one of `{"state":"none"}`, `{"state":"present","ref":…}`, or `{"state":"unavailable","reason":…,"knownRef":…}` (knownRef optional). “None” is an affirmative declaration. Migrated evidence with an unresolved drawing binding can be inspected separately but must never be mounted by fuzzy matching. Omitted or unknown optional facts do not become negative observations.
 
+## Stroke v1 authoring text
+
+Stroke is an optional geometry authoring format for a single pen. The compiled
+representation in Drawing Exchange remains `adaptiveplotter.stroke-program/1`
+and stores the original program and stroke identities, provenance, order keys,
+styles, roles and content hash. Use Drawing Exchange to transfer a complete
+revision or a native program larger than the text limits.
+
+```text
+FIELD 100 100
+STROKE 10 10 50 85 90 10
+STROKE 30 40 70 40
+```
+
+A document may start with `VERSION 1`. Omitting it selects the same grammar.
+The next statement is one `FIELD width height`, followed by one or more
+`STROKE x y x y ...` lines. Keywords are case sensitive. Use ASCII spaces or
+tabs between tokens and LF or CRLF between lines. Leading and trailing
+horizontal whitespace, blank lines and a missing final newline are accepted.
+Byte order marks, comments, inline separators and other statements are invalid.
+
+The text profile accepts width and height from `1e-9` through `1e9` field
+units, inclusive, so the reference viewport can project both axes with
+finite arithmetic. The lower-left corner is (0, 0), X runs right and Y runs up. Coordinates are field units and must lie within the
+inclusive field boundary. Each stroke is one pen-down polyline in its listed
+direction. Repeat the first point to close it. At least two points and one
+nonzero segment are required. Repeated vertices on an otherwise valid path
+are preserved. Each new stroke starts a separate path.
+
+Decimal tokens accept an optional sign, digits with an optional decimal
+point, and an optional `e` or `E` exponent with an optional sign. At least one
+mantissa digit is required. Values are parsed to finite IEEE 754 binary64
+using Swift's locale-independent decimal conversion. Overflow, rounding a
+nonzero magnitude to zero, nonfinite tokens and nondecimal forms are invalid.
+Signed zero normalizes to zero. The writer starts from Swift's
+round-tripping decimal spelling, removes a terminal `.0` and writes the
+exponent without a plus sign or leading zeroes. It uses the same decimal significand
+as an integer coefficient and adjusted exponent when that is shorter.
+It emits `VERSION 1`, single spaces and LF, including the final LF. Reparsing
+reproduces the binary64 dimensions and vertex values, in order and
+direction, without fixed decimal quantization.
+
+The limits apply to the complete encoded text, including whitespace and
+headers, at 4 MiB, 50,000 strokes, 250,000 points and 64 bytes per decimal
+token. The parser checks total bytes before scanning and point and stroke
+limits before extending their arrays. Admitted text also fits the byte
+budget after canonical formatting. The check counts inserted version and
+line endings. If the fully normalized text would exceed the cap, authoring
+reports the source location before retention. The writer applies the same
+ranges and limits when exporting native geometry. The typed compiler admits
+positive finite field extents and applies the program model's geometry,
+identity and canonical encoding constraints. The Drawing and Drawing
+Exchange admission layers separately enforce transport-specific point,
+stroke and payload budgets. Failures carry a
+diagnostic code and, where applicable, a 1-based source line and column,
+0-based byte offset, stroke ID and 0-based point index. A semantic
+out-of-field diagnostic points to the start of the coordinate pair.
+
+The host supplies the program ID, source provenance and one effective
+`StrokeStyle`. Strokes receive consecutive order keys from zero and stable
+IDs derived from the host's program ID and that order. A new authored
+occurrence gets a new host program ID. Text cannot choose a pen profile,
+nominal line width, color, drawing role, calibration, placement, motion or
+other device parameters. Its style uses the same nominal-width conventions
+as native programs. Material qualification, deposited-width evidence and
+eligibility at size belong to the actual Drawing target and preparation.
+
+`StrokeDocumentBuilder` builds native geometry directly.
+`StrokeCompiler.compile` resolves field containment, ID and order uniqueness,
+ordering and the existing canonical program hash. Direct `DrawingProgram`
+construction and v1 decoding use the same materializer. Typed decompilation
+reconstructs the program exactly. `StrokeText.writeCanonical` emits an
+ordered geometry projection and returns the effective style as separate host
+context. Mixed pen profiles or nominal widths and non-drawing roles produce
+explicit errors. Sparse order keys, identities and provenance are held by
+the compiled Drawing and its retained authoring history. A canonical text
+export is independent of the exact user-supplied source bytes.
+
 ## Swift API and dependency direction
 
 The following interface sketches specify responsibility and cost. Swift clients can import the `Drawing` package product. The wire format can also be read independently.

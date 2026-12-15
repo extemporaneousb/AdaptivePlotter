@@ -1,0 +1,481 @@
+@testable import DrawingLibrary
+import Foundation
+import PlotterModel
+import PortraitCore
+import PortraitLibrary
+@testable import PortraitStudioUI
+import SwiftUI
+import Testing
+
+@Suite("Stroke authoring in the Drawing Library", .serialized)
+@MainActor
+struct StrokeAuthoringWorkflowTests {
+  @Test("Correct a located error, render, edit, cold reopen and export exact Drawing and canonical Stroke")
+  func authoredDrawingWorkflow() async throws {
+    let root = DrawingEditFixture.root()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let libraryURL = root.appendingPathComponent("studio")
+    let library = DrawingLibrary(directoryURL: libraryURL)
+    let sketches = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel(sketches: sketches)
+    var route = DrawingLibraryRoute()
+    let navigation = Binding(get: { route }, set: { route = $0 })
+    await browser.restore(route)
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let path = root.appendingPathComponent("Study.stroke")
+    let invalid = "FIELD 100  100\r\nSTROKE 10 10  50 101  90 10\r\nSTROKE 70 39 30 31\r\n"
+    try Data(invalid.utf8).write(to: path)
+    await browser.openStrokeFile(scratch, route: navigation, choose: { path }).value
+    #expect(scratch.text == invalid)
+    let before = route
+    await browser.saveStroke(scratch, route: navigation).value
+    let diagnostic = try #require(scratch.diagnostic)
+    #expect(diagnostic.code == .outsideField && diagnostic.location?.line == 2 && diagnostic.location?.column == 15)
+    #expect(diagnostic.strokeID != nil && diagnostic.pointIndex == 1)
+    #expect(diagnostic.localizedDescription.contains("Line 2, column 15"))
+    #expect(browser.strokeDraft === scratch && scratch.text == invalid && !scratch.isBusy)
+    #expect(route == before && sketches.selected == nil)
+    #expect(try await library.drawings().entries.isEmpty)
+
+    let corrected = invalid.replacingOccurrences(of: "50 101", with: "50 85")
+    scratch.edit(corrected)
+    #expect(scratch.diagnostic == nil)
+    await browser.saveStroke(scratch, route: navigation).value
+    let original = try #require(sketches.selected, Comment(rawValue: scratch.error ?? "Drawing selection is absent"))
+    let originalRef = try #require(original.reference)
+    #expect(route.drawing == originalRef && route.activeCollection == .drawings && browser.strokeDraft == nil)
+    #expect(original.input == .none && original.parent == .none && original.units.nominalPenWidthMM == nil)
+    #expect(!original.capabilities.producerVerified)
+    #expect(try originalBytes(original) == Data(corrected.utf8))
+    let style = try #require(original.program.strokes.first?.style)
+    var typed = StrokeDocumentBuilder(id: original.program.id, fieldExtent: original.program.fieldExtent,
+      source: original.program.source)
+    let firstID = try typed.appendStroke([point(10, 10), point(50, 85), point(90, 10)], style: style)
+    let secondID = try typed.appendStroke([point(70, 39), point(30, 31)], style: style)
+    #expect(firstID == diagnostic.strokeID)
+    #expect(try StrokeCompiler.compile(typed.document()) == original.program)
+
+    let preview = PortraitPlanePreviewSource().resolve(program: original.program, nominalWidth: style.nominalLineWidth)
+    let size = CGSize(width: 200, height: 200)
+    let geometry = try #require(preview.geometry(in: size))
+    #expect(geometry.paths == [[CGPoint(x: 28, y: 172), CGPoint(x: 100, y: 37), CGPoint(x: 172, y: 172)],
+      [CGPoint(x: 136, y: 119.8), CGPoint(x: 64, y: 134.2)]])
+    let renderer = ImageRenderer(content: PortraitPlaneProgramPreview(preview: preview).frame(width: size.width, height: size.height))
+    #expect(renderer.cgImage?.width == 200)
+
+    let editor = try #require(browser.beginEdit())
+    await editor.load()
+    editor.remove([firstID])
+    #expect(await editor.save())
+    #expect(browser.finishEdit(editor))
+    let saved = try #require(sketches.selected)
+    let child = try #require(saved.reference)
+    #expect(saved.parent == .present(originalRef))
+    #expect(saved.program.strokes.map(\.id) == [secondID] && saved.program.strokes == Array(original.program.strokes.suffix(1)))
+    #expect(saved.units.nominalPenWidthMM == nil)
+    route.showDrawing(child)
+    let bookmark = route.encoded
+    browser.close()
+    await sketches.shutdown()
+    await library.closeLibrary()
+
+    let coldLibrary = DrawingLibrary(directoryURL: libraryURL)
+    let coldSketches = PortraitSketchCollection(library: coldLibrary)
+    let coldBrowser = DrawingLibraryBrowserModel(sketches: coldSketches)
+    route = .restored(bookmark)
+    await coldBrowser.restore(route)
+    let reopened = try #require(coldSketches.selected)
+    #expect(reopened.reference == child && reopened.program == saved.program)
+    #expect(reopened.capabilities.supported.isSuperset(of: [.edit, .plot, .preview]))
+    let ancestor = try await coldLibrary.drawing(originalRef)
+    #expect(ancestor.program == original.program && ancestor.producer == original.producer)
+    #expect(try originalBytes(ancestor) == Data(corrected.utf8))
+
+    let strokeURL = root.appendingPathComponent("Edited.stroke")
+    await coldBrowser.exportStroke(child, route: navigation, choose: { strokeURL })
+    #expect(coldBrowser.error == nil)
+    let exported = try Data(contentsOf: strokeURL)
+    #expect(exported == Data("VERSION 1\nFIELD 100 100\nSTROKE 70 39 30 31\n".utf8))
+    let imported = try #require(coldBrowser.beginStrokeAuthoring())
+    await coldBrowser.openStrokeFile(imported, route: navigation, choose: { strokeURL }).value
+    await coldBrowser.saveStroke(imported, route: navigation).value
+    let newOccurrence = try #require(coldSketches.selected)
+    #expect(newOccurrence.reference != child && newOccurrence.program.contentHash != saved.program.contentHash)
+    #expect(newOccurrence.program.strokes.map(\.path) == saved.program.strokes.map(\.path))
+    #expect(newOccurrence.program.strokes.map(\.style) == saved.program.strokes.map(\.style))
+    #expect(try originalBytes(newOccurrence) == exported)
+
+    let dxURL = root.appendingPathComponent("Edited.zip")
+    await coldBrowser.exportDrawing(child, to: dxURL)
+    #expect(coldBrowser.error == nil)
+    let receiver = DrawingLibrary(directoryURL: root.appendingPathComponent("imported"))
+    #expect(try await receiver.importDrawings(from: dxURL) == [child])
+    let received = try await receiver.drawing(child)
+    #expect(received.program == saved.program && received.parent == .present(originalRef))
+    let receivedAncestor = try await receiver.drawing(originalRef)
+    #expect(receivedAncestor.program == original.program && receivedAncestor.producer == original.producer)
+    #expect(try originalBytes(receivedAncestor) == Data(corrected.utf8))
+    #expect(!receivedAncestor.capabilities.producerVerified)
+    await receiver.closeLibrary()
+    coldBrowser.close()
+    await coldSketches.shutdown()
+    await coldLibrary.closeLibrary()
+  }
+
+  @Test("Extreme Stroke fields keep finite transforms and native stroke picking", arguments: [false, true])
+  func extremeFieldTransforms(portrait: Bool) async throws {
+    let minimum = StrokeText.minimumFieldExtent
+    let maximum = StrokeText.maximumFieldExtent
+    let width = portrait ? minimum : maximum
+    let height = portrait ? maximum : minimum
+    let source = """
+      FIELD \(width) \(height)
+      STROKE 0 0 \(width / 2) \(height / 2) \(width) \(height)
+      """
+    let drawing = try await StrokeAuthoring.compile(text: source, exactBytes: nil, id: ProgramID())
+    let stroke = try #require(drawing.program.strokes.first)
+    let size = CGSize(width: 800, height: 520)
+    let preview = PortraitPlanePreviewSource().resolve(program: drawing.program, nominalWidth: stroke.style.nominalLineWidth)
+    let geometry = try #require(preview.geometry(in: size))
+    let displayed = try #require(geometry.paths.first)
+    #expect(geometry.regionRect.width > 0 && geometry.regionRect.height > 0)
+    #expect(geometry.lineWidth.isFinite && geometry.lineWidth > 0)
+    #expect(displayed.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+    let editor = PortraitLineSelectionGeometry(program: drawing.program, size: size)
+    let editable = try #require(editor.lines.first)
+    #expect(editor.page.width.isFinite && editor.page.height.isFinite)
+    #expect(editable.width.isFinite && editable.width > 0 && editable.id == stroke.id)
+    #expect(editable.points.allSatisfy { $0.x.isFinite && $0.y.isFinite })
+    for path in [displayed, editable.points] {
+      #expect(path.count == 3)
+      let (start, end) = (try #require(path.first), try #require(path.last))
+      #expect(portrait ? start.y > end.y : start.x < end.x)
+    }
+    // The legacy editor's scale floor can extend the artwork offscreen.
+    // Its transformed center must still pick the displayed stroke.
+    #expect(editor.hit(CGPoint(x: size.width / 2, y: size.height / 2), excluding: []) == stroke.id)
+  }
+
+  @Test("Bound the exact file and producer sizes while preserving an unedited original")
+  func exactSourceLimit() async throws {
+    let root = DrawingEditFixture.root()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root.appendingPathComponent("studio"))
+    let sketches = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel(sketches: sketches)
+    var route = DrawingLibraryRoute()
+    let navigation = Binding(get: { route }, set: { route = $0 })
+    await browser.restore(route)
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let original = scratch.text
+    let sourceURL = root.appendingPathComponent("Large.stroke")
+    var bytes = Data("FIELD 100 100 \r\nSTROKE 0 0 1 1\r\n".utf8)
+    bytes.append(Data(repeating: 32, count: StrokeText.maximumBytes + 1 - bytes.count))
+    try bytes.write(to: sourceURL)
+    await browser.openStrokeFile(scratch, route: navigation, choose: { sourceURL }).value
+    #expect(scratch.error?.contains("exceeds") == true && scratch.text == original)
+    #expect(try await library.drawings().entries.isEmpty)
+    bytes.removeLast()
+    try bytes.write(to: sourceURL)
+    await browser.openStrokeFile(scratch, route: navigation, choose: { sourceURL }).value
+    #expect(scratch.error == nil)
+    await browser.saveStroke(scratch, route: navigation).value
+    let retained = try #require(sketches.selected, Comment(rawValue: scratch.error ?? "Drawing selection is absent"))
+    #expect(retained.producer.originalJSON.count <= ExchangeJSON.maximumRecordBytes)
+    #expect(try originalBytes(retained) == bytes)
+    browser.close()
+    await sketches.shutdown()
+    await library.closeLibrary()
+  }
+
+  @Test("A stale selection across a file chooser cannot import or export Stroke")
+  func staleFileChooser() async throws {
+    let root = DrawingEditFixture.root()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root.appendingPathComponent("studio"))
+    let sketches = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel(sketches: sketches)
+    var route = DrawingLibraryRoute()
+    let navigation = Binding(get: { route }, set: { route = $0 })
+    await browser.restore(route)
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let initialText = scratch.text
+    let input = root.appendingPathComponent("Input.stroke")
+    try Data("FIELD 5 5\nSTROKE 3 1 0 0\n".utf8).write(to: input)
+    await browser.openStrokeFile(scratch, route: navigation, choose: {
+      sketches.clearSelection()   // Same bookmark, new selection epoch.
+      return input
+    }).value
+    #expect(scratch.text == initialText && scratch.error == nil)
+    #expect(try await library.drawings().entries.isEmpty)
+    await browser.openStrokeFile(scratch, route: navigation, choose: { input }).value
+    #expect(scratch.text != initialText)
+    let cancelled = browser.saveStroke(scratch, route: navigation)
+    cancelled.cancel()
+    await cancelled.value
+    #expect(browser.strokeDraft === scratch)
+    #expect(try await library.drawings().entries.isEmpty)
+    await browser.saveStroke(scratch, route: navigation).value
+    let retained = try #require(sketches.selected)
+    let ref = try #require(retained.reference)
+    let exportURL = root.appendingPathComponent("Stale.stroke")
+    await browser.exportStroke(ref, route: navigation, choose: {
+      try? sketches.selectLoaded(retained)   // Same exact reference, new epoch.
+      return exportURL
+    })
+    #expect(!FileManager.default.fileExists(atPath: exportURL.path))
+    let closedChooser = Task {
+      await browser.exportStroke(ref, route: navigation, choose: {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return exportURL
+      })
+    }
+    await closedChooser.value
+    #expect(!FileManager.default.fileExists(atPath: exportURL.path))
+    #expect(browser.error == nil && !browser.isBusy && sketches.selected?.reference == ref)
+    browser.close()
+    await sketches.shutdown()
+    await library.closeLibrary()
+  }
+
+  @Test("Studio rejects a text export that would replace the retained pen style")
+  func unsupportedExportStyle() async throws {
+    let root = DrawingEditFixture.root()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root.appendingPathComponent("studio"))
+    let sketches = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel(sketches: sketches)
+    let ref = try await library.retain(DrawingEditFixture.value(), reason: "stroke-export-style-control").reference
+    var route = DrawingLibraryRoute()
+    route.showDrawing(ref)
+    let navigation = Binding(get: { route }, set: { route = $0 })
+    await browser.restore(route)
+    var opened = false
+    await browser.exportStroke(ref, route: navigation, choose: {
+      opened = true
+      return root.appendingPathComponent("Unexpected.stroke")
+    })
+    #expect(!opened)
+    #expect(browser.error?.contains("different pen or width") == true)
+    #expect(browser.error?.contains("Export Drawing") == true)
+    #expect(sketches.selected?.reference == ref)
+    let dx = root.appendingPathComponent("Drawing.zip")
+    await browser.exportDrawing(ref, to: dx)
+    #expect(browser.error == nil && FileManager.default.fileExists(atPath: dx.path))
+    browser.close()
+    await sketches.shutdown()
+    await library.closeLibrary()
+  }
+
+  @Test("Malformed original bytes retain an exact diagnostic and can be corrected before retention")
+  func malformedUTF8Recovery() async throws {
+    let fixture = try StrokeSaveFixture()
+    defer { fixture.removeRoot() }
+    let (browser, library) = (fixture.browser, fixture.library)
+    await browser.restore(fixture.route)
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let path = fixture.root.appendingPathComponent("Malformed.stroke")
+    var source = Data("FIELD 100 100\r\nSTROKE 0 0 ".utf8)
+    let byteOffset = source.count
+    source.append(0xFF)
+    source.append(contentsOf: " 1\r\n".utf8)
+    try source.write(to: path)
+    await browser.openStrokeFile(scratch, route: fixture.navigation, choose: { path }).value
+    #expect(scratch.text.contains("\u{FFFD}") && scratch.error == nil)
+    await browser.saveStroke(scratch, route: fixture.navigation).value
+    let diagnostic = try #require(scratch.diagnostic)
+    #expect(diagnostic.code == .invalidByte)
+    #expect(diagnostic.location?.line == 2 && diagnostic.location?.column == 12)
+    #expect(diagnostic.location?.byteOffset == byteOffset)
+    #expect(diagnostic.strokeID != nil && fixture.route.drawing == nil)
+    #expect(await library.pendingEditResources().count == 0)
+    #expect(try await library.drawings().entries.isEmpty)
+    #expect(try Data(contentsOf: path) == source)
+    let correction = scratch.text.replacingOccurrences(of: "\u{FFFD}", with: "10")
+    scratch.edit(correction)
+    await browser.saveStroke(scratch, route: fixture.navigation).value
+    let drawing = try #require(fixture.sketches.selected)
+    #expect(drawing.program.strokes.first?.id == diagnostic.strokeID)
+    #expect(try originalBytes(drawing) == Data(correction.utf8))
+    await fixture.close()
+  }
+
+  @Test("Closing while a validated Stroke save waits for Library admission leaves no Stroke revision")
+  func closeWhileQueued() async throws {
+    let fixture = try StrokeSaveFixture()
+    defer { fixture.removeRoot() }
+    let (browser, library) = (fixture.browser, fixture.library)
+    await browser.restore(fixture.route)
+    let gate = DrawingEditCommitGate()
+    try await library.editGate(gate)
+    let unrelated = try DrawingEditFixture.value()
+    let holding = Task { try await library.retain(unrelated, reason: "unrelated prior save") }
+    defer { gate.release() }
+    try #require(await gate.waitUntilHeld())
+
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let saving = browser.saveStroke(scratch, route: fixture.navigation)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+    while scratch.submitted == nil && scratch.isBusy && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    // The validated draft suspended at the Library hop. The other save still
+    // holds the actor, so the Stroke transaction cannot be admitted yet.
+    try #require(scratch.submitted != nil && scratch.isBusy)
+    browser.dismissStrokeAuthoring()
+    gate.release()
+    let control = try await holding.value
+    await saving.value
+    await fixture.sketches.shutdown()
+    #expect(fixture.sketches.selected == nil && fixture.route.drawing == nil)
+    #expect(try await library.drawings().entries.map(\.reference) == [control.reference])
+    #expect(await library.pendingEditResources().count == 0)
+    await fixture.close()
+  }
+
+  @Test("Closing an admitted Stroke save joins settlement and avoids stale selection", arguments: [false, true])
+  func closeAfterAdmission(failing: Bool) async throws {
+    let fixture = try StrokeSaveFixture()
+    defer { fixture.removeRoot() }
+    let (browser, library) = (fixture.browser, fixture.library)
+    await browser.restore(fixture.route)
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let gate = DrawingEditCommitGate()
+    try await library.strokeSaveGate(gate, failing: failing)
+    let saving = browser.saveStroke(scratch, route: fixture.navigation)
+    defer { gate.release() }
+    try #require(await gate.waitUntilHeld())
+    let submitted = try #require(scratch.submitted)
+    browser.dismissStrokeAuthoring()
+    gate.release()
+    await saving.value
+    await fixture.sketches.shutdown()
+    #expect(browser.strokeDraft == nil && fixture.sketches.selected == nil && fixture.route.drawing == nil)
+    #expect(await library.pendingEditResources().count == 0)
+    let refs = try await library.drawings().entries.map(\.reference)
+    if failing {
+      #expect(refs.isEmpty)
+      // Only the in-memory preparation was discarded. Normal Library recovery
+      // still owns the admitted durable journal.
+      try await library.editFault(nil)
+      try await library.recover()
+    } else {
+      #expect(refs.count == 1)
+    }
+    let settled = try await library.drawings().entries.map(\.reference)
+    #expect(settled.count == 1)
+    let result = try await library.drawing(try #require(settled.first))
+    #expect(result.program == submitted.program && result.producer == submitted.producer)
+    await fixture.close()
+  }
+
+  @Test("Stroke save retries the same occurrence before and after the SQL commit",
+    arguments: [LibraryExchangeCatalogBoundary.beforeSQLCommit, .afterSQLCommit])
+  func retrySaveIntent(boundary: LibraryExchangeCatalogBoundary) async throws {
+    let fixture = try StrokeSaveFixture()
+    defer { fixture.removeRoot() }
+    let (browser, library) = (fixture.browser, fixture.library)
+    await browser.restore(fixture.route)
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    try await library.editFault(boundary)
+    await browser.saveStroke(scratch, route: fixture.navigation).value
+    let submitted = try #require(scratch.submitted)
+    let occurrence = try #require(await library.strokePendingReference(scratch.intentID))
+    let resources = await library.pendingEditResources()
+    #expect(resources.count == 1 && !resources.roots.isEmpty)
+    #expect(scratch.error != nil && browser.strokeDraft === scratch && fixture.route.drawing == nil)
+    let prior = try await library.drawings().entries.map(\.reference)
+    #expect(prior == (boundary == .beforeSQLCommit ? [] : [occurrence]))
+
+    try await library.editFault(nil)
+    await browser.saveStroke(scratch, route: fixture.navigation).value
+    let retained = try #require(fixture.sketches.selected, Comment(rawValue: scratch.error ?? "Drawing selection is absent"))
+    #expect(retained.reference == occurrence && fixture.route.drawing == occurrence)
+    #expect(retained.producer == submitted.producer && retained.program == submitted.program)
+    #expect(try await library.drawings().entries.map(\.reference) == [occurrence])
+    #expect(await library.pendingEditResources().count == 0)
+    for root in resources.roots { #expect(!FileManager.default.fileExists(atPath: root.path)) }
+    await fixture.close()
+  }
+
+  @Test("Large compact-exponent Stroke saves, exports and reparses exact paths")
+  func compactExponentEditorialRoundTrip() async throws {
+    let fixture = try StrokeSaveFixture()
+    defer { fixture.removeRoot() }
+    let browser = fixture.browser
+    await browser.restore(fixture.route)
+    let scratch = try #require(browser.beginStrokeAuthoring())
+    let source = "FIELD 1e8 1e8\nSTROKE" + String(repeating: " 1e7 1e7 2e7 2e7", count: 10_000) + "\n"
+    scratch.edit(source)
+    await browser.saveStroke(scratch, route: fixture.navigation).value
+    let retained = try #require(fixture.sketches.selected, Comment(rawValue: scratch.error ?? scratch.diagnostic?.localizedDescription ?? "Drawing selection is absent"))
+    #expect(retained.cachedSummary.pointCount == 20_000)
+    let url = fixture.root.appendingPathComponent("Compact.stroke")
+    await browser.exportStroke(try #require(retained.reference), route: fixture.navigation, choose: { url })
+    let bytes = try Data(contentsOf: url)
+    #expect(bytes == Data(("VERSION 1\n" + source).utf8))
+    let style = try #require(retained.program.strokes.first?.style)
+    let reparsed = try StrokeText.parse(bytes, id: retained.program.id, source: retained.program.source, style: style)
+    #expect(try StrokeCompiler.compile(reparsed) == retained.program)
+    await fixture.close()
+  }
+
+  private func point(_ x: Double, _ y: Double) throws -> Point2<FieldSpace> {
+    try .init(x: x, y: y)
+  }
+
+  private func originalBytes(_ drawing: Drawing) throws -> Data {
+    let receipt = try ExchangeJSON.validate(drawing.producer.originalJSON)
+    #expect(drawing.producer.id == StrokeAuthoring.producerID && drawing.producer.version == "1")
+    #expect(receipt["profile"] as? String == StrokeAuthoring.producerID + "/1")
+    let encoded = try #require(receipt["originalUTF8"] as? String)
+    return try #require(Data(base64Encoded: encoded))
+  }
+}
+
+
+@MainActor
+private final class StrokeSaveFixture {
+  let root: URL
+  let library: DrawingLibrary
+  let sketches: PortraitSketchCollection
+  let browser: DrawingLibraryBrowserModel
+  var route = DrawingLibraryRoute()
+
+  init() throws {
+    root = DrawingEditFixture.root()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    library = DrawingLibrary(directoryURL: root.appendingPathComponent("studio"))
+    sketches = PortraitSketchCollection(library: library)
+    browser = DrawingLibraryBrowserModel(sketches: sketches)
+  }
+
+  var navigation: Binding<DrawingLibraryRoute> {
+    Binding(get: { self.route }, set: { self.route = $0 })
+  }
+
+  func close() async {
+    browser.close()
+    await sketches.shutdown()
+    await library.closeLibrary()
+  }
+
+  func removeRoot() { try? FileManager.default.removeItem(at: root) }
+}
+
+private extension DrawingLibrary {
+  func strokePendingReference(_ id: UUID) -> DrawingRef? { pendingRetentions[id]?.reference }
+
+  func strokeSaveGate(_ gate: DrawingEditCommitGate, failing: Bool) throws {
+    let catalog = try commonCatalog()
+    catalog.injectFault = { boundary in
+      guard boundary == .beforeSQLCommit else { return }
+      try gate.hold()
+      if failing { throw DrawingEditInjectedFailure.boundary }
+    }
+  }
+}
