@@ -6,7 +6,19 @@ expansion proof, manifest/path closure, and atomic installation remain DX03.
 Original record/program bytes are returned without JSON reserialization.
 """
 import hashlib, json, math, re, struct, unicodedata, uuid
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
+from types import MappingProxyType
+
+STROKE_PROFILE = "adaptiveplotter.stroke-program/1"
+PROGRAM_BYTES = 128 * 1024**2
+RECORD_BYTES = 8 * 1024**2
+MAXIMUM_STROKES = 100_000
+MAXIMUM_POINTS = 2_000_000
+MAXIMUM_CLOSURE_DEPTH = 64
+MEDIA_METADATA = {"dimensions", "pixelLayout", "arrayLayout", "orientation", "colorSpace",
+                  "containerType", "decodedDigest"}
 
 def require(condition, message):
     if not condition: raise ValueError(message)
@@ -17,7 +29,7 @@ def unique(pairs):
         require(k not in out, "duplicate key")
         out[k] = v
     return out
-def parse(data, maximum=8*1024*1024):
+def parse(data, maximum=RECORD_BYTES):
     require(len(data) <= maximum and not data.startswith(b"\xef\xbb\xbf"), "JSON bounds/BOM")
     def finite(value):
         n=float(value); require(math.isfinite(n), "nonfinite number"); return n
@@ -64,12 +76,8 @@ def program_digest(program):
         count(len(raw))
         encoded.extend(raw)
 
-    def identity(value):
-        require(set(value) == {"rawValue"}, "invalid strong ID")
-        encoded.extend(uuid.UUID(value["rawValue"]).bytes)
-
     string("DrawingProgram")
-    identity(program["id"])
+    encoded.extend(strong_id(program["id"]).bytes)
     integer(program["schemaVersion"], ">H", 0xffff)
     require(program["schemaVersion"] == 1, "unsupported program schema")
     extent = program["fieldExtent"]
@@ -78,14 +86,14 @@ def program_digest(program):
     strokes = sorted(program["strokes"], key=lambda stroke: stroke["ordering"])
     count(len(strokes))
     for stroke in strokes:
-        identity(stroke["id"])
+        encoded.extend(strong_id(stroke["id"]).bytes)
         points = stroke["path"]["points"]
         count(len(points))
         for point in points:
             double(point["x"])
             double(point["y"])
         double(stroke["style"]["nominalLineWidth"])
-        identity(stroke["style"]["penProfileID"])
+        encoded.extend(strong_id(stroke["style"]["penProfileID"]).bytes)
         integer(stroke["semanticRole"], ">B", 0xff)
         integer(stroke["ordering"], ">I", 0xffffffff)
     string(program["source"]["kind"])
@@ -107,8 +115,12 @@ def uuid_text(v, canonical=True):
     require(type(v) is str, "UUID type")
     try: parsed = uuid.UUID(v)
     except (ValueError, AttributeError): raise ValueError("UUID")
-    require(not canonical or str(parsed) == v, "UUID spelling")
+    require(str(parsed) == (v if canonical else v.lower()), "UUID spelling")
     return parsed
+
+def strong_id(value):
+    require(type(value) is dict and "rawValue" in value, "invalid strong ID")
+    return uuid_text(value["rawValue"], canonical=False)
 
 def object_bytes(root, digest, maximum=None):
     require(type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest), "object digest")
@@ -145,36 +157,36 @@ def features(record, supported):
     return set(values)-set(supported)
 
 def load_record(root, ref, depth=0):
-    require(depth <= 64, "closure depth")
+    require(depth <= MAXIMUM_CLOSURE_DEPTH, "closure depth")
     require(set(ref) == {"issuer","revision","digest"}, "reference fields")
     for k in ("issuer","revision"): uuid_text(ref[k])
-    raw = object_bytes(root, ref["digest"], 8*1024*1024)
-    record = parse(raw)
+    maximum = min(RECORD_BYTES, root.limits.record_bytes) if hasattr(root, "limits") else RECORD_BYTES
+    raw = object_bytes(root, ref["digest"], maximum)
+    record = parse(raw, maximum)
     require(record["ref"] == {k:ref[k] for k in ("issuer","revision")}, "identity mismatch")
     return record, raw
 
 def validate_program(program):
-    def identity(v):
-        require(isinstance(v,dict) and set(v)=={"rawValue"}, "strong ID")
-        return uuid_text(v["rawValue"], canonical=False)
-    identity(program["id"])
+    strong_id(program["id"])
     require(type(program["schemaVersion"]) is int and program["schemaVersion"] == 1, "program schema")
     extent=program["fieldExtent"]
     number(extent["width"],True); number(extent["height"],True)
     strokes=program["strokes"]
-    require(isinstance(strokes,list) and 0 < len(strokes) <= 100000, "stroke count")
+    require(isinstance(strokes,list) and 0 < len(strokes) <= MAXIMUM_STROKES, "stroke count")
     ids=[]; order=[]; count=0
     for s in strokes:
-        ids.append(identity(s["id"])); order.append(integer(s["ordering"],0,0xffffffff))
+        ids.append(strong_id(s["id"])); order.append(integer(s["ordering"],0,0xffffffff))
         integer(s["semanticRole"],0,1)
-        number(s["style"]["nominalLineWidth"],True);identity(s["style"]["penProfileID"])
+        number(s["style"]["nominalLineWidth"],True);strong_id(s["style"]["penProfileID"])
         points=s["path"]["points"]; require(isinstance(points,list) and len(points)>=2,"polyline count")
-        count+=len(points);require(count<=2000000,"point count")
-        xy=[]
+        count+=len(points);require(count<=MAXIMUM_POINTS,"point count")
+        first = points[0]
+        nondegenerate = False
         for p in points:
             x=number(p["x"]);y=number(p["y"])
-            require(0<=x<=extent["width"] and 0<=y<=extent["height"],"point bounds");xy.append((x,y))
-        require(any(a!=b for a,b in zip(xy,xy[1:])),"degenerate polyline")
+            require(0<=x<=extent["width"] and 0<=y<=extent["height"],"point bounds")
+            nondegenerate = nondegenerate or x != first["x"] or y != first["y"]
+        require(nondegenerate,"degenerate polyline")
     require(len(set(ids))==len(ids) and len(set(order))==len(order),"duplicate strokes/order")
     for k in ("kind","sourceIdentifier"):
         require(type(program["source"][k]) is str and bool(program["source"][k]),"source provenance")
@@ -196,20 +208,154 @@ def declaration(link):
             require(re.fullmatch(r"[0-9a-f]{64}",ref["digest"]),"known digest")
     return state
 
+def json_asset(root, digest, descriptors, maximum, role, encoding=None, cached=None):
+    descriptor = (descriptors or {}).get(digest)
+    if hasattr(root, "require_path"):
+        require(descriptor is not None, "undeclared " + role + " asset")
+    if descriptor is not None:
+        require(descriptor["object"] == digest and descriptor["mediaType"] == "application/json"
+                and not MEDIA_METADATA.intersection(descriptor),
+                role + " asset descriptor")
+        if encoding is not None:
+            require(descriptor["encoding"] == encoding, role + " asset descriptor")
+    if cached is None:
+        raw = object_bytes(root, digest, maximum)
+    else:
+        if hasattr(root, "open_object"):
+            with root.open_object(digest):
+                pass
+        raw = cached.raw
+    if descriptor is not None:
+        require(descriptor["byteLength"] == len(raw), role + " asset length")
+    value = parse(raw, maximum) if cached is None else cached.value
+    require(type(value) is dict, role + " JSON object")
+    if descriptor is not None and encoding is None and descriptor["encoding"] != "utf8-json":
+        profile = descriptor["encoding"]
+        require(re.fullmatch(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+(?:[/:][A-Za-z0-9._/-]+)?", profile)
+                and value.get("profile") == profile, role + " asset profile")
+    return value, raw
+
+def _membership_stroke_facts(stroke, points):
+    style = stroke['style']
+    return (points, style['nominalLineWidth'], strong_id(style['penProfileID']),
+            stroke['semanticRole'], stroke['ordering'])
+
+@dataclass(frozen=True, eq=False)
+class StrokeProgramRead:
+    value: dict
+    raw: bytes
+    digest: str
+    points: tuple
+
+    @cached_property
+    def membership_strokes(self):
+        facts = {}
+        start = 0
+        for stroke in sorted(self.value['strokes'], key=lambda s: s['ordering']):
+            end = start + len(stroke['path']['points'])
+            facts[strong_id(stroke['id'])] = _membership_stroke_facts(stroke, self.points[start:end])
+            start = end
+        return MappingProxyType(facts)
+
+class StrokeProgramReads:
+    """One verified descriptor inventory and one internal read per stroke asset."""
+    def __init__(self, root, descriptors):
+        self.root = root
+        self.descriptors = descriptors
+        self._programs = {}
+        self._memberships = set()
+
+    def read(self, representation):
+        require(representation["kind"] == STROKE_PROFILE, "Stroke program representation")
+        object_id = representation["object"]
+        saved = self._programs.get(object_id)
+        program, raw = json_asset(self.root, object_id, self.descriptors, PROGRAM_BYTES,
+                                  "Stroke program", encoding=STROKE_PROFILE, cached=saved)
+        if saved is None:
+            validate_program(program)
+            digest = program_digest(program)
+            require(digest == bytes(program["contentHash"]["bytes"]).hex(), "APCB mismatch")
+            strokes = sorted(program["strokes"], key=lambda s: s["ordering"])
+            points = tuple((p["x"], p["y"]) for s in strokes for p in s["path"]["points"])
+            saved = StrokeProgramRead(program, raw, digest, points)
+            self._programs[object_id] = saved
+        require(saved.digest == representation["programHash"], "APCB mismatch")
+        return saved
+
+    def check_membership_strokes(self, child, universe):
+        key = (child, universe)
+        if key not in self._memberships:
+            require(all(universe.membership_strokes.get(stroke_id) == facts
+                        for stroke_id, facts in child.membership_strokes.items()), 'membership geometry')
+            self._memberships.add(key)
+
+@dataclass(frozen=True, slots=True)
+class DrawingRead:
+    envelope: dict
+    value: dict
+    descendant_depth: int = 0
+    membership_universe: dict | None = None
+
+class DrawingReads:
+    """Successful typed admissions for one sealed inventory and feature set."""
+    def __init__(self, root, descriptors, supported_features=()):
+        self.root = root
+        self.program_reads = StrokeProgramReads(root, descriptors)
+        self.supported_features = frozenset(supported_features)
+        self._sealed = hasattr(root, "require_path")
+        self._active = set()
+        self._admitted = {}
+
+    def read(self, ref, depth=0):
+        require(depth <= MAXIMUM_CLOSURE_DEPTH, "closure depth")
+        require(set(ref) == {"issuer", "revision", "digest"}, "reference fields")
+        for field in ("issuer", "revision"):
+            uuid_text(ref[field])
+        require(type(ref["digest"]) is str and re.fullmatch(r"[0-9a-f]{64}", ref["digest"]), "object digest")
+        key = (ref["issuer"], ref["revision"], ref["digest"])
+        if self._sealed:
+            self.root.require_path(ref, "drawings")
+        require(key not in self._active, "cyclic drawing dependency")
+        if key in self._admitted:
+            admitted = self._admitted[key]
+            require(depth + admitted.descendant_depth <= MAXIMUM_CLOSURE_DEPTH, "closure depth")
+            return admitted
+        self._active.add(key)
+        try:
+            admitted = _read_drawing(self, ref, depth)
+        finally:
+            self._active.remove(key)
+        if self._sealed:
+            self._admitted[key] = admitted
+        return admitted
+
 def drawing(root, ref, depth=0, *, asset_descriptors=None, supported_features=()):
-    if hasattr(root,"require_path"): root.require_path(ref,"drawings")
+    reads = DrawingReads(root, asset_descriptors, supported_features)
+    result = reads.read(ref, depth).value
+    if hasattr(root, "revalidate_selected"):
+        root.revalidate_selected()
+    return result
+
+def _read_drawing(reads, ref, depth):
+    root = reads.root
+    program_reads = reads.program_reads
+    asset_descriptors = program_reads.descriptors
     record, raw = load_record(root, ref, depth)
     require(not known_wrong_profile(record.get("profile"), "drawing"), "wrong Drawing record type")
-    if record["profile"] != "adaptiveplotter.drawing/1": return {"opaque":True,"bytes":raw,"blocked":True}
+    if record["profile"] != "adaptiveplotter.drawing/1":
+        return DrawingRead(record, {"opaque": True, "bytes": raw, "blocked": True})
     walltime(record["createdAt"])
-    unsupported=features(record,supported_features)
+    unsupported=features(record,reads.supported_features)
     r=record["representation"]
-    # Integrity still applies when representation semantics are unsupported.
-    program_raw=object_bytes(root,r["object"],128*1024*1024)
-    if r["kind"]!="adaptiveplotter.stroke-program/1": return {"opaque":True,"bytes":raw,"blocked":True}
-    program=parse(program_raw,128*1024*1024);validate_program(program)
-    digest=program_digest(program)
-    require(digest==r["programHash"]==bytes(program["contentHash"]["bytes"]).hex(),"APCB mismatch")
+    if r["kind"] != STROKE_PROFILE:
+        # The carrier has already verified the bytes against the manifest.
+        if hasattr(root, "object_size"):
+            root.object_size(r["object"])
+        else:
+            object_bytes(root, r["object"], PROGRAM_BYTES)
+        return DrawingRead(record, {"opaque": True, "bytes": raw, "blocked": True})
+    admitted_program = program_reads.read(r)
+    program = admitted_program.value
     if "nominalPenWidthMillimeters" in r: number(r["nominalPenWidthMillimeters"],True)
     if "intendedPhysicalFieldMillimeters" in r:
         field=r["intendedPhysicalFieldMillimeters"]
@@ -228,54 +374,65 @@ def drawing(root, ref, depth=0, *, asset_descriptors=None, supported_features=()
             membership=record['producer']['id']=='adaptiveplotter.stroke-membership' and record['producer']['version']=='1'
             if not membership:
                 require(historical.get("producerReceipt")==record["producer"]["record"],"historical unit receipt")
-    strokes=sorted(program["strokes"],key=lambda s:s["ordering"])
     producer=record["producer"]
     require(type(producer["id"]) is str and re.fullmatch(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+(?:[/:][A-Za-z0-9._/-]+)?",producer["id"]) and type(producer["version"]) is str and bool(producer["version"]),"producer")
-    receipt=parse(object_bytes(root,producer["record"],8*1024*1024))
-    known=record["producer"]["id"]=="adaptiveplotter.catalog" and record["producer"]["version"]=="1"
+    maximum = min(root.limits.record_bytes, RECORD_BYTES) if hasattr(root, "limits") else RECORD_BYTES
+    receipt,_=json_asset(root,producer["record"],asset_descriptors,maximum,"Drawing producer")
+    known=producer["id"]=="adaptiveplotter.catalog" and producer["version"] in ("1","2")
     if known: validate_catalog(record,receipt,program)
     source_supported=True
     dependency_reasons=[]; dependency_records=[]; dependency_features=set(); parent_result=None
+    descendant_depth = 0
     for name in ("input","parent"):
         link=record[name];state=declaration(link)
         if state in ("unavailable","unsupported"):
             source_supported=False;dependency_reasons.append(name+": "+state)
         if state=="present":
-            if name=="parent": child=drawing(root,link["ref"],depth+1,asset_descriptors=asset_descriptors,supported_features=supported_features)
-            else: child=image_input(root,link["ref"],depth+1,asset_descriptors=asset_descriptors,supported_features=supported_features)
-            if name=="parent": parent_result=child
+            if name=="parent":
+                parent_result = reads.read(link["ref"], depth+1)
+                child = parent_result.value
+                descendant_depth = max(descendant_depth, 1 + parent_result.descendant_depth)
+            else:
+                child = image_input(root, link["ref"], depth+1, asset_descriptors=asset_descriptors,
+                                    supported_features=reads.supported_features)
+                descendant_depth = max(descendant_depth, 2 if "photoBytes" in child else 1)
             dependency_records.append(child)
             dependency_features.update(child.get("unsupportedFeatures",()))
             child_supported=child.get("sourceSupported",not child.get("blocked",False)) and not child.get("blocked",False)
             if not child_supported:
                 source_supported=False;dependency_reasons.append(name+": unsupported source semantics")
                 dependency_reasons.extend(name+": "+reason for reason in child.get("dependencyReasons",()))
+    membership_universe = None
     if producer['id']=='adaptiveplotter.stroke-membership' and producer['version']=='1':
-        validate_membership(root,record,receipt,program,parent_result,depth,
-                            asset_descriptors=asset_descriptors,supported_features=supported_features)
+        membership_universe, universe_depth = validate_membership(
+            reads,record,receipt,admitted_program,parent_result,depth)
+        descendant_depth = max(descendant_depth, universe_depth)
         known=True
     geometry_supported=not bool(unsupported)
     # Dependency semantics gate only consumers that need those semantics.
     # These are format-level permissions, never current physical readiness.
     capabilities={"preview":geometry_supported,"plot":geometry_supported,"edit":geometry_supported,
                   "regenerate":False,"train":False}
-    return {"bytes":raw,"programBytes":program_raw,"programHash":digest,"points":[[p["x"],p["y"]] for s in strokes for p in s["path"]["points"]],
+    value = {"bytes":raw,"programBytes":admitted_program.raw,"programHash":admitted_program.digest,"points":admitted_program.points,
             "producerVerified":known,"unsupportedFeatures":sorted(unsupported),"unsupportedDependencyFeatures":sorted(dependency_features),
             "blocked":not geometry_supported,"sourceSupported":source_supported,"sourceSemanticsSupported":source_supported,
             "unsupportedRequiredFeatures":sorted(unsupported),"unsupportedSourceDependencies":dependency_reasons,"dependencyReasons":dependency_reasons,
             "dependencies":dependency_records,"capabilities":capabilities}
+    return DrawingRead(record, value, descendant_depth, membership_universe)
 
-def validate_membership(root, record, claim, program, parent_result, depth, *, asset_descriptors, supported_features):
+def validate_membership(reads, record, claim, admitted_program, parent_result, depth):
     """Verify the built-in membership producer, independently of Swift admission."""
     required={'profile','action','strokeIDs','parent','universe','before','after'}
     require(isinstance(claim,dict) and required<=claim.keys(), 'membership receipt fields')
     require(claim['profile']=='adaptiveplotter.stroke-membership/1' and
             record['parent']['state']=='present' and parent_result is not None and
-            not parent_result.get('opaque',False), 'membership parent/profile')
+            not parent_result.value.get('opaque',False), 'membership parent/profile')
     parent_ref=record['parent']['ref']
-    parent=parse(parent_result['bytes']); before=parse(parent_result['programBytes'],128*1024*1024)
-    require(claim['parent']==parent_ref and claim['before']==parent_result['programHash'] and
-            claim['after']==program_digest(program) and record['input']==parent['input'],
+    parent=parent_result.envelope
+    program_reads = reads.program_reads
+    before=program_reads.read(parent['representation'])
+    require(claim['parent']==parent_ref and claim['before']==parent_result.value['programHash'] and
+            claim['after']==admitted_program.digest and record['input']==parent['input'],
             'membership receipt bindings')
     require(set(parent['requiredFeatures'])<=set(record['requiredFeatures']), 'membership required features')
 
@@ -287,45 +444,40 @@ def validate_membership(root, record, claim, program, parent_result, depth, *, a
                 unicodedata.normalize('NFC',historical['units']) if historical.get('state')=='known' else None,
                 historical.get('producerReceipt') if historical.get('state')=='known' else None)
     require(units(record)==units(parent), 'membership units')
-    producer=parent['producer']
-    if producer['id']=='adaptiveplotter.stroke-membership' and producer['version']=='1':
-        expected_universe=parse(object_bytes(root,producer['record'],8*1024*1024))['universe']
-    else: expected_universe=parent_ref
+    expected_universe = parent_result.membership_universe or parent_ref
     require(claim['universe']==expected_universe, 'membership universe binding')
-    universe_result=parent_result if expected_universe==parent_ref else drawing(
-        root,expected_universe,depth+1,asset_descriptors=asset_descriptors,supported_features=supported_features)
-    require(not universe_result.get('opaque',False), 'membership universe semantics')
-    universe=parse(universe_result['programBytes'],128*1024*1024)
+    universe_result=parent_result if expected_universe==parent_ref else reads.read(expected_universe,depth+1)
+    require(not universe_result.value.get('opaque',False), 'membership universe semantics')
+    universe = program_reads.read(universe_result.envelope['representation'])
 
-    def identity(value):
-        require(isinstance(value,dict) and set(value)=={'rawValue'}, 'membership stroke ID')
-        return uuid_text(value['rawValue'],canonical=False)
-    def stroke(s):
-        return (identity(s['id']),tuple((p['x'],p['y']) for p in s['path']['points']),
-                s['style']['nominalLineWidth'],identity(s['style']['penProfileID']),s['semanticRole'],s['ordering'])
     def extent(p): return (p['fieldExtent']['width'],p['fieldExtent']['height'])
     def source(p): return tuple(unicodedata.normalize('NFC',p['source'][k]) for k in ('kind','sourceIdentifier'))
-    all_strokes=sorted(universe['strokes'],key=lambda s:s['ordering'])
-    all_by_id={identity(s['id']):stroke(s) for s in all_strokes}
-    require(extent(before)==extent(universe) and
-            all(all_by_id.get(identity(s['id']))==stroke(s) for s in before['strokes']), 'membership parent geometry')
+    # The parent is either the universe or an already-verified edit of the
+    # exact same universe. Its typed stroke facts have already been checked.
+    require(extent(before.value)==extent(universe.value), 'membership parent geometry')
     require(isinstance(claim['strokeIDs'],list), 'membership stroke IDs')
-    ids=[identity(s) for s in claim['strokeIDs']]; selected=set(ids)
-    require(len(selected)==len(ids) and selected<=all_by_id.keys(), 'membership duplicate/unknown stroke')
-    current={identity(s['id']) for s in before['strokes']}
+    ids=[strong_id(s) for s in claim['strokeIDs']]; selected=set(ids)
+    require(len(selected)==len(ids) and selected<=universe.membership_strokes.keys(), 'membership duplicate/unknown stroke')
+    current = before.membership_strokes.keys()
+    actual = admitted_program.membership_strokes.keys()
     action=claim['action']
     require(action in ('remove','restore','membership'), 'membership action')
     if action=='remove':
         require(bool(selected) and selected<=current, 'membership remove/no change')
-        target=current-selected
+        remaining = len(current) - len(selected)
+        require(remaining > 0, 'membership empty/no change')
+        matches = len(actual) == remaining and actual<=current and selected.isdisjoint(actual)
     elif action=='restore':
         require(bool(selected) and selected.isdisjoint(current), 'membership restore/no change')
-        target=current|selected
-    else: target=selected
-    require(bool(target) and target!=current, 'membership empty/no change')
-    expected=[stroke(s) for s in all_strokes if identity(s['id']) in target]
-    actual=[stroke(s) for s in sorted(program['strokes'],key=lambda s:s['ordering'])]
-    require(actual==expected and extent(program)==extent(before) and source(program)==source(before), 'membership geometry')
+        matches = len(actual) == len(current)+len(selected) and current<=actual and selected<=actual
+    else:
+        require(bool(selected) and selected!=current, 'membership empty/no change')
+        matches = actual==selected
+    program = admitted_program.value
+    require(bool(actual) and matches and extent(program)==extent(before.value) and
+            source(program)==source(before.value), 'membership geometry')
+    program_reads.check_membership_strokes(admitted_program, universe)
+    return expected_universe, 1 + universe_result.descendant_depth
 
 def asset_facts(descriptor):
     """Modeled descriptor facts; vendor-only fields remain in original bytes."""
@@ -450,7 +602,9 @@ def image_input(root, ref, depth=0, *, asset_descriptors=None, supported_feature
 
 def validate_catalog(record, receipt, program):
     require(record['input']['state']=='none' and record['parent']['state']=='none','catalog source-free')
-    require(receipt.get('profile') in ('adaptiveplotter.catalog-receipt/1','adaptiveplotter.example.catalog-receipt/1'),'catalog profile')
+    profiles = ('adaptiveplotter.catalog-receipt/2',) if record['producer']['version'] == '2' else (
+        'adaptiveplotter.catalog-receipt/1', 'adaptiveplotter.example.catalog-receipt/1')
+    require(receipt.get('profile') in profiles,'catalog profile')
     policy=receipt.get('tessellation',{'maximumChordError':0.25,'algorithmRevision':1,'maximumSegments':4096})
     error=number(policy['maximumChordError'],True)
     require(type(policy['algorithmRevision']) is int and policy['algorithmRevision']==1,'tessellation revision')
@@ -490,22 +644,29 @@ def validate_catalog(record, receipt, program):
             points.append((50+radius*math.cos(angle),50+radius*math.sin(angle)))
         paths[entry]=[points+[points[0]]]
     if entry in ('circle','ellipse'):
-        count=max(12,math.ceil(2*math.pi*math.sqrt(48/(8*error))))
-        require(count<=maximum,'excessive tessellation')
+        estimated=2*math.pi*math.sqrt(48/(8*error))
+        require(math.isfinite(estimated) and estimated<=maximum,'excessive tessellation')
+        count=max(12,math.ceil(estimated))
+        require(count+1<=MAXIMUM_POINTS and len(program['strokes'])==1 and len(program['strokes'][0]['path']['points'])==count+1,
+                'catalog tessellation point count')
         height=96 if entry=='circle' else 66;cy=50 if entry=='circle' else 35
         points=[(50+48*math.cos(2*math.pi*i/count),cy+height/2*math.sin(2*math.pi*i/count)) for i in range(count)]
         paths[entry]=[points+[points[0]]]
     require(entry in paths,'catalog entry')
     extent={'rectangle':(100,70),'ellipse':(100,70),'elephant':(140,100),'metricSquare40':(40,40),'metricRectangle40x20':(40,20)}.get(entry,extent)
-    require(program['fieldExtent']==dict(zip(('width','height'),extent)),'catalog extent')
+    require(tuple(program['fieldExtent'][k] for k in ('width','height')) == extent,'catalog extent')
     source='adaptiveplotter.builtin.'+entry+'.v1'
     if entry in ('circle','ellipse'): source+='.tess-1-'+struct.pack('>d',error).hex()+'-'+str(maximum)
-    require(receipt['sourceIdentifier']==source and program['source']=={'kind':'built-in-vector-catalog','sourceIdentifier':source},'catalog source')
+    require(receipt['sourceIdentifier']==source and program['source']['kind']=='built-in-vector-catalog'
+            and program['source']['sourceIdentifier']==source,'catalog source')
     strokes=sorted(program['strokes'],key=lambda s:s['ordering'])
     require(len(strokes)==len(paths[entry]),'catalog stroke count')
     # Stable IDs use a SHA256-derived UUID, exactly as the catalog owner does.
-    style=strokes[0]['style']
-    style_bytes=b'APCB\x00\x01'+struct.pack('>d',style['nominalLineWidth'])+uuid.UUID(style['penProfileID']['rawValue']).bytes
+    def style_values(stroke):
+        style=stroke['style']
+        return style['nominalLineWidth'], uuid_text(style['penProfileID']['rawValue'], canonical=False)
+    first_style=style_values(strokes[0])
+    style_bytes=b'APCB\x00\x01'+struct.pack('>d',first_style[0])+first_style[1].bytes
     seed='program:'+source+':'+sha256(style_bytes)
     def stable(seed):
         b=bytearray(hashlib.sha256(seed.encode()).digest()[:16]);b[6]=(b[6]&15)|80;b[8]=(b[8]&63)|128
@@ -513,7 +674,8 @@ def validate_catalog(record, receipt, program):
     require(uuid.UUID(program['id']['rawValue'])==stable(seed),'catalog program ID')
     for i,(stroke,expected) in enumerate(zip(strokes,paths[entry])):
         actual=[(p['x'],p['y']) for p in stroke['path']['points']]
-        require(actual==expected and stroke['ordering']==i and stroke['semanticRole']==0 and stroke['style']==style,'catalog geometry/style')
+        require(actual==expected and stroke['ordering']==i and stroke['semanticRole']==0
+                and style_values(stroke)==first_style,'catalog geometry/style')
         require(uuid.UUID(stroke['id']['rawValue'])==stable('stroke:'+seed+':'+str(i)),'catalog stroke ID')
 
 

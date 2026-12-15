@@ -1,5 +1,6 @@
 import DrawingLibrary
 import Foundation
+import PortraitCore
 @testable import PortraitArtists
 @testable import PortraitLibrary
 @testable import PortraitStudioUI
@@ -114,6 +115,128 @@ struct PopulationHistoryRegressionTests {
     let updated = try await store.populationPreference()
     #expect(updated.count == 1)
     #expect(training.fit.weights != updated.weights)
+    #expect(await model.shutdown())
+  }
+
+  @Test("Mixed retained geometry reopens for review, blocks Step and Play, and regenerates only on request")
+  @MainActor func retainedGeometryAfterPolicyChange() async throws {
+    struct ArchivedLayer: Encodable {
+      let artist: PopulationArtist
+      let marks: [PopulationMark]
+    }
+    struct ArchivedPool: Encodable {
+      let raster: PortraitRaster
+      let bank: [ArchivedLayer]
+      let order: [PopulationArtist]
+      let fieldWidth = 0.4
+    }
+    let directory = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    await model.open()
+    let image = FlowAuthoringFixture.image(3)
+    await model.addPhoto(data: image, title: "Prior material policy fixture")
+    let photo = try #require(model.currentPhotoRef)
+    let store = try #require(model.store)
+    let state = model.population
+    state.options = .init(cropToFace: false, removeBackground: false)
+    await model.generatePopulation(seed: 47)
+    let current = try #require(state.current)
+    let currentCrop = current.pool.raster
+    let id = UUID()
+    let paths = [[CGPoint(x: 0.10, y: 0.10), CGPoint(x: 0.11, y: 0.10)],
+      [CGPoint(x: 0.1098, y: 0.104), CGPoint(x: 0.1198, y: 0.105)],
+      [CGPoint(x: 0.30, y: 0.40), CGPoint(x: 0.35, y: 0.40)]]
+    let marks = paths.enumerated().map { ordinal, points in
+      PopulationMark(points: points, region: .face, salience: 0.5,
+        length: hypot(points[1].x - points[0].x, points[1].y - points[0].y), rank: Double(ordinal) / 3)
+    }
+    // Distinguish this exact retained crop from the current photo/options
+    // cache without relying on a different face-detection result.
+    var luminance = currentCrop.luminance
+    luminance[0] = currentCrop.luminance[0] == 0 ? 0.01 : 0
+    let raster = PortraitRaster(width: currentCrop.width, height: currentCrop.height, luminance: luminance,
+      provenance: currentCrop.provenance + "|prior-policy-fixture", analysisSummary: currentCrop.analysisSummary,
+      faceBounds: currentCrop.faceBounds, sourceCropExtent: currentCrop.sourceCropExtent,
+      analysisGeometry: currentCrop.analysisGeometry, personMask: currentCrop.personMask, faceAnalysis: currentCrop.faceAnalysis)
+    let archived = ArchivedPool(raster: raster, bank: [.init(artist: .flow, marks: marks)], order: [.flow])
+    let pool = try JSONDecoder().decode(PortraitLinePool.self, from: JSONEncoder().encode(archived))
+    let asset = try FlowPortfolioStore.populationAsset(pool)
+    let index = try pool.indexed()
+    let visible = member(2), compatible = member(1), lazy = member(3)
+    var search = PopulationSearch(seed: 1, study: .styles, steps: [[visible, compatible]])
+    search.additionalFounders = [lazy]
+    let summary = PopulationSummary(id: id, photo: photo, title: "Prior policy", previous: nil,
+      createdAt: Date(), options: current.summary.options, memberCount: search.members.count, createdCount: search.population.count)
+    let record = PopulationRecord(summary: summary, pool: pool, index: index, poolDigest: asset.descriptor.asset.object,
+      search: search, decisionIDs: [], review: PopulationReview(round: id, search: search, previous: nil))
+    try await store.publishPopulation(record, newPool: asset)
+    model.population.remember(summary)
+
+    try #require(await model.openPopulation(id, photo: photo))
+    let sheet = try #require(state.sheet)
+    #expect(try sheet.record.index.paths(for: visible) == Array(paths.prefix(2)))
+    #expect(try sheet.record.index.paths(for: lazy) == paths)
+    #expect(sheet.paths[visible.id] != nil)
+    #expect(sheet.paths[lazy.id] == nil)
+    #expect(sheet.path(for: lazy) != nil)
+    #expect(throws: PopulationError.self) { try PopulationSheet(sheet.record) }
+    #expect(throws: PopulationError.self) { try sheet.record.index.checkedPaths(for: visible) }
+    #expect(try sheet.record.index.checkedPaths(for: compatible) == [paths[0]])
+    #expect(sheet.requiresRegeneration && state.isReviewOnly)
+
+    state.seconds = 1
+    model.startEvolution(singleStep: true)
+    #expect(state.clock == nil)
+    model.startEvolution { _ in Issue.record("Review-only playback armed a timer") }
+    #expect(state.clock == nil)
+    await model.generatePopulation(evolving: true, seed: 17)
+    await model.judgePopulation(.reject, targets: [visible.id])
+    #expect(state.selectedID == id)
+    #expect(state.runStep == 0)
+    #expect(state.review?.events.isEmpty == true)
+    #expect(model.error == nil)
+    #expect(try await store.populationHistory().summaries.count == 2)
+    #expect(await model.savePopulationMember(visible.id) == nil)
+    #expect(model.error?.contains("Regenerate from this crop") == true)
+    #expect(!model.needsRecovery)
+    #expect(try await store.library.drawings(in: .photo(photo)).entries.isEmpty)
+
+    let cancelled = Task { @MainActor in
+      withUnsafeCurrentTask { $0?.cancel() }
+      await model.regenerateRetainedPopulation(seed: 47)
+    }
+    await cancelled.value
+    #expect(state.selectedID == id)
+    #expect(try await store.populationHistory().summaries.count == 2)
+
+    try #require(await model.openPopulation(current.summary.id, photo: photo))
+    #expect(!state.isReviewOnly)
+    await model.regenerateRetainedPopulation(seed: 47)
+    #expect(state.selectedID == current.summary.id)
+    model.startEvolution()
+    let clock = try #require(state.clock)
+    state.pause()
+    await clock.value
+    #expect(state.selectedID == current.summary.id)
+    #expect(try await store.populationHistory().summaries.count == 2)
+
+    try #require(await model.openPopulation(id, photo: photo))
+    await model.regenerateRetainedPopulation(seed: 47)
+    let regenerated = try #require(state.current, "Regeneration failed: \(model.error ?? "")")
+    #expect(regenerated.summary.id != id)
+    #expect(regenerated.summary.previous == nil)
+    #expect(regenerated.summary.photo == photo)
+    #expect(regenerated.pool.raster == raster)
+    #expect(regenerated.poolDigest != asset.descriptor.asset.object)
+    #expect(!state.isReviewOnly)
+    let retained = try await store.population(summary)
+    #expect(retained.poolDigest == asset.descriptor.asset.object)
+    #expect(retained.search.population == search.population)
+    #expect(retained.review.events.isEmpty)
+
+    await model.generatePopulation(seed: 47)
+    #expect(state.current?.pool.raster == currentCrop)
     #expect(await model.shutdown())
   }
 

@@ -135,6 +135,7 @@ public enum PlotterDrawingRunRefusalReason: Hashable, Sendable {
   case physicalPositionUnverified
   case paperCoverageNotCurrent
   case controllerUnavailable
+  case drawingDeviceAdmissionRefused
   case activeRunOwnsWorkflow
   case terminalRequiresNewRunHandoff
   case planMayAlreadyContainInk

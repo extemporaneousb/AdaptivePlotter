@@ -15,7 +15,7 @@ extension PortraitAuthoringModel {
   func keepAudition(_ ids: [UUID]) async {
     let state = population
     guard !ids.isEmpty, acceptsChanges, !isBusy, !needsRecovery, !state.playing,
-      let store, stage == .explore, let record = state.current, !record.pool.isHistorical,
+      let store, stage == .explore, let record = state.current, !state.isReviewOnly,
       record.summary.photo == currentPhotoRef, record.summary.previous == nil,
       record.search.study == .audition, state.unconfirmedPanel == ids else { return }
     let events = ids.map { PopulationDecision(.parent, [$0]) }

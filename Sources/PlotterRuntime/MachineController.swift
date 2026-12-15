@@ -47,6 +47,9 @@ public actor MachineController {
   private var latestStatusSample: ControllerStatusSample?
   private var statusReceiptSequence: UInt64 = 0
   private var lastProbe: PassiveProbeResult?
+  private var controllerSessionID: UUID?
+  private var capturedDrawingCapabilities: DrawingDeviceCapabilities?
+  private var controllerResetSequence: UInt64 = 0
   private var blockers: [MachineBlocker] = []
   private var controllerState: ControllerState?
   private var position: MachinePosition?
@@ -166,7 +169,8 @@ public actor MachineController {
       jogCancellationInFlight: jogCancellationProgress != nil,
       lastJogCancelOutcome: lastJogCancelOutcome,
       controllerAxisFeedLimits: controllerAxisFeedLimits,
-      latestStatusSample: latestStatusSample
+      latestStatusSample: latestStatusSample,
+      drawingDeviceCapabilities: capturedDrawingCapabilities
     )
   }
 
@@ -272,6 +276,8 @@ public actor MachineController {
     blockers = []
     lastAlarmClearOutcome = nil
     var exchanges: [PassiveProbeExchange] = []
+    var statusResetSequence: UInt64?
+    var configurationResetSequence: UInt64?
     recordProbeStartedBestEffort(probeID: probeID, started: started)
 
     do {
@@ -291,6 +297,10 @@ public actor MachineController {
       }
       let exchange = await executePassive(query)
       exchanges.append(exchange)
+      if exchange.completed {
+        if query == .status { statusResetSequence = controllerResetSequence }
+        if query == .configuration { configurationResetSequence = controllerResetSequence }
+      }
       if let blocker = exchange.blocker {
         blockers.append(blocker)
         if query != .status, case .controllerAlarm = blocker {
@@ -310,7 +320,9 @@ public actor MachineController {
     } else {
       await closeAndInvalidateKnowledge()
     }
-    return finishProbe(probeID: probeID, started: started, exchanges: exchanges)
+    return finishProbe(probeID: probeID, started: started, exchanges: exchanges,
+      currentDrawingReadback: statusResetSequence == controllerResetSequence
+        && configurationResetSequence == controllerResetSequence)
   }
 
   /// Applies one explicitly approved metric proposal. No setting is retried;
@@ -377,6 +389,10 @@ public actor MachineController {
           "Cancelled before the next setting command; no automatic retry was made.")
       }
       let bytes = Data((command + "\n").utf8)
+      // Once settings may have changed, the earlier completed probe is
+      // historical. Only verified readback can establish current admission.
+      controllerSessionID = nil
+      capturedDrawingCapabilities = nil
       attempted.append(command)
       let written: Int
       do {
@@ -554,7 +570,7 @@ public actor MachineController {
   public func requestDrawingStroke(
     _ request: DrawingStrokeRequest
   ) async -> DrawingStrokeOutcome {
-    await executeDrawingStroke(request)
+    await requestDrawingStroke(request, requiring: nil, movementBounds: nil)
   }
 
   /// Requests GRBL's realtime Jog Cancel for the one currently transmitted
@@ -699,7 +715,9 @@ public actor MachineController {
     }
 
     let admissionDeadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
-    switch await requestMotionStatus(deadline: admissionDeadline) {
+    let protectedReceipt = request.acceptedMovementBounds != nil || request.expectedDrawingCapability != nil
+    switch await requestMotionStatus(deadline: admissionDeadline,
+      inspectEntireReceipt: protectedReceipt, requireCurrentReceipt: protectedReceipt) {
     case .status:
       if let refusal = validateFreshControllerStatus() {
         await closeAndInvalidateKnowledge()
@@ -713,7 +731,7 @@ public actor MachineController {
       )
     }
 
-    guard position != nil else {
+    guard let position else {
       await closeAndInvalidateKnowledge()
       return finishMotion(
         request: request,
@@ -723,6 +741,22 @@ public actor MachineController {
     if preTransmissionJogCancellationRequested {
       connection = .connected
       return finishMotion(request: request, outcome: .refused(.operationInFlight))
+    }
+    if protectedReceipt && motionGuardState != .active {
+      return finishMotion(request: request, outcome: .refused(.motionGuardInactive))
+    }
+    if let capability = request.expectedDrawingCapability, !capability.isCurrent(snapshot()) {
+      return finishMotion(request: request, outcome: .refused(.drawingDeviceConfigurationChanged))
+    }
+    if let bounds = request.acceptedMovementBounds {
+      guard let endpoint = DrawingTravelPolicy.containedEndpoint(from: position, delta: wire.delta,
+        bounds: bounds) else {
+        return finishMotion(request: request, outcome: .refused(.outsideAcceptedMovementBounds(reported: position)))
+      }
+      if let arrival = request.expectedDrawingTravelArrival,
+        !MachinePositionAcceptancePolicy.accepts(endpoint, target: arrival) {
+        return finishMotion(request: request, outcome: .refused(.drawingTravelArrivalChanged))
+      }
     }
 
     connection = .moving
@@ -762,8 +796,10 @@ public actor MachineController {
       graceNanoseconds: completionGraceNanoseconds
     )
     let deadline = Self.addingClamped(clock.nowNanoseconds(), timeout)
+    let protectedSettlement = request.expectedDrawingCapability != nil
     while clock.nowNanoseconds() < deadline {
-      let statusResult = await requestMotionStatus(deadline: deadline)
+      let statusResult = await requestMotionStatus(deadline: deadline,
+        inspectEntireReceipt: protectedSettlement, requireCurrentReceipt: protectedSettlement)
       switch statusResult {
       case .status(let report):
         switch report.controllerState {
@@ -784,6 +820,15 @@ public actor MachineController {
               request: request,
               outcome: .cancelled(finalPosition: finalPosition)
             )
+          }
+          if protectedSettlement {
+            let positionIsAdmitted = request.acceptedMovementBounds.map {
+              DrawingRegionContainmentPolicy.contains(finalPosition.point, in: $0)
+            } ?? true
+            guard motionGuardState == .active, positionIsAdmitted else {
+              return finishMotion(request: request,
+                outcome: ambiguous(.malformedReply("drawing travel settled outside the accepted movement context")))
+            }
           }
           if let stickyAmbiguity {
             return finishMotion(
@@ -827,8 +872,11 @@ public actor MachineController {
     )
   }
 
-  private func executeDrawingStroke(
-    _ request: DrawingStrokeRequest
+  func requestDrawingStroke(
+    _ request: DrawingStrokeRequest,
+    requiring settledPosition: DrawingWireSettledPosition?,
+    movementBounds: AxisAlignedBounds<MachineSpace>?,
+    expectedDevice: DrawingDeviceCapture? = nil
   ) async -> DrawingStrokeOutcome {
     guard activeOperation == nil else {
       return finishDrawingStroke(request: request, outcome: .refused(.operationInFlight))
@@ -880,7 +928,8 @@ public actor MachineController {
     }
 
     let admissionDeadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
-    switch await requestMotionStatus(deadline: admissionDeadline) {
+    switch await requestMotionStatus(deadline: admissionDeadline,
+      inspectEntireReceipt: settledPosition != nil, requireCurrentReceipt: settledPosition != nil) {
     case .status:
       if let refusal = validateFreshControllerStatus() {
         await closeAndInvalidateKnowledge()
@@ -911,6 +960,12 @@ public actor MachineController {
     if preTransmissionJogCancellationRequested {
       connection = .connected
       return finishDrawingStroke(request: request, outcome: .refused(.operationInFlight))
+    }
+    if let expectedDevice, !expectedDevice.isCurrent(snapshot()) {
+      return finishDrawingStroke(request: request, outcome: .refused(.drawingDeviceConfigurationChanged))
+    }
+    if let refusal = settledPosition?.refusal(at: startPosition, movementBounds: movementBounds) {
+      return finishDrawingStroke(request: request, outcome: .refused(.drawingPosition(refusal)))
     }
     let startSampleNanoseconds = clock.nowNanoseconds()
 
@@ -1062,6 +1117,16 @@ public actor MachineController {
     _ request: DrawingPolylineRequest,
     progress: @Sendable (DrawingPolylineProgress) async -> Void = { _ in }
   ) async -> DrawingPolylineOutcome {
+    await requestDrawingPolyline(request, requiring: nil, movementBounds: nil, progress: progress)
+  }
+
+  func requestDrawingPolyline(
+    _ request: DrawingPolylineRequest,
+    requiring settledPosition: DrawingWireSettledPosition?,
+    movementBounds: AxisAlignedBounds<MachineSpace>?,
+    expectedDevice: DrawingDeviceCapture? = nil,
+    progress: @Sendable (DrawingPolylineProgress) async -> Void
+  ) async -> DrawingPolylineOutcome {
     func fail(_ reason: MotionAmbiguity) -> DrawingPolylineOutcome {
       setAmbiguous(reason)
       return .ambiguous(reason)
@@ -1101,7 +1166,8 @@ public actor MachineController {
     do { _ = try await link.discardPendingInput() }
     catch { return fail(.transport("polyline admission input: \(error)")) }
     let admissionDeadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
-    switch await requestMotionStatus(deadline: admissionDeadline, inspectEntireReceipt: true) {
+    switch await requestMotionStatus(deadline: admissionDeadline, inspectEntireReceipt: true,
+      requireCurrentReceipt: settledPosition != nil) {
     case .status:
       if let refusal = validateFreshControllerStatus() {
         return .refused(Self.drawingStrokeRefusal(from: refusal))
@@ -1109,6 +1175,12 @@ public actor MachineController {
     case .ambiguous(let reason): return await abortDrawingPolyline(reason)
     }
     guard let startPosition = position else { return .refused(.machinePositionUnknown) }
+    if let expectedDevice, !expectedDevice.isCurrent(snapshot()) {
+      return .refused(.drawingDeviceConfigurationChanged)
+    }
+    if let refusal = settledPosition?.refusal(at: startPosition, movementBounds: movementBounds) {
+      return .refused(.drawingPosition(refusal))
+    }
     let started = clock.nowNanoseconds()
     // Sum isolated-motion upper estimates: continuous junctions cannot require
     // more acceleration time than stopping at every vertex. Keep timeout grace
@@ -1460,11 +1532,40 @@ public actor MachineController {
     return true
   }
 
+  /// A no-jog observation still requires its own newly received Idle pose.
+  func freshDrawingObservationPosition(capability: DrawingDeviceCapabilities) async -> MachinePosition? {
+    guard activeOperation == nil, selectionIsExplicit, stickyAmbiguity == nil,
+      connection == .connected, penState == .up, motionGuardState == .active,
+      capability.isCurrent(snapshot()) else { return nil }
+    activeOperation = .passiveProbe
+    defer { activeOperation = nil }
+    do { _ = try await link.discardPendingInput() }
+    catch { await closeAndInvalidateKnowledge(); return nil }
+    let deadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
+    guard case .status = await requestMotionStatus(deadline: deadline, inspectEntireReceipt: true,
+      requireCurrentReceipt: true), validateFreshControllerStatus() == nil,
+      capability.isCurrent(snapshot()), motionGuardState == .active else {
+      await closeAndInvalidateKnowledge()
+      return nil
+    }
+    return position
+  }
+
   /// Sends one closed pen command followed by the fixed settle dwell. A successful
   /// result records the controller-commanded state, not a visually proven state.
   public func requestPenActuation(
     _ command: PenCommand,
     profile: PenActuationProfile
+  ) async -> PenOutcome {
+    await requestPenActuation(command, profile: profile, requiring: nil, movementBounds: nil)
+  }
+
+  func requestPenActuation(
+    _ command: PenCommand,
+    profile: PenActuationProfile,
+    requiring settledPosition: DrawingWireSettledPosition?,
+    movementBounds: AxisAlignedBounds<MachineSpace>?,
+    expectedDevice: DrawingDeviceCapture? = nil
   ) async -> PenOutcome {
     guard activeOperation == nil else {
       return finishPen(
@@ -1500,9 +1601,11 @@ public actor MachineController {
     }
 
     let admissionDeadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
-    switch await requestMotionStatus(deadline: admissionDeadline) {
+    let protectedReceipt = settledPosition != nil || expectedDevice != nil
+    switch await requestMotionStatus(deadline: admissionDeadline,
+      inspectEntireReceipt: protectedReceipt, requireCurrentReceipt: protectedReceipt) {
     case .status:
-      if let refusal = validateFreshPenStatus(command) {
+      if let refusal = validateFreshPenStatus(command, requireClearMotionPosition: expectedDevice != nil) {
         await closeAndInvalidateKnowledge()
         return finishPen(command: command, profile: profile, outcome: .refused(refusal))
       }
@@ -1515,6 +1618,20 @@ public actor MachineController {
       )
     }
 
+    if protectedReceipt && motionGuardState != .active {
+      return finishPen(command: command, profile: profile, outcome: .refused(.motionGuardInactive))
+    }
+    if let expectedDevice, !expectedDevice.isCurrent(snapshot()) {
+      return finishPen(command: command, profile: profile, outcome: .refused(.drawingDeviceConfigurationChanged))
+    }
+    if let settledPosition {
+      guard let position else {
+        return finishPen(command: command, profile: profile, outcome: .refused(.machinePositionUnknown))
+      }
+      if let refusal = settledPosition.refusal(at: position, movementBounds: movementBounds) {
+        return finishPen(command: command, profile: profile, outcome: .refused(.drawingPosition(refusal)))
+      }
+    }
     return await transmitPenActuation(command, profile: profile)
   }
 
@@ -1767,12 +1884,12 @@ public actor MachineController {
     return nil
   }
 
-  private func validateFreshPenStatus(_ command: PenCommand) -> PenRefusal? {
+  private func validateFreshPenStatus(_ command: PenCommand, requireClearMotionPosition: Bool = false) -> PenRefusal? {
     guard let controllerState else { return .controllerStateUnknown }
     guard controllerState.isRecognized else { return .controllerStateUnknown }
     guard !controllerState.isAlarm else { return .controllerAlarm("controller is in Alarm") }
     guard controllerState == .idle else { return .controllerNotIdle(controllerState) }
-    guard command == .lower else { return nil }
+    guard command == .lower || requireClearMotionPosition else { return nil }
     guard !pins.hasRelevantLimitAsserted else {
       return .relevantLimitAsserted(pins.rawValue)
     }
@@ -1816,6 +1933,10 @@ public actor MachineController {
     case .feedExceedsMaximum(let requested, let maximum):
       return .feedExceedsMaximum(requested: requested, maximum: maximum)
     case .penNotUp(let state): return .penNotDown(state)
+    case .outsideAcceptedMovementBounds(let position):
+      return .drawingPosition(.outsideAcceptedMovementBounds(reported: position))
+    case .drawingTravelArrivalChanged: return .freshStatusUnavailable("drawing travel arrival changed")
+    case .drawingDeviceConfigurationChanged: return .drawingDeviceConfigurationChanged
     case .operationInFlight: return .operationInFlight
     case .stickyAmbiguity(let ambiguity): return .stickyAmbiguity(ambiguity)
     case .controllerRejected(let detail): return .controllerRejected(detail)
@@ -1965,10 +2086,16 @@ public actor MachineController {
     case ambiguous(MotionAmbiguity)
   }
 
-  private func requestMotionStatus(deadline: UInt64, inspectEntireReceipt: Bool = false) async -> MotionStatusResult {
+  private func requestMotionStatus(
+    deadline: UInt64,
+    inspectEntireReceipt: Bool = false,
+    requireCurrentReceipt: Bool = false
+  ) async -> MotionStatusResult {
     let query = PassiveQuery.status.wireBytes
+    let queryWrittenAt: UInt64
     do {
       try await serializedWrite(query)
+      queryWrittenAt = clock.nowNanoseconds()
       recordRawIOBestEffort(
         RawMachineIO(direction: .transmit, bytes: query, timestamp: timestamp())
       )
@@ -2012,6 +2139,9 @@ public actor MachineController {
         recordRawIOBestEffort(
           RawMachineIO(direction: .receive, bytes: data, timestamp: receivedAt)
         )
+        if requireCurrentReceipt && receipt.receivedAtMonotonicNanoseconds < queryWrittenAt {
+          return .ambiguous(.malformedReply("status receipt predates the query"))
+        }
         var receivedReport: ControllerStatusReport?
         for line in parser.consume(data) {
           switch line.kind {
@@ -2020,6 +2150,9 @@ public actor MachineController {
               return .ambiguous(.malformedReply(line.text))
             }
             apply(report, receivedAt: receivedAt)
+            if requireCurrentReceipt && receivedReport != nil {
+              return .ambiguous(.malformedReply("multiple status reports in one pre-command receipt"))
+            }
             if !inspectEntireReceipt { return .status(report) }
             switch report.controllerState {
             case .idle, .run, .jog: break
@@ -2044,7 +2177,12 @@ public actor MachineController {
             continue
           }
         }
-        if let receivedReport { return .status(receivedReport) }
+        if let receivedReport {
+          guard !requireCurrentReceipt || !parser.hasPendingLine else {
+            return .ambiguous(.malformedReply("partial trailing line in pre-command status receipt"))
+          }
+          return .status(receivedReport)
+        }
       }
       return .ambiguous(.completionTimedOut(deadlineNanoseconds: deadline))
     } catch let error as MachineLinkError {
@@ -2234,9 +2372,17 @@ public actor MachineController {
   }
 
   private func applyControllerReset() {
+    controllerResetSequence &+= 1
     latestStatusSample = nil
+    controllerSessionID = nil
+    capturedDrawingCapabilities = nil
+    controllerState = nil
+    position = nil
+    pins = ControllerPins(rawValue: "")
     penState = .unknown
     motionGuardState = .inactive
+    controllerAxisFeedLimits = nil
+    controllerMotionTiming = nil
   }
 
   private func closeAndInvalidateKnowledge() async {
@@ -2255,6 +2401,8 @@ public actor MachineController {
 
   private func invalidateConnectionKnowledge() {
     latestStatusSample = nil
+    controllerSessionID = nil
+    capturedDrawingCapabilities = nil
     connection = .disconnected
     controllerState = nil
     position = nil
@@ -2272,9 +2420,11 @@ public actor MachineController {
     var parsed: [ParsedControllerLine] = []
     var parser = GRBLParser()
     var validator = PassiveReplyValidator(query: query)
+    var hasConfigurationLine = false
     var rawReceiveBytes = 0
     var rawReceiveChunks = 0
-    let deadline = Self.addingClamped(clock.nowNanoseconds(), queryTimeoutNanoseconds)
+    let queryStarted = clock.nowNanoseconds()
+    let deadline = Self.addingClamped(queryStarted, queryTimeoutNanoseconds)
 
     do {
       try await serializedWrite(bytes)
@@ -2324,22 +2474,34 @@ public actor MachineController {
         recordRawIOBestEffort(received)
         guard clock.nowNanoseconds() <= deadline else { throw MachineLinkError.timedOut }
         let newLines = parser.consume(receivedBytes)
+        // Preserve the complete host receipt even if an early line vetoes it.
+        parsed.append(contentsOf: newLines)
+        if query == .status || query == .configuration,
+          receipt.receivedAtMonotonicNanoseconds < transmitted.timestamp.monotonicNanoseconds {
+          return exchange(query: query, commandID: commandID, rawIO: rawIO, lines: parsed,
+            blocker: .invalidReply(query, reason: "controller receipt predates the query"))
+        }
+        var completed = false
         for line in newLines {
-          parsed.append(line)
-          if case .status(let report) = line.kind { apply(report, receivedAt: received.timestamp) }
-          if case .greeting = line.kind { applyControllerReset() }
-          switch validator.consume(line) {
+          switch line.kind {
+          case .status(let report):
+            apply(report, receivedAt: received.timestamp)
+          case .configuration:
+            hasConfigurationLine = true
+          case .greeting:
+            applyControllerReset()
+            if query == .configuration && hasConfigurationLine && !completed {
+              return exchange(query: query, commandID: commandID, rawIO: rawIO, lines: parsed,
+                blocker: .invalidReply(query, reason: "controller reset during configuration readback"))
+            }
+          default:
+            break
+          }
+          switch validator.consume(line, afterTerminal: completed) {
           case .continueReading:
             continue
           case .complete:
-            return PassiveProbeExchange(
-              query: query,
-              commandID: commandID,
-              rawIO: rawIO,
-              lines: parsed,
-              completed: true,
-              blocker: nil
-            )
+            completed = true
           case .invalid(let reason):
             return exchange(
               query: query,
@@ -2366,6 +2528,14 @@ public actor MachineController {
               blocker: .controllerError(text)
             )
           }
+        }
+        if completed {
+          if parser.hasPendingLine {
+            return exchange(query: query, commandID: commandID, rawIO: rawIO, lines: parsed,
+              blocker: .invalidReply(query, reason: "partial trailing line after the terminal reply"))
+          }
+          return PassiveProbeExchange(query: query, commandID: commandID, rawIO: rawIO, lines: parsed,
+            completed: true, blocker: nil)
         }
       }
     } catch let error as MachineLinkError {
@@ -2460,7 +2630,8 @@ public actor MachineController {
   private func finishProbe(
     probeID: UUID,
     started: RuntimeTimestamp,
-    exchanges: [PassiveProbeExchange]
+    exchanges: [PassiveProbeExchange],
+    currentDrawingReadback: Bool = false
   ) -> PassiveProbeResult {
     let result = PassiveProbeResult(
       probeID: probeID,
@@ -2479,8 +2650,19 @@ public actor MachineController {
       )
     }
     lastProbe = result
-    let configuration = blockers.isEmpty ? Self.controllerMotionConfiguration(from: exchanges) : (nil, nil)
-    (controllerAxisFeedLimits, controllerMotionTiming) = configuration
+    if blockers.isEmpty && currentDrawingReadback {
+      let session = controllerSessionID ?? UUID()
+      let readback = ControllerMotionReadback(exchanges)
+      controllerSessionID = session
+      capturedDrawingCapabilities = DrawingDeviceCapabilities(link: link.descriptor, sessionID: session,
+        probe: result, parsedReadback: readback)
+      (controllerAxisFeedLimits, controllerMotionTiming) = Self.controllerMotionConfiguration(from: readback)
+    } else {
+      controllerSessionID = nil
+      capturedDrawingCapabilities = nil
+      controllerAxisFeedLimits = nil
+      controllerMotionTiming = nil
+    }
     return result
   }
 

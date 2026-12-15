@@ -29,8 +29,8 @@ struct PopulationView: View {
             Label("Crop", systemImage: "crop")
           }.disabled(model.isBusy).accessibilityIdentifier("population.crop")
           Text(sheet.record.summary.title).font(.title2.bold()).lineLimit(1)
-          if sheet.record.pool.isHistorical {
-            Text("Archive · view only").foregroundStyle(.secondary)
+          if sheet.isReviewOnly {
+            Text(sheet.record.pool.isHistorical ? "Archive · view only" : "Review only").foregroundStyle(.secondary)
           } else {
             if let selection = sheet.record.summary.selectionModel {
               Text(selection).font(.callout).foregroundStyle(.secondary)
@@ -66,13 +66,23 @@ struct PopulationView: View {
           .disabled(model.isBusy).accessibilityIdentifier("population.history")
         }
       }
-      if model.currentPhotoRef != nil, workspace.sheet?.record.pool.isHistorical != true {
+      if model.currentPhotoRef != nil, !workspace.isReviewOnly {
         PopulationTrainingView(workspace: workspace, excluded: workspace.trainingPhoto == model.currentPhotoRef && workspace.trainingExcluded)
       }
       if let issue = workspace.historyIssue {
         Label(issue, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
       }
       if let sheet = workspace.sheet, sheet.record.summary.photo == model.currentPhotoRef {
+        if sheet.requiresRegeneration {
+          HStack {
+            Label("Some saved drawings do not pass the current material check.", systemImage: "exclamationmark.triangle")
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("Regenerate from this crop", systemImage: "arrow.clockwise") {
+              performIfCurrent(round: sheet.record.summary.id) { await model.regenerateRetainedPopulation() }
+            }.disabled(model.isBusy).accessibilityIdentifier("population.regenerateRetained")
+          }.font(.callout)
+        }
         gallery(sheet)
       } else if model.currentPhotoRef != nil {
         setup.disabled(model.isBusy)
@@ -192,11 +202,11 @@ struct PopulationView: View {
     let search = sheet.record.search
     let cards = workspace.gallery.panel
     let killed = workspace.review?.killed ?? []
-    if comparing == sheet.record.summary.root {
+    if !sheet.isReviewOnly && comparing == sheet.record.summary.root {
       PopulationPairReview(model: model, sheet: sheet, evolving: evolveDuringReview, close: { comparing = nil }) {
         printView(sheet, member: $0)
       }.id(sheet.record.summary.root)
-    } else if let target = search.population.first(where: { $0.id == parentComparison }),
+    } else if !sheet.isReviewOnly, let target = search.population.first(where: { $0.id == parentComparison }),
       let source = search.reference(for: target), source.id != target.id,
       !killed.contains(target.id), !killed.contains(source.id) {
       comparison(sheet, target: target, against: source)
@@ -205,7 +215,7 @@ struct PopulationView: View {
         Button(collection == .more ? "More drawings" : "All drawings", systemImage: "chevron.left") { detail = nil }
         Spacer()
         Text(member.name).font(.headline)
-        if !sheet.record.pool.isHistorical, let source = sheet.record.search.reference(for: member), source.id != member.id,
+        if !sheet.isReviewOnly, let source = sheet.record.search.reference(for: member), source.id != member.id,
           !killed.contains(source.id) {
           Button("Compare source", systemImage: "rectangle.split.2x1") {
             parentComparison = member.id
@@ -217,7 +227,7 @@ struct PopulationView: View {
       HStack {
         Text(sheet.record.index.composition(member))
         Spacer()
-        if !sheet.record.pool.isHistorical {
+        if !sheet.isReviewOnly {
           let model = search.preference ?? search.breederPreference
           let score = model?.selectionScore(member.metrics) ?? member.metrics.score
           Text((model?.isTrained == true ? "Learned score " : "Fixed score ") + score.formatted(.number.precision(.fractionLength(3))))
@@ -239,7 +249,7 @@ struct PopulationView: View {
           Text(search.study.question).font(.callout).foregroundStyle(.secondary)
         }
         Spacer()
-        if !sheet.record.pool.isHistorical && (workspace.playing || workspace.canContinue) {
+        if !sheet.isReviewOnly && (workspace.playing || workspace.canContinue) {
           Text(workspace.playing ? "Step \(workspace.runStep) / \(workspace.runLimit)" : "Paused at step \(workspace.runStep)")
             .font(.callout.monospacedDigit())
         }
@@ -262,7 +272,8 @@ struct PopulationView: View {
         }.overlay {
           if cards.isEmpty {
             ContentUnavailableView("No survivors", systemImage: "square.stack",
-              description: Text(model.isBusy ? "Preparing a new drawing…" : "Undo a kill in Removed or use Step to bring in a new drawing."))
+              description: Text(sheet.isReviewOnly ? "Open Removed to browse the saved drawings."
+                : model.isBusy ? "Preparing a new drawing…" : "Undo a kill in Removed or use Step to bring in a new drawing."))
           }
         }
       }
@@ -287,7 +298,9 @@ struct PopulationView: View {
         Text((removed ? "Removed" : "More drawings") + " · \(reserve.count)").font(.headline)
         Spacer()
       }
-      Text(removed ? "These drawings are excluded from breeding. Undo a kill to return a drawing to the gallery." : "These drawings are also eligible to breed.")
+      Text(sheet.isReviewOnly ? "Saved drawings from this generation."
+        : removed ? "These drawings are excluded from breeding. Undo a kill to return a drawing to the gallery."
+        : "These drawings are also eligible to breed.")
         .font(.callout).foregroundStyle(.secondary)
       ScrollView {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) {
@@ -296,9 +309,11 @@ struct PopulationView: View {
               VStack(alignment: .leading, spacing: 8) {
                 printView(sheet, member: member)
                 Text(member.name).font(.headline).lineLimit(1)
-                Button("Undo kill", systemImage: "arrow.uturn.backward") {
-                  judge(.clear, member.id, in: sheet.record.summary.id)
-                }.disabled(model.isBusy).accessibilityIdentifier("population.undo.\(member.id.uuidString)")
+                if !sheet.isReviewOnly {
+                  Button("Undo kill", systemImage: "arrow.uturn.backward") {
+                    judge(.clear, member.id, in: sheet.record.summary.id)
+                  }.disabled(model.isBusy).accessibilityIdentifier("population.undo.\(member.id.uuidString)")
+                }
               }.frame(height: 260)
             } else {
               specimen(sheet, member: member, large: false).frame(height: 260)
@@ -353,11 +368,13 @@ struct PopulationView: View {
           .font(.caption).foregroundStyle(.secondary)
       }
       HStack(spacing: 8) {
-        Button("Kill", systemImage: "xmark") {
-          judge(.reject, member.id, in: sheet.record.summary.id)
-        }.help("Remove this drawing from the gallery and breeding. Undo in Removed.")
-          .disabled(!model.canRejectPopulationMember(member.id))
-          .accessibilityIdentifier("population.reject.\(identifier)")
+        if !sheet.isReviewOnly {
+          Button("Kill", systemImage: "xmark") {
+            judge(.reject, member.id, in: sheet.record.summary.id)
+          }.help("Remove this drawing from the gallery and breeding. Undo in Removed.")
+            .disabled(!model.canRejectPopulationMember(member.id))
+            .accessibilityIdentifier("population.reject.\(identifier)")
+        }
         Spacer()
         Button(saved ? "Open" : "Save", systemImage: saved ? "arrow.up.right" : "square.and.arrow.down") {
           performIfCurrent(round: sheet.record.summary.id) {
@@ -366,7 +383,7 @@ struct PopulationView: View {
             }
           }
         }.help("Save the exact drawing and open it for editing, export or handoff.")
-          .disabled(model.isBusy || (sheet.record.pool.isHistorical && !saved))
+          .disabled(model.isBusy || (sheet.isReviewOnly && !saved))
           .accessibilityIdentifier("population.save.\(identifier)")
       }.controlSize(.small)
     }

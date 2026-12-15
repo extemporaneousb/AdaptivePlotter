@@ -269,19 +269,29 @@ func drawingRunFrame(
   )
 }
 
-func drawingRunReadySnapshot(position: MachinePosition, penState: PenState = .up) -> RunInterpreterSnapshot {
+private let drawingRunTestSession = UUID()
+
+func drawingRunReadySnapshot(position: MachinePosition, penState: PenState = .up,
+  xSteps: Double? = 80, ySteps: Double = 80, xFeed: Double = 900, yFeed: Double = 900) -> RunInterpreterSnapshot {
   let descriptor = MachineLinkDescriptor(
     identifier: "drawing-run-interpreter",
     displayName: "Drawing Run Interpreter",
     bsdPath: nil,
     transport: .simulated
   )
+  let probe = xSteps.map { x in
+    let settings = ["$100=\(x)", "$101=\(ySteps)", "$110=\(xFeed)", "$111=\(yFeed)"]
+    let configuration = PassiveProbeExchange(query: .configuration, commandID: UUID(), rawIO: [],
+      lines: settings.map { GRBLParser.parseLine(Data($0.utf8)) }, completed: true, blocker: nil)
+    return PassiveProbeResult(link: descriptor, startedAt: RuntimeTimestamp(monotonicNanoseconds: 0),
+      completedAt: RuntimeTimestamp(monotonicNanoseconds: 0), exchanges: [configuration], blockers: [])
+  }
   return RunInterpreterSnapshot(
     currentOperation: .idle,
     machine: MachineSnapshot(
       connection: .connected,
       link: descriptor,
-      lastProbe: nil,
+      lastProbe: probe,
       blockers: [],
       controllerState: .idle,
       position: position,
@@ -292,12 +302,13 @@ func drawingRunReadySnapshot(position: MachinePosition, penState: PenState = .up
       lastDrawingStrokeOutcome: nil,
       lastPenOutcome: nil,
       lastJogCancelOutcome: nil,
-      controllerAxisFeedLimits: nil
+      controllerAxisFeedLimits: nil,
+      drawingDeviceCapabilities: DrawingDeviceCapabilities(link: descriptor, sessionID: drawingRunTestSession, probe: probe)
     ),
     lastMotionOutcome: nil,
     lastDrawingStrokeOutcome: nil,
     lastPenOutcome: nil,
-    lastProbe: nil,
+    lastProbe: probe,
     lastJogCancelOutcome: nil
   )
 }
@@ -455,6 +466,8 @@ actor DrawingRunInterpreterProbe: PlotterDrawingRunInterpreterPort {
   private let releasePlanOnStop: Bool
   private var nextSnapshotGate: DrawingRunHoldGate?
   private var nextPlanAdmissionGate: DrawingRunHoldGate?
+  private var nextObservationPosition: MachinePosition?
+  func reportNextObservationPosition(_ position: MachinePosition) { nextObservationPosition = position }
   func holdNextPlanAdmission(at gate: DrawingRunHoldGate) { nextPlanAdmissionGate = gate }
   private var drawingProgress: DrawingPlanProgressSnapshot?
   private var drawingOutcomeOverride: DrawingPlanOutcome?
@@ -497,6 +510,10 @@ actor DrawingRunInterpreterProbe: PlotterDrawingRunInterpreterPort {
 
   func overrideDrawingOutcome(_ outcome: DrawingPlanOutcome) { drawingOutcomeOverride = outcome }
 
+  func replaceControllerSnapshot(_ replacement: RunInterpreterSnapshot) {
+    ready = replacement
+  }
+
   func setPenState(_ state: PenState) {
     ready = drawingRunReadySnapshot(position: ready.machine.position!, penState: state)
   }
@@ -505,11 +522,18 @@ actor DrawingRunInterpreterProbe: PlotterDrawingRunInterpreterPort {
     ready = drawingRunReadySnapshot(position: position, penState: ready.machine.penState)
   }
 
-  func normalizePenUp(profile _: PenActuationProfile) async -> PenOutcome {
+  func normalizePenUp(profile _: PenActuationProfile, device: DrawingDeviceCapture) async -> PenOutcome {
+    guard device.capability.isCurrent(ready.machine) else { return .refused(.drawingDeviceConfigurationChanged) }
     await events.append("normalize")
     await normalizationGate?.hold()
     setPenState(.up)
     return .commandedAndSettled(command: .raise, commandedState: .up)
+  }
+
+  func freshObservationPosition(capability: DrawingDeviceCapabilities) -> MachinePosition? {
+    guard capability.isCurrent(ready.machine) else { return nil }
+    defer { nextObservationPosition = nil }
+    return nextObservationPosition ?? ready.machine.position
   }
 
   func holdTravel(ordinal: Int, at gate: DrawingRunHoldGate) { heldTravel = (ordinal, gate) }
@@ -998,7 +1022,8 @@ func drawingRunCheckpointProgress(_ request: DrawingPlanRequest, completed count
   }
   func install(_ runtime: PlotterDrawingRunRuntime) { self.runtime = runtime; control.runtime = runtime }
   func currentFacts() async -> PlotterDrawingRunExternalFacts { await facts.drawingRunFacts(for: environment) }
-  func prepareAndSubmit(pendingID: UUID, submission: PlotterDrawingRunSubmission) async throws -> DrawingDestinationReply {
+  func prepareAndSubmit(pendingID: UUID, submission: PlotterDrawingRunSubmission,
+    device: DrawingDeviceCapture) async throws -> DrawingDestinationReply {
     await preparationGate?.hold()
     guard let runtime else { throw DrawingDestinationRefusal.preparationUnavailable }
     let actual = await facts.drawingRunFacts(for: submission.projection.environment)

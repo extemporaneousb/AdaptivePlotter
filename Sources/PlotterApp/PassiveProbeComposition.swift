@@ -18,6 +18,8 @@ protocol PlotterMachineSession: Actor {
   func activateMotionGuard() async -> MotionGuardActivationOutcome
   func deactivateMotionGuard() async
   func beginRelativeJog(_ request: RelativeJogRequest) async -> RelativeJogAdmission
+  func beginDrawingPreparationPenUp(_ profile: PenActuationProfile, device: DrawingDeviceCapture) async -> PenActuationAdmission
+  func freshDrawingObservationPosition(capability: DrawingDeviceCapabilities) async -> MachinePosition?
   func beginDrawingStroke(_ request: DrawingStrokeRequest) async -> DrawingStrokeAdmission
   func beginDrawingPlan(_ request: DrawingPlanRequest, checkpointObserver: (any DrawingPlanCheckpointObserver)?) async -> DrawingPlanAdmission
   func reconcilePenActuationProfile(_ profile: PenActuationProfile) async -> Bool
@@ -51,13 +53,15 @@ struct PlotterApplicationRuntimeDrawingRunInterpreterPort: PlotterDrawingRunInte
     await session.snapshot()
   }
 
-  func normalizePenUp(profile: PenActuationProfile) async -> PenOutcome {
+  func normalizePenUp(profile: PenActuationProfile, device: DrawingDeviceCapture) async -> PenOutcome {
     guard !Task.isCancelled else { return .refused(.freshStatusUnavailable("Drawing preparation stopped before requesting fresh controller status.")) }
-    return await PlotterManualMotionComposition.settleNativePenCommand(
-      using: session,
-      command: .raise,
-      profile: profile
-    )
+    return await PlotterManualMotionComposition.settleNativeDrawingPreparationPenUp(
+      using: session, profile: profile, device: device)
+  }
+
+  func freshObservationPosition(capability: DrawingDeviceCapabilities) async -> MachinePosition? {
+    guard !Task.isCancelled else { return nil }
+    return await session.freshDrawingObservationPosition(capability: capability)
   }
 
   func travelToObservationPosition(_ request: RelativeJogRequest) async -> MotionOutcome {
@@ -292,6 +296,15 @@ actor PersistentMachineSession: PlotterMachineSession {
 
   func deactivateMotionGuard() async {
     await interpreter?.deactivateMotionGuard()
+  }
+
+  func beginDrawingPreparationPenUp(_ profile: PenActuationProfile, device: DrawingDeviceCapture) async -> PenActuationAdmission {
+    guard let interpreter else { return .rejected(.refused(.noSerialDeviceSelected)) }
+    return await interpreter.beginPenActuation(.raise, profile: profile, expectedDrawingDevice: device)
+  }
+
+  func freshDrawingObservationPosition(capability: DrawingDeviceCapabilities) async -> MachinePosition? {
+    await interpreter?.freshDrawingObservationPosition(capability: capability)
   }
 
   func beginRelativeJog(_ request: RelativeJogRequest) async -> RelativeJogAdmission {

@@ -12,28 +12,25 @@ public enum DrawingMotionPolicyContext {
   }
 
   public static func controllerLimits(from exchanges: [PassiveProbeExchange]) -> DrawingControllerMotionLimits {
-    var values: [String: Double] = [:]
-    for exchange in exchanges where exchange.query == .configuration {
-      for line in exchange.lines {
-        guard case .configuration(let key, let value) = line.kind else { continue }
-        // An invalid later readback invalidates the earlier setting.
-        if let number = Double(value), number.isFinite, number >= 0,
-          key == "$11" || number > 0 { values[key] = number } else { values[key] = nil }
-      }
-    }
-    return try! DrawingControllerMotionLimits(maximumXFeedMMPerMinute: values["$110"],
-      maximumYFeedMMPerMinute: values["$111"], xAccelerationMMPerSecondSquared: values["$120"],
-      yAccelerationMMPerSecondSquared: values["$121"], junctionDeviationMM: values["$11"])
+    ControllerMotionReadback(exchanges).motionLimits
   }
 
   public static func makeRecipe(plan: ExecutionPlanRevision, travelFeedMMPerMinute: Double,
     drawingFeedMMPerMinute: Double, penActuationProfile: PenActuationProfile,
     probe: PassiveProbeResult?, continuity: DrawingMotionPolicy.Continuity) throws -> DrawingMotionRecipe {
+    try makeRecipe(plan: plan, travelFeedMMPerMinute: travelFeedMMPerMinute,
+      drawingFeedMMPerMinute: drawingFeedMMPerMinute, penActuationProfile: penActuationProfile,
+      limits: controllerLimits(from: probe), continuity: continuity)
+  }
+
+  static func makeRecipe(plan: ExecutionPlanRevision, travelFeedMMPerMinute: Double,
+    drawingFeedMMPerMinute: Double, penActuationProfile: PenActuationProfile,
+    limits: DrawingControllerMotionLimits, continuity: DrawingMotionPolicy.Continuity) throws -> DrawingMotionRecipe {
     let policy = try DrawingMotionPolicy(continuity: continuity,
       drawingFeedMMPerMinute: drawingFeedMMPerMinute, travelFeedMMPerMinute: travelFeedMMPerMinute,
       pen: DrawingMotionPenPolicy(raisedSpindleValue: penActuationProfile.raisedSpindleValue,
         loweredSpindleValue: penActuationProfile.loweredSpindleValue,
-        settleSeconds: penActuationProfile.settleSeconds), controllerLimits: controllerLimits(from: probe),
+        settleSeconds: penActuationProfile.settleSeconds), controllerLimits: limits,
       executionStrategyRevision: continuity == .continuousWithinStroke
         ? continuousStrategyRevision : isolatedStrategyRevision)
     return try DrawingPlanner.motionRecipe(for: plan, policy: policy)

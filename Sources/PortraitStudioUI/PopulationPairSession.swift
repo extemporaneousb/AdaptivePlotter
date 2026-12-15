@@ -62,7 +62,7 @@ final class PopulationPairSession {
   func sample(_ model: PortraitAuthoringModel, round: UUID) async {
     let state = model.population
     guard !Task.isCancelled, model.acceptsChanges, model.stage == .explore, !state.guidePresented,
-      let store = model.store, let current = state.current, current.summary.id == round,
+      !state.isReviewOnly, let store = model.store, let current = state.current, current.summary.id == round,
       current.summary.photo == model.currentPhotoRef else { return }
     if let previous, !previous.survives(in: current) { self.previous = nil; advance = .none }
     if let shown, shown.round == round, !shown.survives(in: current) { self.shown = nil; advance = .none }
@@ -74,7 +74,7 @@ final class PopulationPairSession {
     defer { if request == token { pending = false } }
     func valid() -> Bool {
       !Task.isCancelled && request == token && model.acceptsChanges && model.stage == .explore
-        && !state.guidePresented && state.selectedID == round && state.review?.killed == current.review.killed
+        && !state.guidePresented && !state.isReviewOnly && state.selectedID == round && state.review?.killed == current.review.killed
     }
 
     let action = advance
@@ -164,7 +164,8 @@ final class PopulationPairSession {
     guard !Task.isCancelled, let pair = shown, pair.id == ticket, let current = model.population.current,
       pair.round == current.summary.id, pair.survives(in: current),
       !held, !pending, !model.isBusy, !model.needsRecovery, model.acceptsChanges,
-      model.stage == .explore, !model.population.guidePresented, seconds == duration else { return }
+      model.stage == .explore, !model.population.isReviewOnly, !model.population.guidePresented,
+      seconds == duration else { return }
     Task { await PopulationTrace.shared.question([pair.a, pair.b], round: pair.round, timedOut: true) }
     previous = pair
     deferred.insert(Set(pair.targets))

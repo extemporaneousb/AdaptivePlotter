@@ -130,7 +130,9 @@ extension ExchangeClosureValidator {
     if f.programSemanticHash != nil || f.programObjectDigest != nil {
       let data = try load(path(receipt.drawing, kind: "drawings"), digest: receipt.drawing.digest)
       let json = try ExchangeJSON.validate(data)
-      if let representation = json["representation"] as? [String: Any], representation["kind"] as? String == "adaptiveplotter.stroke-program/1" {
+      if json["profile"] as? String == DrawingExchangeCodec.drawingProfile,
+        let representation = json["representation"] as? [String: Any],
+        representation["kind"] as? String == DrawingExchangeCodec.strokeProfile {
         let semantic: ExchangeDigest = try envelopeValue(representation, "programHash")
         let object: ExchangeDigest = try envelopeValue(representation, "object")
         if let value = f.programSemanticHash, value != semantic { throw DrawingExchangeError.malformed("Owner semantic program hash") }

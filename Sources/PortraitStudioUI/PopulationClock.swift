@@ -67,9 +67,9 @@ extension PortraitAuthoringModel {
       try await Task.sleep(for: .seconds($0))
     }) {
     let state = population
-    guard acceptsChanges, !isBusy, !needsRecovery, stage == .explore, !state.playing,
-      let current = state.current, current.summary.photo == currentPhotoRef,
-      !current.pool.isHistorical, !current.search.members.isEmpty else { return }
+    guard !Task.isCancelled, acceptsChanges, !isBusy, !needsRecovery, stage == .explore,
+      !state.playing, !state.isReviewOnly, let current = state.current,
+      current.summary.photo == currentPhotoRef, !current.search.members.isEmpty else { return }
     let photo = current.summary.photo
     if !state.canContinue || state.runStep >= state.runLimit { state.runStep = 0 }
     let run = PopulationPlayback(singleStep: singleStep || state.seconds == 0, limit: state.runLimit)
@@ -80,7 +80,7 @@ extension PortraitAuthoringModel {
       while !Task.isCancelled {
         await run.waitForKills()
         guard !Task.isCancelled, state.playback === run, let self, self.acceptsChanges, !self.needsRecovery,
-          self.stage == .explore, self.currentPhotoRef == photo, state.runStep < state.runLimit,
+          self.stage == .explore, self.currentPhotoRef == photo, !state.isReviewOnly, state.runStep < state.runLimit,
           run.singleStep || state.seconds > 0 else { return }
         let before = state.selectedID
         await self.generatePopulation(evolving: true, clockID: run.id, automatic: automatic)

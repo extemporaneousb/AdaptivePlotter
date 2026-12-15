@@ -1002,6 +1002,115 @@
         }
       ]
     },
+    "StrokeProgramAsset": {
+      "$ref": "#/$defs/AssetDescriptor",
+      "properties": {
+        "byteLength": { "minimum": 1, "maximum": 134217728 },
+        "mediaType": { "const": "application/json" },
+        "encoding": { "const": "adaptiveplotter.stroke-program/1" },
+        "dimensions": false,
+        "pixelLayout": false,
+        "arrayLayout": false,
+        "orientation": false,
+        "colorSpace": false,
+        "containerType": false,
+        "decodedDigest": false
+      },
+      "description": "Apply at each known StrokeRepresentation.object edge after resolving the digest in the ExchangeIndex."
+    },
+    "StrokeProgramID": {
+      "type": "object",
+      "required": ["rawValue"],
+      "properties": {
+        "rawValue": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      },
+      "additionalProperties": true
+    },
+    "StrokeProgramPoint": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "StrokeProgramStroke": {
+      "type": "object",
+      "required": ["id", "ordering", "semanticRole", "style", "path"],
+      "properties": {
+        "id": { "$ref": "#/$defs/StrokeProgramID" },
+        "ordering": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "semanticRole": { "enum": [0, 1], "description": "0 is drawing, 1 is trainingProbe." },
+        "style": {
+          "type": "object",
+          "required": ["nominalLineWidth", "penProfileID"],
+          "properties": {
+            "nominalLineWidth": { "type": "number", "exclusiveMinimum": 0 },
+            "penProfileID": { "$ref": "#/$defs/StrokeProgramID" }
+          },
+          "additionalProperties": true
+        },
+        "path": {
+          "type": "object",
+          "required": ["points"],
+          "properties": {
+            "points": {
+              "type": "array", "minItems": 2, "maxItems": 2000000,
+              "items": { "$ref": "#/$defs/StrokeProgramPoint" }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "StrokeProgram": {
+      "type": "object",
+      "required": ["schemaVersion", "id", "fieldExtent", "strokes", "source", "contentHash"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "id": { "$ref": "#/$defs/StrokeProgramID" },
+        "fieldExtent": {
+          "type": "object",
+          "required": ["width", "height"],
+          "properties": {
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 }
+          },
+          "additionalProperties": true
+        },
+        "strokes": {
+          "type": "array", "minItems": 1, "maxItems": 100000,
+          "items": { "$ref": "#/$defs/StrokeProgramStroke" }
+        },
+        "source": {
+          "type": "object",
+          "required": ["kind", "sourceIdentifier"],
+          "properties": {
+            "kind": { "type": "string", "minLength": 1 },
+            "sourceIdentifier": { "type": "string", "minLength": 1 }
+          },
+          "additionalProperties": true
+        },
+        "contentHash": {
+          "type": "object",
+          "required": ["bytes"],
+          "properties": {
+            "bytes": {
+              "type": "array", "minItems": 32, "maxItems": 32,
+              "items": { "type": "integer", "minimum": 0, "maximum": 255 }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true,
+      "description": "DrawingProgram schema 1 payload. Resolve a StrokeProgramAsset first. Semantic validation still checks the aggregate point limit, finite coordinates within the field, a nondegenerate polyline, unique stroke IDs and ordering, and the APCB digest of the typed program in stroke order."
+    },
     "StrokeRepresentation": {
       "type": "object",
       "properties": {
@@ -1065,7 +1174,7 @@
         "programHash"
       ],
       "additionalProperties": true,
-      "description": "Object is existing DrawingProgram bytes; verify its APCB canonical semantic contentHash independently. Field units are abstract, lower-left origin, X right/Y up in closed field extent. Nominal pen width may be unknown for any newly authored or retained Drawing and is then omitted. No units are inferred from style or pen identity. Nominal width is not measured ink width."
+      "description": "Object resolves to StrokeProgramAsset and contains StrokeProgram bytes; verify its APCB canonical semantic contentHash independently. Field units are abstract, lower-left origin, X right/Y up in closed field extent. Nominal pen width may be unknown for any newly authored or retained Drawing and is then omitted. No units are inferred from style or pen identity. Nominal width is not measured ink width."
     },
     "Representation": {
       "oneOf": [
@@ -2406,7 +2515,7 @@
     "Validate exact BagIt 1.0 two-line bagit.txt, SHA-256 payload and tag manifests; reject fetch.txt, links/special entries, unsafe relative paths, duplicate and case-fold-colliding ZIP entries. JSON Schema does not validate ZIP or filesystem safety.",
     "Verify each object descriptor byte length, media type/encoding, exact-byte SHA-256, decoding metadata and dimensional/stride arithmetic before allocating. Require appropriate pixel/array metadata for raw encodings.",
     "Resolve every present typed reference to exact immutable local bytes and the intended profile. Reject changed bytes at a previously committed issuer/revision; unavailable components require an explicit reason. Validate retained photo/input/parent paths and known producer claims without fuzzy identity.",
-    "Verify native DrawingProgram schema and canonical APCB contentHash; finite points/stable stroke IDs/order/field extent, all transforms and producer-proven units. New stroke exports declare nominal pen width; preserved historical fixtures retain exact bytes.",
+    "Resolve each known StrokeRepresentation to a StrokeProgramAsset and validate the StrokeProgram schema, APCB contentHash, bounds, stable stroke IDs/order and producer-proven units. Omit unknown nominal pen width in fresh and retained Drawings. Preserve valid historical fixture bytes and opaque future representations.",
     "For closed results require sequence 1..N, same-run predecessor digests, consistent drawing/job and pinned immutable receipt, exact pre-motion binding and cumulative dispatch/frontier facts. Refusal has no attempt; one accepted job issues at most one run. Sealed snapshots are final producer testimony; later assertions are supplements.",
     "Coverage references and task-specific eligibility are distinct. Missing/rejected observations are not negative labels. Assessments require supported typed answer semantics. Exhaustive ranking groups partition all presentations; partial ranking groups plus unranked IDs partition all presentations without duplication or overlap, leaving unranked relations unknown. Neither asserts no pair labels. Partial ranking and neither require matching profile-local features; features cannot support future geometry re-extraction.",
     "Physical plan, placement, correspondence (including borders), calibration, device, material mapping and run evidence stay typed payloads of their existing owners. Imported bytes never establish current device readiness, clear possible ink or authorize retry.",

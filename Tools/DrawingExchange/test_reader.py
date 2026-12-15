@@ -1,6 +1,6 @@
 import copy, json, tempfile, unittest
 from pathlib import Path
-from reader import drawing, parse, sha256
+from reader import drawing, parse, sha256, MAXIMUM_POINTS, MAXIMUM_STROKES, PROGRAM_BYTES
 ROOT=Path(__file__).resolve().parents[2]/'Tests/Fixtures/DrawingExchange/dx02'
 class ReaderTests(unittest.TestCase):
     def test_vectors(self):
@@ -8,7 +8,7 @@ class ReaderTests(unittest.TestCase):
         for v in index['vectors']:
             result=drawing(ROOT,v['ref'])
             self.assertEqual(result['programHash'],v['programHash'])
-            self.assertEqual(result['points'],v['points'])
+            self.assertEqual(result['points'],tuple(map(tuple,v['points'])))
             self.assertEqual(result['bytes'],(ROOT/'objects'/v['ref']['digest']).read_bytes())
         self.assertNotEqual(index['photos'][0],index['photos'][1])
         a,_=[parse((ROOT/'objects'/r['digest']).read_bytes()) for r in index['photos']]
@@ -192,8 +192,10 @@ class SemanticTests(unittest.TestCase):
         program['strokes'][0]['path']['points'][0]['x']=-0.0
         for s in program['strokes']:
             s['id']['rawValue']=s['id']['rawValue'].upper()
+            s['id']['vendor.note']='Retained extension'
             s['style']['penProfileID']['rawValue']=s['style']['penProfileID']['rawValue'].upper()
             s['unknownOptional']={'preserved':True};s['path']['unknownOptional']='ignored'
+        claim['strokeIDs'][0]['vendor.note']='Retained extension'
         self.assertTrue(drawing(self.root,self.save_membership(ref,record,claim,program))['producerVerified'])
     def test_coherent_invalid_programs(self):
         from reader import program_digest
@@ -227,6 +229,58 @@ class SemanticTests(unittest.TestCase):
             ref,r=self.record();receipt=parse((self.root/'objects'/r['producer']['record']).read_bytes());receipt.setdefault('tessellation',{'maximumChordError':0.25,'algorithmRevision':1,'maximumSegments':4096});change(receipt)
             r['producer']['record']=self.put(receipt)
             with self.assertRaises(ValueError):drawing(self.root,self.save(ref,r))
+    def test_catalog_v2_requires_typed_recipe_and_matching_optional_width(self):
+        ref, record = self.record()
+        original = parse((self.root/'objects'/record['producer']['record']).read_bytes())
+        original.update(profile='adaptiveplotter.catalog-receipt/2',
+                        tessellation={'maximumChordError': 0.2, 'algorithmRevision': 1, 'maximumSegments': 512},
+                        nominalPenWidthMillimeters=0.35)
+        record['producer']['version'] = '2'
+        record['representation']['nominalPenWidthMillimeters'] = 0.35
+        record['producer']['record'] = self.put(original)
+        self.assertTrue(drawing(self.root,self.save(ref,record))['producerVerified'])
+        path = self.root/'objects'/record['representation']['object']
+        program = parse(path.read_bytes())
+        program['id']['vendor.note'] = 'Preserve original record fields.'
+        program['fieldExtent']['vendor.note'] = 'Units still come from the Drawing.'
+        program['source']['vendor.note'] = 'No producer claim.'
+        record['representation']['object'] = self.put(program)
+        result = drawing(self.root,self.save(ref,record))
+        self.assertTrue(result['producerVerified'])
+        self.assertEqual(parse(result['programBytes']), program)
+        for change, reason in (
+            ({'profile': 'adaptiveplotter.example.catalog-receipt/1'}, 'catalog profile'),
+            ({'entry': 'square'}, 'catalog source|catalog geometry'),
+            ({'tessellation': {'maximumChordError': 0.2, 'algorithmRevision': 2, 'maximumSegments': 512}}, 'tessellation revision'),
+            ({'nominalPenWidthMillimeters': 0.5}, 'catalog units'),
+            ({'nominalPenWidthMillimeters': None}, 'finite number'),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, reason):
+                record['producer']['record'] = self.put({**original, **change})
+                drawing(self.root,self.save(ref,record))
+    def test_program_wire_size_check_precedes_materialization(self):
+        ref, record = self.record()
+        digest = '5'*64
+        with (self.root/'objects'/digest).open('wb') as oversized:
+            oversized.truncate(PROGRAM_BYTES + 1)
+        original = record['representation']['object']
+        record['representation']['object'] = digest
+        with self.assertRaisesRegex(ValueError, 'object size'):
+            drawing(self.root,self.save(ref,record))
+        record['representation']['object'] = original
+        record['producer']['record'] = digest
+        with self.assertRaisesRegex(ValueError, 'object size'):
+            drawing(self.root,self.save(ref,record))
+    def test_program_count_limits(self):
+        from reader import validate_program
+        _, record = self.record()
+        program = parse((self.root/'objects'/record['representation']['object']).read_bytes())
+        stroke, = program['strokes']
+        with self.assertRaisesRegex(ValueError, 'stroke count'):
+            validate_program({**program, 'strokes': [stroke]*(MAXIMUM_STROKES + 1)})
+        stroke['path']['points'] *= MAXIMUM_POINTS//2 + 1
+        with self.assertRaisesRegex(ValueError, 'point count'):
+            validate_program(program)
     def test_source_declaration_contradiction(self):
         ref,r=self.record();r['producer']['id']='example.external';r['input']['ref']=ref.copy()
         with self.assertRaises(ValueError):drawing(self.root,self.save(ref,r))

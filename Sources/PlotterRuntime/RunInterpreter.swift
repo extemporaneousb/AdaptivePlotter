@@ -217,7 +217,13 @@ public actor RunInterpreter {
     init(request: DrawingPlanRequest) {
       self.request = request
       do {
-        let schedule = try DrawingWireSchedule(plan: request.plan)
+        let schedule: DrawingWireSchedule
+        if let prepared = request.devicePreparation {
+          schedule = prepared.schedule
+        } else {
+          schedule = try DrawingWireSchedule(plan: request.plan,
+            retainIsolatedSuffixes: request.motionRecipe?.policy.continuity != .continuousWithinStroke)
+        }
         wireSchedule = schedule
         wireStrokeMappings = schedule.strokes.map { DrawingWireStrokeMapping(strokeID: $0.strokeID,
           sourceSegmentRanges: $0.segments.map(\.sourceSegmentRange)) }
@@ -646,7 +652,12 @@ public actor RunInterpreter {
         reason: .invalidWireGeometry(request.plan.strokes[0].logicalStrokeID)))
     }
     let machineSnapshot = await machineController.snapshot()
-    if let recipe = request.motionRecipe,
+    if let preparation = request.devicePreparation {
+      guard preparation.isCurrent(machineSnapshot) else {
+        return finishDrawingPlan(.refused(progress: currentDrawingPlanProgress(request),
+          reason: .deviceConfigurationChanged))
+      }
+    } else if let recipe = request.motionRecipe,
       recipe.policy.controllerLimits != DrawingMotionPolicyContext.controllerLimits(from: machineSnapshot.lastProbe) {
       return finishDrawingPlan(.refused(progress: currentDrawingPlanProgress(request),
         reason: .motionPolicyContextChanged))
@@ -663,7 +674,7 @@ public actor RunInterpreter {
     // Pen state is controller-command knowledge, not a prerequisite the
     // operator must re-verify. Always issue the idempotent Pen Up command before
     // plan travel, including when this process previously commanded Pen Up.
-    let initialPenUp = await executePlanPen(.raise, request: request)
+    let initialPenUp = await executePlanPen(.raise, request: request, initialNormalization: true)
     switch initialPenUp {
     case .commandedAndSettled:
       break
@@ -696,7 +707,7 @@ public actor RunInterpreter {
       if sampledPosition == nil {
         sampledPosition = await machineController.snapshot().position
       }
-      guard var currentPosition = sampledPosition else {
+      guard let currentPosition = sampledPosition else {
         return finishDrawingPlan(.refused(
           progress: currentDrawingPlanProgress(request),
           reason: .machinePositionUnavailable
@@ -714,7 +725,10 @@ public actor RunInterpreter {
       }
       let travel = RelativeJogRequest(
         delta: delta,
-        feedMMPerMinute: request.travelFeedMMPerMinute
+        feedMMPerMinute: request.travelFeedMMPerMinute,
+        acceptedMovementBounds: request.acceptedMovementBounds,
+        expectedDrawingTravelArrival: request.devicePreparation == nil ? nil : strokeStart,
+        expectedDrawingCapability: request.devicePreparation?.capture.capability
       )
       if !MachineController.relativeJogRoundsToZero(travel) {
         let started = clock.nowNanoseconds()
@@ -730,7 +744,6 @@ public actor RunInterpreter {
         lastMotionOutcome = outcome
         switch outcome {
         case .acceptedThenCompleted(let finalPosition):
-          currentPosition = finalPosition
           lastKnownPosition = finalPosition
           guard MachinePositionAcceptancePolicy.accepts(finalPosition, target: strokeStart) else {
             return finishDrawingPlan(.ambiguous(
@@ -775,7 +788,8 @@ public actor RunInterpreter {
         )
       }
 
-      let lowerOutcome = await executePlanPen(.lower, request: request)
+      let lowerOutcome = await executePlanPen(.lower, request: request,
+        requiring: wireStroke.settledPosition(at: 0))
       switch lowerOutcome {
       case .commandedAndSettled:
         break
@@ -820,7 +834,9 @@ public actor RunInterpreter {
           segments: segments.map { DrawingStrokeRequest(delta: $0.delta,
             feedMMPerMinute: request.drawingFeedMMPerMinute) },
           sourceSegmentRanges: segments.map(\.sourceSegmentRange)
-        )) { update in
+        ), requiring: wireStroke.settledPosition(at: 0),
+          movementBounds: request.acceptedMovementBounds,
+          expectedDevice: request.devicePreparation?.capture) { update in
           await self.recordPolylineProgress(update, segments: segments, drawingStarted: drawingStarted)
         }
         switch outcome {
@@ -896,7 +912,10 @@ public actor RunInterpreter {
           feedMMPerMinute: request.drawingFeedMMPerMinute
         )
         let started = clock.nowNanoseconds()
-        let outcome = await machineController.requestDrawingStroke(segment)
+        let outcome = await machineController.requestDrawingStroke(segment,
+          requiring: wireStroke.settledPosition(at: strokeSegmentOrdinal),
+          movementBounds: request.acceptedMovementBounds,
+          expectedDevice: request.devicePreparation?.capture)
         let disposition: DrawingOperationSpan.Disposition
         switch outcome {
         case .completed: disposition = .completed; activeDrawingPlan?.acknowledgedSegmentCount += 1
@@ -1134,7 +1153,8 @@ public actor RunInterpreter {
 
   public func beginPenActuation(
     _ command: PenCommand,
-    profile: PenActuationProfile
+    profile: PenActuationProfile,
+    expectedDrawingDevice: DrawingDeviceCapture? = nil
   ) -> PenActuationAdmission {
     guard currentOperation == .idle else {
       let outcome = PenOutcome.refused(.operationInFlight)
@@ -1144,18 +1164,28 @@ public actor RunInterpreter {
     generation &+= 1
     currentOperation = .penActuation(command)
     let operationID = UUID()
-    let task = Task { await self.runAdmittedPenActuation(command, profile: profile) }
+    let task = Task { await self.runAdmittedPenActuation(command, profile: profile, expectedDevice: expectedDrawingDevice) }
     return .admitted(PenActuationOperation(id: operationID, task: task))
   }
 
   private func runAdmittedPenActuation(
     _ command: PenCommand,
-    profile: PenActuationProfile
+    profile: PenActuationProfile,
+    expectedDevice: DrawingDeviceCapture?
   ) async -> PenOutcome {
-    let outcome = await machineController.requestPenActuation(command, profile: profile)
+    let outcome = await machineController.requestPenActuation(command, profile: profile,
+      requiring: nil, movementBounds: nil, expectedDevice: expectedDevice)
     lastPenOutcome = outcome
     if currentOperation == .penActuation(command) { currentOperation = .idle }
     return outcome
+  }
+
+  public func freshDrawingObservationPosition(capability: DrawingDeviceCapabilities) async -> MachinePosition? {
+    guard currentOperation == .idle, activeTransition == nil else { return nil }
+    generation &+= 1
+    currentOperation = .passiveProbe
+    defer { if currentOperation == .passiveProbe { currentOperation = .idle } }
+    return await machineController.freshDrawingObservationPosition(capability: capability)
   }
 
   /// Forwards a non-authoritative workflow fact to the controller's ordered
@@ -1314,12 +1344,17 @@ public actor RunInterpreter {
 
   private func executePlanPen(
     _ command: PenCommand,
-    request: DrawingPlanRequest
+    request: DrawingPlanRequest,
+    requiring settledPosition: DrawingWireSettledPosition? = nil,
+    initialNormalization: Bool = false
   ) async -> PenOutcome {
     let started = clock.nowNanoseconds()
     let outcome = await machineController.requestPenActuation(
       command,
-      profile: request.penActuationProfile
+      profile: request.penActuationProfile,
+      requiring: settledPosition,
+      movementBounds: request.acceptedMovementBounds,
+      expectedDevice: command == .lower || initialNormalization ? request.devicePreparation?.capture : nil
     )
     let disposition: DrawingOperationSpan.Disposition
     switch outcome {

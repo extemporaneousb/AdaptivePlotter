@@ -485,20 +485,28 @@ this field defaults to 0.4. The geometry pass trims repeated collinear ink,
 splits without bridging, skips redundant samples below 1% of that width and
 requires a whole stroke at least one width long. It suppresses overlapping
 near-parallel runs within 15 degrees and 1.5 widths of centerline spacing.
-Crossings are allowed. A precomputed conflict graph prevents combinations
-from reintroducing overlapping strokes. If the graph exceeds its work budget,
-the same predicate admits individual whole paths. Save checks the geometry
-again and refuses invalid ink without modifying the reviewed drawing.
+Crossings and ordinary same-path joins are allowed. Retraces are visible to the
+same geometry rule used by plotter Check Detail. A precomputed conflict graph
+guides combinations of compatible marks. If the graph exceeds its work budget,
+breeding can retain a prefix of completely checked whole paths. Save requires a
+complete check and reports refusal without changing the reviewed artwork.
 
-At final placement AdaptivePlotter checks the immutable wire schedule against
-the last completed controller configuration. Each population stroke must span
-at least one configured motor step in X or Y using cumulative serialized moves,
-including paths that return to their start. Missing or invalid axis readback
-blocks approval. Checks repeat before baseline effects and dispatch. This is
-a necessary representability check. It cannot establish contact, mechanical
-accuracy or physical separation for a particular nib on paper. A field width
-is independent of millimeters. A small placement can still merge details.
-Unknown physical width remains valid.
+Reopening proves the retained visible and reserve members and ancestry against
+current rules. If that check fails or reaches its work budget, the study opens
+for review with its exact saved geometry and existing Drawing links. Step,
+Play, judgments and new Save are unavailable in this state. **Regenerate from
+this crop** uses the saved analyzed crop and creates a separate current-policy
+generation. The retained study remains available in history.
+
+At final placement AdaptivePlotter checks the complete ordinary drawing
+against current X/Y controller settings, including any selected frame. Each
+stroke must span a configured step on at least one axis after wire rounding and
+coalescing. The check includes vertices of paths that return to their start.
+Small features can remain in an otherwise representable stroke. Missing
+controller readback blocks Draw while authoring and reference preview remain
+available. Draw uses the admitted schedule and checks current configuration
+and settled position before motion. Placement scale affects detail fidelity.
+Physical width may remain unknown.
 
 ### Selection and scoring
 

@@ -14,7 +14,9 @@ struct PopulationPlaybackControls: View {
     return VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 10) {
         if survivors == 0 {
-          Label(model.isBusy ? "All killed · migrating" : "All killed · migration due", systemImage: "arrow.triangle.branch")
+          if !workspace.isReviewOnly {
+            Label(model.isBusy ? "All killed · migrating" : "All killed · migration due", systemImage: "arrow.triangle.branch")
+          }
         } else {
           Text("Showing \(gallery.panel.count) of \(survivors) \(survivors == 1 ? "survivor" : "survivors")")
             .monospacedDigit()
@@ -33,52 +35,54 @@ struct PopulationPlaybackControls: View {
             .accessibilityIdentifier("population.removed")
         }
       }.font(.callout).foregroundStyle(.secondary).controlSize(.small).disabled(model.isBusy)
-      HStack(spacing: 10) {
-        Button("Train A/B", systemImage: "rectangle.split.2x1", action: train)
-          .disabled(model.isBusy || survivors < 2).accessibilityIdentifier("population.compare")
-        if workspace.sheet?.record.search.study == .audition, workspace.sheet?.record.summary.previous == nil {
-          let accepted = workspace.unconfirmedPanel
-          Button(gallery.more.isEmpty ? "Keep panel" : "Keep & next", systemImage: "checkmark") {
-            Task { await model.keepAudition(accepted) }
-          }.disabled(model.isBusy || workspace.playing || accepted.isEmpty)
-            .help("Keep only unjudged cards and advance. Existing A/B choices stand. No breeding.")
-            .accessibilityIdentifier("population.keepPanel")
-        }
-        if model.isBusy && workspace.playing { ProgressView().controlSize(.small) }
-        Spacer(minLength: 0)
-        PopulationScoring(workspace: workspace).disabled(model.isBusy || workspace.playing)
-      }
-      HStack(spacing: 10) {
-        if let maximum = gallery.panel.map(\.lines.count).max() {
-          let average = gallery.panel.reduce(0) { $0 + $1.lines.count } / gallery.panel.count
-          Text("Strokes · avg \(average) · max \(maximum)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            .help("Stroke counts of the drawings in view")
-        }
-        Spacer(minLength: 0)
-        Picker("Interval", selection: $workspace.seconds) {
-          Text("Manual").tag(0)
-          ForEach([1, 3, 6, 10], id: \.self) { seconds in
-            Text("Every \(seconds)s").tag(seconds)
+      if !workspace.isReviewOnly {
+        HStack(spacing: 10) {
+          Button("Train A/B", systemImage: "rectangle.split.2x1", action: train)
+            .disabled(model.isBusy || survivors < 2).accessibilityIdentifier("population.compare")
+          if workspace.sheet?.record.search.study == .audition, workspace.sheet?.record.summary.previous == nil {
+            let accepted = workspace.unconfirmedPanel
+            Button(gallery.more.isEmpty ? "Keep panel" : "Keep & next", systemImage: "checkmark") {
+              Task { await model.keepAudition(accepted) }
+            }.disabled(model.isBusy || workspace.playing || accepted.isEmpty)
+              .help("Keep only unjudged cards and advance. Existing A/B choices stand. No breeding.")
+              .accessibilityIdentifier("population.keepPanel")
           }
-        }.labelsHidden().fixedSize().accessibilityIdentifier("population.interval")
-          .help("Replace one position at a time, in order, then wrap. Pause after \(workspace.runLimit) replacements.")
-          .onChange(of: workspace.seconds) { _, delay in
-            if delay == 0 { workspace.pause() }
+          if model.isBusy && workspace.playing { ProgressView().controlSize(.small) }
+          Spacer(minLength: 0)
+          PopulationScoring(workspace: workspace).disabled(model.isBusy || workspace.playing)
+        }
+        HStack(spacing: 10) {
+          if let maximum = gallery.panel.map(\.lines.count).max() {
+            let average = gallery.panel.reduce(0) { $0 + $1.lines.count } / gallery.panel.count
+            Text("Strokes · avg \(average) · max \(maximum)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+              .help("Stroke counts of the drawings in view")
           }
-        Button("Step", systemImage: "forward.frame.fill") { model.startEvolution(singleStep: true) }
-          .disabled(model.isBusy || workspace.playing).accessibilityIdentifier("population.step")
-          .help("Replace exactly one drawing and remain paused.")
-        Button {
-          if workspace.playing { workspace.pause() }
-          else { model.startEvolution() }
-        } label: {
-          Label(workspace.playing ? "Pause" : workspace.canContinue ? "Resume" : "Evolve",
-            systemImage: workspace.playing ? "pause.fill" : "play.fill").frame(width: 88)
-        }.buttonStyle(.borderedProminent).controlSize(.large)
-          .disabled(!workspace.playing && (model.isBusy || workspace.seconds == 0))
-          .accessibilityIdentifier(workspace.playing ? "population.pause" : "population.evolve")
-          .help(workspace.seconds == 0 ? "Choose an interval to start playback, or use Step." :
-            "Breed one drawing per tick. This run pauses at step \(workspace.runLimit). Killing a drawing updates scoring without changing that limit.")
+          Spacer(minLength: 0)
+          Picker("Interval", selection: $workspace.seconds) {
+            Text("Manual").tag(0)
+            ForEach([1, 3, 6, 10], id: \.self) { seconds in
+              Text("Every \(seconds)s").tag(seconds)
+            }
+          }.labelsHidden().fixedSize().accessibilityIdentifier("population.interval")
+            .help("Replace one position at a time, in order, then wrap. Pause after \(workspace.runLimit) replacements.")
+            .onChange(of: workspace.seconds) { _, delay in
+              if delay == 0 { workspace.pause() }
+            }
+          Button("Step", systemImage: "forward.frame.fill") { model.startEvolution(singleStep: true) }
+            .disabled(model.isBusy || workspace.playing).accessibilityIdentifier("population.step")
+            .help("Replace exactly one drawing and remain paused.")
+          Button {
+            if workspace.playing { workspace.pause() }
+            else { model.startEvolution() }
+          } label: {
+            Label(workspace.playing ? "Pause" : workspace.canContinue ? "Resume" : "Evolve",
+              systemImage: workspace.playing ? "pause.fill" : "play.fill").frame(width: 88)
+          }.buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(!workspace.playing && (model.isBusy || workspace.seconds == 0))
+            .accessibilityIdentifier(workspace.playing ? "population.pause" : "population.evolve")
+            .help(workspace.seconds == 0 ? "Choose an interval to start playback, or use Step." :
+              "Breed one drawing per tick. This run pauses at step \(workspace.runLimit). Killing a drawing updates scoring without changing that limit.")
+        }
       }
     }
   }

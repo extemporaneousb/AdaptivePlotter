@@ -108,7 +108,8 @@ extension PlotterDrawingRunFactSource {
 /// Nominal bridge to the retained RunInterpreter/MachineController stack.
 public protocol PlotterDrawingRunInterpreterPort: Sendable {
   func snapshot() async -> RunInterpreterSnapshot?
-  func normalizePenUp(profile: PenActuationProfile) async -> PenOutcome
+  func normalizePenUp(profile: PenActuationProfile, device: DrawingDeviceCapture) async -> PenOutcome
+  func freshObservationPosition(capability: DrawingDeviceCapabilities) async -> MachinePosition?
   func travelToObservationPosition(_ request: RelativeJogRequest) async -> MotionOutcome
   func beginDrawingPlan(_ request: DrawingPlanRequest, checkpointObserver: (any DrawingPlanCheckpointObserver)?) async -> DrawingPlanAdmission
   func requestStop(_ intent: JogCancelIntent) async -> JogCancelOutcome
@@ -274,7 +275,8 @@ public struct PlotterDrawingRunSubmissionResult: Hashable, Sendable {
 public protocol PlotterDrawingRunIssuancePreparation: Sendable {
   var requestStamp: ExchangeDigest { get }
   func currentFacts() async -> PlotterDrawingRunExternalFacts
-  func prepareAndSubmit(pendingID: UUID, submission: PlotterDrawingRunSubmission) async throws -> DrawingDestinationReply
+  func prepareAndSubmit(pendingID: UUID, submission: PlotterDrawingRunSubmission,
+    device: DrawingDeviceCapture) async throws -> DrawingDestinationReply
 }
 
 public actor PlotterDrawingRunRuntime {
@@ -296,6 +298,8 @@ public actor PlotterDrawingRunRuntime {
       get { capturedFacts?.value }
       set { capturedFacts = newValue.map(ImmutablePayload.init) }
     }
+    var devicePreparation: DrawingDevicePreparation?
+    var observationPlan: DrawingRunObservationPlan?
     var binding: DrawingJobIssuance?
     // The neutral service may turn an admission error into a durable reply.
     // Keep the semantic refusal on this same exact pending Run owner.
@@ -322,9 +326,27 @@ public actor PlotterDrawingRunRuntime {
     let requestID: UUID
     let plan: PlotterDrawingRunPlan
     let capturedEffectFacts: CapturedEffectFacts
+    let devicePreparation: DrawingDevicePreparation
     let stopCapabilityID: PlotterDrawingRunStopCapabilityID
     var cancellationRequested = false
   }
+
+  private struct DevicePreparationKey: Hashable {
+    let planHash: Digest
+    let configuration: DrawingDeviceCapabilities.Configuration
+    let movement: AxisAlignedBounds<MachineSpace>
+    let pen: PenActuationProfile
+    let material: DrawingTarget.Material
+  }
+  private var cachedDevicePreparation:
+    (key: DevicePreparationKey, result: Result<DrawingDevicePreparation, DrawingDevicePreparation.Refusal>)?
+
+  private struct NominalTravelKey: Equatable {
+    let capture: DrawingDeviceCapture
+    let position: MachinePosition
+  }
+  private var cachedNominalTravel:
+    (key: NominalTravelKey, result: Result<DrawingRunObservationPlan, any Error>)?
 
   private struct CapturedEffectFacts: Hashable, Sendable {
     let environment: PlotterEnvironment
@@ -776,9 +798,16 @@ public actor PlotterDrawingRunRuntime {
   private func requireCurrentPendingFacts(_ id: UUID, environment: PlotterEnvironment,
     expected: PlotterDrawingRunExternalFacts) async throws {
     guard pendingIsCurrent(id, environment: environment) else { throw PreparationFailure.cancelled("Drawing preparation stopped.") }
+    let controller = await interpreter.snapshot()
     let current = await readFacts(for: environment)
     guard pendingIsCurrent(id, environment: environment) else { throw PreparationFailure.cancelled("Drawing preparation stopped.") }
     if let failure = effectFactRefusal(captured: CapturedEffectFacts(expected), current: current) {
+      states[environment]?.pending?.refusal = failure
+      throw PreparationFailure.factRefusal(failure)
+    }
+    guard states[environment]?.pending?.devicePreparation?.isCurrent(controller?.machine) == true else {
+      let failure = PreEffectRefusal(owner: Authority.interpreter, reason: .drawingDeviceAdmissionRefused,
+        remedy: .restoreControllerReadiness)
       states[environment]?.pending?.refusal = failure
       throw PreparationFailure.factRefusal(failure)
     }
@@ -795,7 +824,19 @@ public actor PlotterDrawingRunRuntime {
       let readiness = readiness(state: checking, facts: currentFacts, controller: controller)
       states[environment]?.readiness = readiness
       if case .unavailable(let issue) = readiness { throw PreparationFailure.ownerRefusal(issue) }
-      guard case .ready = readiness else { throw PreparationFailure.refused("Drawing readiness is synchronizing.") }
+      guard case .ready = readiness, let plan = currentFacts.plan,
+        let bounds = currentFacts.acceptedMovementBounds, let position = controller?.machine.position else {
+        throw PreparationFailure.refused("Drawing readiness is synchronizing.")
+      }
+      let prepared = try devicePreparation(plan: plan, movement: bounds,
+        pen: currentFacts.penActuationProfile, machine: controller?.machine)
+      let observation: DrawingRunObservationPlan
+      do {
+        observation = try nominalTravel(for: prepared, plan: plan.plan, from: position)
+      } catch {
+        throw PreparationFailure.ownerRefusal(.init(owner: Authority.run, reason: .drawingDeviceAdmissionRefused,
+          remedy: .reviewExactPlan, detail: error.localizedDescription))
+      }
       // Only a genuinely new admissible attempt replaces these volatile
       // per-attempt buffers. Raw history, failure recovery and no-redraw roots
       // remain authoritative and are never cleared by a refused request.
@@ -809,8 +850,11 @@ public actor PlotterDrawingRunRuntime {
       admitted.jobPublicationContext = nil; admitted.jobSettlementPublished = false
       admitted.review = .livePreview
       admitted.pending?.initialFacts = currentFacts
+      admitted.pending?.devicePreparation = prepared
+      admitted.pending?.observationPlan = observation
       advance(&admitted); states[environment] = admitted; _ = publish(admitted, environment: environment)
-      let reply = try await pending.preparation.prepareAndSubmit(pendingID: id, submission: pending.submission)
+      let reply = try await pending.preparation.prepareAndSubmit(pendingID: id, submission: pending.submission,
+        device: prepared.capture)
       guard let state = states[environment] else { throw PreparationFailure.cancelled("Drawing owner closed.") }
       if case .decision(let decision) = reply, decision.reason == nil {
         acknowledgeNative(environment, result: .init(disposition: .applied, snapshot: snapshot(state, environment: environment)))
@@ -840,7 +884,7 @@ public actor PlotterDrawingRunRuntime {
           result = refuse(pending.submission, state: states[environment] ?? SourceState(), owner: Authority.run,
             reason: admissionClosed ? .admissionClosed : .staleProjection,
             remedy: admissionClosed ? .restartApplication : .useCurrentProjection,
-            detail: (error as? PopulationResolution.Refusal)?.errorDescription
+            detail: (error as? DrawingDevicePreparation.Refusal)?.errorDescription
               ?? ((error as? DrawingDestinationRefusal) == .unsupportedDrawing ? "This drawing is not admitted for plotting." : nil))
         }
         acknowledgeNative(environment, result: result)
@@ -862,7 +906,7 @@ public actor PlotterDrawingRunRuntime {
     let environment = states.first(where: { $0.value.pending?.id == pendingID })?.key ?? .live
     guard let pending = states[environment]?.pending, pending.id == pendingID,
       let initialFacts = pending.initialFacts, let originalPlan = initialFacts.plan,
-      binding.key.request == pending.submission.requestID.rawValue,
+      let prepared = pending.devicePreparation, let observation = pending.observationPlan, binding.key.request == pending.submission.requestID.rawValue,
       candidate.authoredDrawing == binding.drawing, candidate.matches(originalPlan.program) else { throw DrawingRunEvidenceError.invalidAttemptContext }
     states[environment]?.pending?.binding = binding; states[environment]?.pending?.publication = publication
     states[environment]?.jobPublicationContext = .init(binding: binding, publication: publication)
@@ -874,7 +918,8 @@ public actor PlotterDrawingRunRuntime {
         evidenceRole: originalPlan.evidenceRole, paperCoverage: originalPlan.paperCoverage,
         registration: originalPlan.registration, candidate: candidate, materialProfile: originalPlan.materialProfile,
         materialApplicability: originalPlan.materialApplicability, paperStock: originalPlan.paperStock)
-      let body = try await proposalBody(plan: plan, facts: initialFacts, requestID: pending.submission.requestID.rawValue)
+      let body = try proposalBody(plan: plan, facts: initialFacts, prepared: prepared, observation: observation,
+        requestID: pending.submission.requestID.rawValue)
       guard pendingIsCurrent(pendingID, environment: environment) else { throw PreparationFailure.cancelled("Stop before proposal publication.") }
       try await requireCurrentPendingFacts(pendingID, environment: environment, expected: initialFacts)
       let proposal = try DrawingRunIssuanceProposal(body: body, binding: binding)
@@ -886,7 +931,8 @@ public actor PlotterDrawingRunRuntime {
       state.stagedIntent = staged.intent; state.phase = .stagingIntent
       if case .newlyStaged = staged.disposition {
         state.active = ActiveRun(runID: staged.intent.runID, requestID: body.requestID, plan: plan,
-          capturedEffectFacts: CapturedEffectFacts(initialFacts), stopCapabilityID: pending.stopCapabilityID,
+          capturedEffectFacts: CapturedEffectFacts(initialFacts), devicePreparation: prepared,
+          stopCapabilityID: pending.stopCapabilityID,
           cancellationRequested: !pendingIsCurrent(pendingID, environment: environment))
       } else {
         state.evidencePersistence = .intentPublicationIncomplete(runID: staged.intent.runID, detail: "Existing staged attempt requires reconciliation; no dispatch permission was recovered.")
@@ -910,23 +956,15 @@ public actor PlotterDrawingRunRuntime {
     }
   }
   private func proposalBody(plan: PlotterDrawingRunPlan, facts initialFacts: PlotterDrawingRunExternalFacts,
-    requestID: UUID) async throws -> DrawingRunIntentBody {
-    guard let bounds = initialFacts.acceptedMovementBounds, let position = initialFacts.interpreter?.machine.position else {
-      throw PreparationFailure.refused("Accepted movement bounds or controller position are unavailable.")
-    }
-    let observation = try DrawingRunObservationPlan(executionPlan: plan.plan, acceptedMovementBounds: bounds, currentPosition: position)
-    guard let snapshot = await interpreter.snapshot() else { throw PreparationFailure.refused("Controller snapshot is unavailable.") }
-    try PopulationResolution.validate(program: plan.program, plan: plan.plan, probe: snapshot.machine.lastProbe)
-    let recipe = try DrawingMotionPolicyContext.makeRecipe(plan: plan.plan,
-      travelFeedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute,
-      drawingFeedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute,
-      penActuationProfile: initialFacts.penActuationProfile, probe: snapshot.machine.lastProbe, continuity: .continuousWithinStroke)
+    prepared: DrawingDevicePreparation, observation: DrawingRunObservationPlan, requestID: UUID) throws -> DrawingRunIntentBody {
     let context = try DrawingRunAttemptContext(program: plan.program, registration: plan.registration,
       materialProfile: plan.materialProfile, materialApplicability: plan.materialApplicability, paperStock: plan.paperStock,
       drawingFeedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute,
-      penActuationProfile: initialFacts.penActuationProfile, paper: plan.paperCoverage.paper, candidate: plan.candidate, motionRecipe: recipe)
+      penActuationProfile: initialFacts.penActuationProfile, paper: plan.paperCoverage.paper, candidate: plan.candidate,
+      motionRecipe: prepared.motionRecipe, deviceCapture: prepared.capture)
     return try .init(requestID: requestID, plan: plan.plan, placementID: plan.placementID, role: plan.evidenceRole,
-      context: context, observationPlan: observation, recordedAt: RuntimeTimestamp(monotonicNanoseconds: clock.nowNanoseconds()))
+      context: context, observationPlan: observation, recordedAt: RuntimeTimestamp(monotonicNanoseconds: clock.nowNanoseconds()),
+      devicePreparation: prepared)
   }
   private func completeJobSettlement(environment: PlotterEnvironment) async {
     guard let state = states[environment], !state.jobSettlementPublished,
@@ -1028,14 +1066,16 @@ public actor PlotterDrawingRunRuntime {
   private func run(_ owner: ActiveRun, initialFacts: PlotterDrawingRunExternalFacts) async {
     let environment = initialFacts.environment
     guard let intent = states[environment]?.stagedIntent, intent.runID == owner.runID,
-      let observationPlan = intent.observationPlan, let motionRecipe = intent.context.motionRecipe else {
+      let observationPlan = intent.observationPlan, let motionRecipe = intent.context.motionRecipe,
+      intent.context.deviceCapture == owner.devicePreparation.capture else {
       await finishPreparationFailure(owner, error: DrawingRunEvidenceError.invalidAttemptContext); return
     }
     if let refusal = await preEffectRefusal(for: owner, requiresPenUp: false) {
       await finishPreparationFailure(owner, error: PreparationFailure.refused("Attempt facts changed before preparation: \(refusal.reason)")); return
     }
     setPhase(.normalizingPenUp, owner: owner, environment: environment)
-    let penOutcome = await interpreter.normalizePenUp(profile: owner.capturedEffectFacts.penActuationProfile)
+    let penOutcome = await interpreter.normalizePenUp(profile: owner.capturedEffectFacts.penActuationProfile,
+      device: owner.devicePreparation.capture)
     guard isCurrent(owner, environment: environment) else { return }
     if admissionClosed || cancellationWasRequested(owner, environment: environment) {
       await finishPreparationFailure(owner, error: PreparationFailure.cancelled("Stop during Pen Up normalization."))
@@ -1092,9 +1132,11 @@ public actor PlotterDrawingRunRuntime {
     do {
       request = try DrawingPlanRequest(
         operationID: DrawingPlanOperationID(rawValue: owner.requestID), plan: owner.plan.plan,
-        travelFeedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute,
-        drawingFeedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute,
-        penActuationProfile: owner.capturedEffectFacts.penActuationProfile, motionRecipe: motionRecipe)
+        travelFeedMMPerMinute: motionRecipe.policy.travelFeedMMPerMinute,
+        drawingFeedMMPerMinute: motionRecipe.policy.drawingFeedMMPerMinute,
+        penActuationProfile: owner.capturedEffectFacts.penActuationProfile, motionRecipe: motionRecipe,
+        acceptedMovementBounds: owner.capturedEffectFacts.acceptedMovementBounds,
+        devicePreparation: owner.devicePreparation)
       guard await revalidate(owner, requiringControllerReady: true) else {
         throw PreparationFailure.cancelled("Stop or stale facts before durable dispatch marker.")
       }
@@ -1257,15 +1299,15 @@ public actor PlotterDrawingRunRuntime {
     if let reason = await revalidationFailure(owner, requiringControllerReady: true) {
       throw PreparationFailure.cancelled("Result positioning unavailable: \(reason)")
     }
-    guard let current = await interpreter.snapshot()?.machine.position else {
-      throw PreparationFailure.cancelled("Controller position unavailable before observation travel.")
+    let device = owner.devicePreparation
+    guard let current = await interpreter.freshObservationPosition(capability: device.capture.capability) else {
+      throw PreparationFailure.cancelled("Fresh settled controller position unavailable for observation travel.")
     }
-    guard !admissionClosed, !cancellationWasRequested(owner, environment: .live) else {
+    guard !admissionClosed, isCurrent(owner, environment: .live),
+      !cancellationWasRequested(owner, environment: .live) else {
       throw PreparationFailure.cancelled("Stop before observation travel.")
     }
-    if MachinePositionAcceptancePolicy.accepts(current, target: target) { return current }
-    let request = RelativeJogRequest(delta: try current.point.vector(to: target.point),
-      feedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute)
+    guard let request = try device.observationTravel(from: current, to: target) else { return current }
     setPhase(phase, owner: owner, environment: .live)
     guard await revalidate(owner, requiringControllerReady: true) else {
       throw PreparationFailure.cancelled("Stop or stale facts before observation travel.")
@@ -1277,8 +1319,9 @@ public actor PlotterDrawingRunRuntime {
     }
     switch travel {
     case .acceptedThenCompleted(let final):
-      guard MachinePositionAcceptancePolicy.accepts(final, target: target) else {
-        throw PreparationFailure.ambiguous("Observation travel settled outside the exact target.")
+      guard DrawingRegionContainmentPolicy.contains(final.point, in: device.capture.target.acceptedMovementBounds),
+        MachinePositionAcceptancePolicy.accepts(final, target: target) else {
+        throw PreparationFailure.ambiguous("Observation travel settled outside the accepted movement bounds or target tolerance.")
       }
       return final
     case .cancelled: throw PreparationFailure.cancelled("Observation travel cancelled.")
@@ -1984,11 +2027,8 @@ public actor PlotterDrawingRunRuntime {
         remedy: admissionClosed ? .restartApplication : .waitForActiveRun
       )
     }
-    do {
-      try PopulationResolution.validate(program: owner.plan.program, plan: owner.plan.plan,
-        probe: interpreterSnapshot?.machine.lastProbe)
-    } catch {
-      return PreEffectRefusal(owner: Authority.interpreter, reason: .controllerUnavailable,
+    guard owner.devicePreparation.isCurrent(interpreterSnapshot?.machine) else {
+      return PreEffectRefusal(owner: Authority.interpreter, reason: .drawingDeviceAdmissionRefused,
         remedy: .restoreControllerReadiness)
     }
     guard Self.controllerIsReady(interpreterSnapshot, requiresPenUp: requiresPenUp) else {
@@ -2077,10 +2117,9 @@ public actor PlotterDrawingRunRuntime {
         }
       }
     }
-    do {
-      try PopulationResolution.validate(program: owner.plan.program, plan: owner.plan.plan,
-        probe: actualInterpreter?.machine.lastProbe)
-    } catch { return error.localizedDescription }
+    guard owner.devicePreparation.isCurrent(actualInterpreter?.machine) else {
+      return "The controller configuration changed since drawing preparation."
+    }
     return requiringControllerReady ? Self.controllerReadinessDetail(actualInterpreter, requiresPenUp: true) : nil
   }
 
@@ -2542,6 +2581,63 @@ public actor PlotterDrawingRunRuntime {
     return true
   }
 
+  private func devicePreparation(plan: PlotterDrawingRunPlan, movement: AxisAlignedBounds<MachineSpace>,
+    pen: PenActuationProfile, machine: MachineSnapshot?) throws -> DrawingDevicePreparation {
+    guard plan.plan.sourceProgramID == plan.program.id,
+      plan.plan.sourceProgramContentHash == plan.program.contentHash else {
+      throw DrawingDevicePreparation.Refusal.programPlanMismatch
+    }
+    guard let configuration = machine?.drawingDeviceCapabilities?.configuration else {
+      cachedDevicePreparation = nil
+      throw DrawingDevicePreparation.Refusal.configurationUnavailable
+    }
+    let feed = PlotterMotionThroughput.applicationXYFeedMMPerMinute
+    let material = DrawingRunAttemptContext.targetMaterial(profile: plan.materialProfile,
+      applicability: plan.materialApplicability, paperStock: plan.paperStock, registration: plan.registration,
+      drawingFeed: feed, pen: pen)
+    let key = DevicePreparationKey(planHash: plan.plan.contentHash, configuration: configuration,
+      movement: movement, pen: pen, material: material)
+    if let cached = cachedDevicePreparation, cached.key == key {
+      switch cached.result {
+      case .success(let device) where device.isCurrent(machine): return device
+      case .failure(let error): throw error
+      default: break
+      }
+    }
+    do {
+      let prepared = try DrawingDevicePreparation(program: plan.program, plan: plan.plan, machine: machine,
+        acceptedMovementBounds: movement, material: material, travelFeedMMPerMinute: feed,
+        drawingFeedMMPerMinute: feed, penActuationProfile: pen)
+      cachedDevicePreparation = (key, .success(prepared))
+      return prepared
+    } catch let refusal as DrawingDevicePreparation.Refusal {
+      cachedDevicePreparation = (key, .failure(refusal))
+      throw refusal
+    }
+  }
+
+  private func nominalTravel(for prepared: DrawingDevicePreparation, plan: ExecutionPlanRevision,
+    from position: MachinePosition) throws -> DrawingRunObservationPlan {
+    let key = NominalTravelKey(capture: prepared.capture, position: position)
+    if let cachedNominalTravel, cachedNominalTravel.key == key {
+      return try cachedNominalTravel.result.get()
+    }
+    let result = Result {
+      let observation: DrawingRunObservationPlan
+      do {
+        observation = try DrawingRunObservationPlan(executionPlan: plan,
+          acceptedMovementBounds: prepared.capture.target.acceptedMovementBounds, currentPosition: position)
+      } catch DrawingRunObservationPlanError.currentPositionOutsideAcceptedBounds,
+        DrawingRunObservationPlanError.drawingOutsideAcceptedBounds {
+        throw DrawingDevicePreparation.Refusal.outsideAcceptedMovementBounds
+      }
+      try prepared.validateNominalTravel(observation)
+      return observation
+    }
+    cachedNominalTravel = (key, result)
+    return try result.get()
+  }
+
   private func readiness(
     state: SourceState,
     facts: PlotterDrawingRunExternalFacts,
@@ -2599,6 +2695,18 @@ public actor PlotterDrawingRunRuntime {
     }
     if let detail = Self.controllerReadinessDetail(controller, requiresPenUp: false) {
       block(Authority.interpreter, .controllerUnavailable, .restoreControllerReadiness, detail)
+    } else if let plan = facts.plan, let movement = facts.acceptedMovementBounds,
+      let machine = controller?.machine, let position = machine.position {
+      do {
+        let prepared = try devicePreparation(plan: plan, movement: movement,
+          pen: facts.penActuationProfile, machine: machine)
+        _ = try nominalTravel(for: prepared, plan: plan.plan, from: position)
+      } catch DrawingDevicePreparation.Refusal.configurationUnavailable {
+        block(Authority.interpreter, .drawingDeviceAdmissionRefused, .restoreControllerReadiness,
+          DrawingDevicePreparation.Refusal.configurationUnavailable.localizedDescription)
+      } catch {
+        block(Authority.run, .drawingDeviceAdmissionRefused, .reviewExactPlan, error.localizedDescription)
+      }
     }
     if let first = issues.first {
       return unavailable(first.owner, first.reason, first.remedy,

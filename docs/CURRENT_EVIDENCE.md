@@ -8,6 +8,69 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Ordinary drawing integrity and placement checks, 2026-12-15
+
+The software simulator reproduced a 0.0002 mm commanded boundary overrun.
+The original plan ran from X 9.0248 to 10.0248. The controller transcript placed
+the settled start at X 9.025 after the independently rounded approach. The
+changed runner refused before Pen Down in continuous and isolated execution,
+in both directions on both axes. The aligned 10.025 controls completed.
+The regression also covered zero-rounded travel, independent movement bounds,
+stale or contradictory status, post-lower drift and isolated-segment drift.
+Unsafe dispatch retained possible ink and the Pen-Up cleanup outcome with
+zero further transmitted drawing moves.
+
+Ordinary native Start refused missing readback, a complete 0.005 mm stroke at
+80 configured X steps/mm, and a known baseline travel feed beyond the X axis
+limit before retaining an issuance, acquiring a frame or requesting motion or
+pen commands. The same vertical drawing became eligible when a different
+starting position made the nominal travel chain feasible. Other tests covered
+changed readback, unequal axes, inward rounding for observation, a fresh
+out-of-bounds observation position, and protected Pen Up and travel after a
+trailing reset. Passive probe tests rejected predated host receipts and
+settings from an earlier observed reset epoch. Status and configuration
+recovered on the next fresh probe. Complete passive receipts preserved parsed
+telemetry and vetoed capability installation when a status or settings reply
+shared its buffer with an alarm, error, contradictory status or relevant limit.
+Benign accompanying messages were retained. Ambiguous settings blocked
+ordinary preparation while retaining the lower observed feed ceiling for
+legacy travel.
+
+Tests reopened native v1 capture evidence and refused inconsistent material,
+wire precision, schedule budget, substep totals and infeasible observation
+routes. Attempts predating device capture remained readable with that evidence
+absent. Current controller readiness depends on a new live-context check.
+
+The generated producer gate used Flow, its Swift codec round trip, Population
+conversion, the procedural circle and SwiftSketch conversion of synthetic
+cubic output. All 15 preparations at 20, 50 and 100 mm field heights were
+admitted with independent X/Y resolution of 80 and 96 steps/mm. Each matched
+edited-source geometry had the same device decision. All matched material
+reports completed. The 2,190-segment Flow and codec rows had 3,583 close pairs
+at 20 mm and zero at 50 and 100 mm. The synthetic SwiftSketch rows had 31 close
+pairs at 20 mm and zero at 50 and 100 mm. A dense 760-segment stress case
+stopped at 250,000 pairs and reported an incomplete result. A retained-study
+fixture reopened the exact saved geometry, preserved Drawing links, refused
+continuation under current rules and regenerated a separate current generation
+from the saved crop on request.
+
+Swift verified catalog producer point-count claims before reconstruction,
+checked declared media and roles along real import routes, and rechecked all
+13 catalog exports. Independent Python passed 180 of 182 cases,
+including the current Swift catalog, native terminal and native task exports.
+Two directory case-alias scenarios require a case-sensitive volume. Their
+portable ZIP controls passed. Shared ancestry was proved once per exact Drawing
+within an admission, with checks for cycles, limits and changed staged paths.
+The 25-root membership workload visited 240,006 points across three programs
+when normalizing stroke facts, compared with 9,240,208 in the prior implementation. Swift preserved Photo and parent links through
+the ordinary native result sink. Independent Python checked the selected
+Photo carrier and classified its v1 device capture as partially verified.
+
+Controller and camera inputs were simulated. The host reception fence is
+bounded by the realtime status protocol, which supplies no per-request
+controller timestamp or sequence. No attended plot, physical dimension
+measurement, contact or fresh SwiftSketch inference was attempted.
+
 ## Style auditions and simulated selection, 2026-12-13
 
 The native shell exercise used a disposable Library and the existing P106

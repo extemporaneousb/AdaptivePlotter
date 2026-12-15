@@ -128,6 +128,7 @@ public enum DrawingProgramCatalogError: Error, Equatable, Sendable {
 /// DrawingProgram/LogicalStroke/Polyline primitives; execution never sees a
 /// circle, polygon, or object-specific command.
 public enum DrawingProgramCatalog {
+  private static let curveWidth = 96.0
   public static let entries: [DrawingProgramCatalogEntry] = [
     entry(.line, "Line", 100, 100),
     entry(.polyline, "Polyline", 100, 100),
@@ -146,6 +147,13 @@ public enum DrawingProgramCatalog {
 
   public static func entry(for id: DrawingCatalogEntryID) -> DrawingProgramCatalogEntry {
     entries.first { $0.id == id }!
+  }
+
+  /// Computes the exact v1 curve size without constructing any geometry.
+  package static func curvePointCount(for id: DrawingCatalogEntryID,
+    tessellation: CurveTessellationPolicy) throws -> Int? {
+    guard entry(for: id).supportsCurveTessellation else { return nil }
+    return Int(try curveSegmentCount(tessellation)) + 1
   }
 
   public static func program(
@@ -169,9 +177,9 @@ public enum DrawingProgramCatalog {
     case .regularPolygon:
       paths = [try radialPolygon(vertexCount: 6, outerRadius: 48, innerRadius: nil)]
     case .circle:
-      paths = [try ellipse(width: 96, height: 96, centerX: 50, centerY: 50, tessellation)]
+      paths = [try ellipse(height: curveWidth, centerX: 50, centerY: 50, tessellation)]
     case .ellipse:
-      paths = [try ellipse(width: 96, height: 66, centerX: 50, centerY: 35, tessellation)]
+      paths = [try ellipse(height: 66, centerX: 50, centerY: 35, tessellation)]
     case .star:
       paths = [try radialPolygon(vertexCount: 5, outerRadius: 48, innerRadius: 21)]
     case .pyramid:
@@ -253,28 +261,31 @@ public enum DrawingProgramCatalog {
     return try Polyline(points: points)
   }
 
+  private static func curveSegmentCount(_ policy: CurveTessellationPolicy) throws -> UInt32 {
+    // The second derivative norm of this parameterization is bounded by the
+    // largest radius. Linear interpolation error is therefore <= M*h^2/8.
+    let maximumRadius = curveWidth / 2
+    let estimated = ceil(2 * Double.pi * sqrt(maximumRadius / (8 * policy.maximumChordError)))
+    guard estimated.isFinite, estimated <= Double(policy.maximumSegments) else {
+      throw DrawingProgramCatalogError.excessiveTessellation(maximum: policy.maximumSegments)
+    }
+    return UInt32(max(12, estimated))
+  }
+
   private static func ellipse(
-    width: Double,
     height: Double,
     centerX: Double,
     centerY: Double,
     _ policy: CurveTessellationPolicy
   ) throws -> Polyline<FieldSpace> {
-    // The second derivative norm of this parameterization is bounded by the
-    // largest radius. Linear interpolation error is therefore <= M*h^2/8.
-    let maximumRadius = max(width, height) / 2
-    let estimated = ceil(2 * Double.pi * sqrt(maximumRadius / (8 * policy.maximumChordError)))
-    guard estimated.isFinite, estimated <= Double(policy.maximumSegments) else {
-      throw DrawingProgramCatalogError.excessiveTessellation(maximum: policy.maximumSegments)
-    }
-    let segmentCount = UInt32(max(12, estimated))
+    let segmentCount = try curveSegmentCount(policy)
     var points: [Point2<FieldSpace>] = []
     points.reserveCapacity(Int(segmentCount) + 1)
     for index in 0..<segmentCount {
       let angle = 2 * .pi * Double(index) / Double(segmentCount)
       points.append(
         try Point2(
-          x: centerX + width / 2 * cos(angle),
+          x: centerX + curveWidth / 2 * cos(angle),
           y: centerY + height / 2 * sin(angle)
         ))
     }

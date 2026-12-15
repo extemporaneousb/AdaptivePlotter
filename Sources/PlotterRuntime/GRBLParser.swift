@@ -59,6 +59,7 @@ public struct ParsedControllerLine: Codable, Hashable, Sendable {
 
 public struct GRBLParser: Sendable {
   private var bufferedBytes = Data()
+  var hasPendingLine: Bool { !bufferedBytes.isEmpty }
 
   public init() {}
 

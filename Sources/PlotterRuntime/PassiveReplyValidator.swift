@@ -20,7 +20,7 @@ struct PassiveReplyValidator {
     self.query = query
   }
 
-  mutating func consume(_ line: ParsedControllerLine) -> PassiveReplyDecision {
+  mutating func consume(_ line: ParsedControllerLine, afterTerminal: Bool) -> PassiveReplyDecision {
     switch line.kind {
     case .alarm:
       return .alarm(line.text)
@@ -30,6 +30,24 @@ struct PassiveReplyValidator {
       return .alarm(line.text)
     default:
       break
+    }
+
+    if afterTerminal {
+      switch line.kind {
+      case .greeting:
+        return .invalid("controller reset after the terminal reply")
+      case .status where query == .status:
+        return .invalid("multiple status reports in one passive status receipt")
+      case .status(let status) where status.controllerState != .idle ||
+        status.controllerPins.hasRelevantLimitAsserted || status.machinePosition == nil:
+        return .invalid("unsafe status after the terminal reply")
+      case .acknowledgement:
+        return .invalid("extra acknowledgement after the terminal reply")
+      case .configuration where query == .configuration:
+        return .invalid("extra configuration after the terminal reply")
+      default:
+        return .continueReading
+      }
     }
 
     if query == .status {

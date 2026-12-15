@@ -8,12 +8,15 @@ import shutil
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 import zlib
-from carrier import BAGIT, Limits, UnsupportedFormat, import_carrier
-from reader import parse, sha256
+from carrier import BAGIT, FileBackedStore, Limits, UnsupportedFormat, import_carrier
+import reader
+from reader import parse, program_digest, sha256, RECORD_BYTES
 
 FIXTURE=Path(__file__).resolve().parents[2]/'Tests/Fixtures/DrawingExchange/v1/source-free.zip'
+DESCRIPTOR_CONTROLS=Path(__file__).resolve().parents[2]/'Resources/DrawingExchange/v1/authored-descriptor-controls.json'
 
 class CarrierTests(unittest.TestCase):
     def setUp(self):
@@ -50,6 +53,32 @@ class CarrierTests(unittest.TestCase):
     def index(self):return parse((self.bag/'data/exchange.json').read_bytes())
     def put_index(self,index):
         (self.bag/'data/exchange.json').write_bytes(json.dumps(index,separators=(',',':')).encode());self.manifests()
+    def root_drawing(self, index):
+        ref = index['roots'][0]
+        path = self.bag/f"data/drawings/{ref['issuer']}/{ref['revision']}/drawing.json"
+        return path, parse(path.read_bytes())
+    def replace_program(self, raw, *, kind=None, encoding=None, semantic_hash=None):
+        index = self.index()
+        path, record = self.root_drawing(index)
+        representation = record['representation']
+        old = representation['object']
+        descriptor = next(a for a in index['assets'] if a['object'] == old)
+        (self.bag/'data/objects/sha256'/old).unlink()
+        descriptor.update(object=sha256(raw), byteLength=len(raw))
+        representation['object'] = descriptor['object']
+        if semantic_hash is not None:
+            representation['programHash'] = semantic_hash
+        if kind is not None:
+            representation['kind'] = kind
+            representation['programHash'] = {'method': 'example.future-digest/1'}
+            representation['nominalPenWidthMillimeters'] = None
+        if encoding is not None:
+            descriptor['encoding'] = encoding
+        (self.bag/'data/objects/sha256'/descriptor['object']).write_bytes(raw)
+        record_bytes = json.dumps(record, separators=(',', ':')).encode()
+        path.write_bytes(record_bytes)
+        index['roots'][0]['digest'] = sha256(record_bytes)
+        self.put_index(index)
     def test_empty_machine_zip_directory_parity_and_apcb(self):
         a=import_carrier(FIXTURE,self.stage);b=import_carrier(self.bag,self.stage)
         self.assertEqual(a.index,b.index);self.assertEqual(a.drawings,b.drawings)
@@ -57,6 +86,304 @@ class CarrierTests(unittest.TestCase):
         with zipfile.ZipFile(FIXTURE) as archive:
             for path in archive.namelist():self.assertEqual((a.staging/path).read_bytes(),archive.read(path))
         self.assertEqual((a.staging/'incoming.zip').read_bytes(),FIXTURE.read_bytes())
+    def test_resealed_authored_descriptor_controls(self):
+        original = self.index()
+        path, drawing = self.root_drawing(original)
+        raw_drawing = path.read_bytes()
+        golden = FIXTURE.read_bytes()
+        for control in parse(DESCRIPTOR_CONTROLS.read_bytes()):
+            with self.subTest(control=control['name']):
+                index = copy.deepcopy(original)
+                digest = (drawing['representation']['object'] if control['role'] == 'program'
+                          else drawing['producer']['record'])
+                descriptor = next(asset for asset in index['assets'] if asset['object'] == digest)
+                descriptor.update({k: control[k] for k in ('mediaType', 'encoding', 'dimensions') if k in control})
+                self.put_index(index)
+                for source in (self.bag, self.zip()):
+                    error = self.reject(source)
+                    self.assertIn(control['error'], str(error))
+                    staged_record = error.staging/path.relative_to(self.bag)
+                    self.assertEqual(staged_record.read_bytes(), raw_drawing)
+        self.assertEqual(FIXTURE.read_bytes(), golden)
+    def test_missing_program_inventory_rejects_even_when_the_bytes_are_present(self):
+        index = self.index()
+        _, record = self.root_drawing(index)
+        unlisted = record['representation']['object']
+        index['assets'] = [a for a in index['assets'] if a['object'] != unlisted]
+        self.put_index(index)
+        self.assertIn('unlisted/misnamed object', str(self.reject()))
+    def test_program_above_generic_record_bound_is_preserved(self):
+        _, record = self.root_drawing(self.index())
+        path = self.bag/'data/objects/sha256'/record['representation']['object']
+        raw = path.read_bytes().ljust(RECORD_BYTES + 1, b' ')
+        self.replace_program(raw)
+        for source in (self.bag, self.zip(compression=zipfile.ZIP_STORED)):
+            admitted = import_carrier(source, self.stage)
+            self.assertTrue(admitted.drawings[0]['producerVerified'])
+            self.assertEqual(admitted.drawings[0]['programBytes'], raw)
+    def test_catalog_tessellation_claim_refuses_before_allocating_geometry(self):
+        control = parse(DESCRIPTOR_CONTROLS.with_name('catalog-curve-control.json').read_bytes())
+        initial_index = self.index()
+        path, initial_drawing = self.root_drawing(initial_index)
+        old = initial_drawing['producer']['record']
+        receipt_path = self.bag/'data/objects/sha256'/old
+        receipt = parse(receipt_path.read_bytes())
+        receipt_path.unlink()
+        for entry in control['entries']:
+            with self.subTest(entry=entry):
+                index = copy.deepcopy(initial_index)
+                drawing = copy.deepcopy(initial_drawing)
+                raw = json.dumps(dict(receipt, entry=entry, tessellation=control['policy'])).encode()
+                new = sha256(raw)
+                (self.bag/'data/objects/sha256'/new).write_bytes(raw)
+                descriptor = next(a for a in index['assets'] if a['object'] == old)
+                descriptor.update(object=new, byteLength=len(raw))
+                drawing['producer']['record'] = new
+                record = json.dumps(drawing).encode()
+                path.write_bytes(record)
+                index['roots'][0]['digest'] = sha256(record)
+                self.put_index(index)
+                with patch('reader.math.cos', side_effect=AssertionError('speculative curve construction')):
+                    for source in (self.bag, self.zip()):
+                        self.assertIn('catalog tessellation point count', str(self.reject(source)))
+                (self.bag/'data/objects/sha256'/new).unlink()
+    def test_large_program_shared_by_roots_and_parent_is_read_once(self):
+        _, original = self.root_drawing(self.index())
+        object_path = self.bag/'data/objects/sha256'/original['representation']['object']
+        program = parse(object_path.read_bytes())
+        point_count = 120_000
+        points = [{'x': i % 100 + 0.125, 'y': (i // 100) % 100 + 0.375} for i in range(point_count)]
+        program['strokes'][0]['path']['points'] = points
+        semantic_hash = program_digest(program)
+        program['contentHash']['bytes'] = list(bytes.fromhex(semantic_hash))
+        program_bytes = json.dumps(program, separators=(',', ':')).encode()
+        self.assertGreater(len(program_bytes), 2_000_000)
+        self.replace_program(program_bytes, semantic_hash=semantic_hash)
+        index = self.index()
+        path, record = self.root_drawing(index)
+        record['producer']['id'] = 'example.shared-program'
+        parent = json.dumps(record).encode()
+        path.write_bytes(parent)
+        index['roots'][0]['digest'] = sha256(parent)
+        record['parent'] = {'state': 'present', 'ref': index['roots'][0].copy()}
+        for n in range(1, 13):
+            record['ref']['revision'] = f'11111111-1111-4111-8111-{n:012d}'
+            path = self.bag/f"data/drawings/{record['ref']['issuer']}/{record['ref']['revision']}/drawing.json"
+            path.parent.mkdir(parents=True)
+            raw = json.dumps(record).encode()
+            path.write_bytes(raw)
+            index['roots'].append(dict(record['ref'], digest=sha256(raw)))
+        self.put_index(index)
+        program_object = sha256(program_bytes)
+        calls = 0
+        read_object = FileBackedStore.read_object
+
+        def count(store, object_id, maximum=None):
+            nonlocal calls
+            if object_id == program_object:
+                calls += 1
+            return read_object(store, object_id, maximum)
+
+        with patch.object(FileBackedStore, 'read_object', count):
+            result = import_carrier(self.bag, self.stage)
+        self.assertEqual(calls, 1)
+        self.assertEqual(len(result.drawings), 13)
+        first = result.drawings[0]
+        self.assertEqual(len(first['points']), point_count)
+        self.assertEqual(first['points'][0], (0.125, 0.375))
+        for child in result.drawings[1:]:
+            self.assertIs(child['programBytes'], first['programBytes'])
+            self.assertIs(child['points'], first['points'])
+            self.assertIs(child['dependencies'][0]['points'], first['points'])
+        with self.assertRaises(TypeError):
+            first['points'][0][0] = 100
+        with self.assertRaises(TypeError):
+            first['points'][0] = (100, 100)
+
+        record['representation']['programHash'] = '1' * 64
+        raw = json.dumps(record).encode()
+        path.write_bytes(raw)
+        index['roots'][-1]['digest'] = sha256(raw)
+        self.put_index(index)
+        self.assertIn('APCB mismatch', str(self.reject()))
+
+    def membership_ladder(self, groups, *, extra_wrappers=0, siblings=0, dense_points=0, tamper=False):
+        index = self.index()
+        golden_path, base = self.root_drawing(index)
+        namespace = index['roots'][0]['issuer']
+        assets = {asset['object']: asset for asset in index['assets']}
+        objects = self.bag/'data/objects/sha256'
+        old_program = base['representation']['object']
+        program = parse((objects/old_program).read_bytes())
+        (objects/old_program).unlink()
+        del assets[old_program]
+        golden_path.unlink()
+
+        def put_asset(value, encoding):
+            raw = json.dumps(value, separators=(',', ':')).encode()
+            digest = sha256(raw)
+            if digest not in assets:
+                (objects/digest).write_bytes(raw)
+                assets[digest] = {'object': digest, 'byteLength': len(raw),
+                                  'mediaType': 'application/json', 'encoding': encoding}
+            return digest
+
+        first = program['strokes'][0]
+        second = copy.deepcopy(first)
+        second['id']['rawValue'] = '77777777-7777-4777-8777-777777777777'
+        second['ordering'] = 1
+        for point in second['path']['points']:
+            point['y'] += 5
+        if dense_points:
+            second['path']['points'] = [
+                {'x': i % 100 + 0.125, 'y': (i // 100) % 100 + 0.375}
+                for i in range(dense_points)
+            ]
+
+        def representation(strokes, *, program_id=None):
+            value = {**program, 'strokes': strokes}
+            if program_id:
+                value['id'] = {'rawValue': program_id}
+            digest = program_digest(value)
+            value['contentHash'] = {'bytes': list(bytes.fromhex(digest))}
+            return {'kind': reader.STROKE_PROFILE, 'object': put_asset(value, reader.STROKE_PROFILE),
+                    'programHash': digest}
+
+        full = representation([first, second])
+        pruned = representation([first])
+        ordinary_producer = {**base['producer'], 'id': 'example.membership-wrapper'}
+        count = 0
+
+        def publish(rep, parent=None, claim=None):
+            nonlocal count
+            count += 1
+            identity = {'issuer': namespace, 'revision': f'11111111-1111-4111-8111-{count:012d}'}
+            link = {'state': 'none'} if parent is None else {'state': 'present', 'ref': parent}
+            producer = ordinary_producer
+            if claim is not None:
+                producer = {'id': 'adaptiveplotter.stroke-membership', 'version': '1',
+                            'record': put_asset(claim, 'utf8-json')}
+            record = {**base, 'ref': identity, 'parent': link, 'producer': producer, 'representation': rep}
+            raw = json.dumps(record, separators=(',', ':')).encode()
+            path = self.bag/f"data/drawings/{namespace}/{identity['revision']}/drawing.json"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(raw)
+            return {**identity, 'digest': sha256(raw)}
+
+        origin = previous = publish(full)
+        for _ in range(groups):
+            wrapper = publish(full, previous)
+            claim = {'profile': 'adaptiveplotter.stroke-membership/1', 'action': 'remove',
+                     'parent': wrapper, 'universe': wrapper, 'strokeIDs': [second['id']],
+                     'before': full['programHash'], 'after': pruned['programHash']}
+            removed = publish(pruned, wrapper, claim)
+            restored = {**claim, 'action': 'restore', 'parent': removed,
+                        'before': pruned['programHash'], 'after': full['programHash']}
+            previous = publish(full, removed, restored)
+        roots = [previous]
+        if siblings:
+            sibling_program_id = '55555555-5555-4555-8555-555555555555'
+            sibling = representation([first, second], program_id=sibling_program_id)
+            sibling_claim = {**restored, 'after': sibling['programHash']}
+            for i in range(siblings):
+                roots.append(publish(sibling, removed, {**sibling_claim, 'fixture.sibling': i}))
+            if tamper:
+                altered = copy.deepcopy(second)
+                altered['path']['points'][-1]['y'] -= 0.125
+                wrong = representation([first, altered], program_id=sibling_program_id)
+                roots.append(publish(wrong, removed, {**sibling_claim, 'after': wrong['programHash']}))
+        for _ in range(extra_wrappers):
+            previous = publish(full, previous)
+        if extra_wrappers:
+            roots.append(previous)
+        index['roots'], index['assets'] = roots, list(assets.values())
+        self.put_index(index)
+        return origin, count
+
+    def test_shared_membership_ladder_admits_once_per_exact_drawing(self):
+        _, count = self.membership_ladder(21)
+        self.assertEqual(count, 64)
+        payload_budget = sum(path.stat().st_size for path in (self.bag/'data').rglob('*') if path.is_file())
+        with patch('reader._read_drawing', wraps=reader._read_drawing) as admissions:
+            result = import_carrier(self.bag,self.stage,limits=Limits(materialized_bytes=payload_budget))
+        self.assertEqual(admissions.call_count, count)
+        self.assertLess(result.store.materialization_work_bytes, payload_budget)
+        top, = result.drawings
+        self.assertTrue(top['producerVerified'])
+        self.assertEqual(top['points'], ((5,50), (95,50), (5,55), (95,55)))
+
+    def test_membership_normalizes_each_distinct_large_program_once(self):
+        dense_points = 120_000
+        self.membership_ladder(1, siblings=24, dense_points=dense_points)
+        normalized = 0
+        original = reader._membership_stroke_facts
+
+        def measure(stroke, points):
+            nonlocal normalized
+            normalized += len(points)
+            return original(stroke, points)
+
+        with patch('reader._membership_stroke_facts', measure):
+            result = import_carrier(self.bag, self.stage)
+        self.assertEqual(len(result.drawings), 25)
+        self.assertTrue(all(r['producerVerified'] for r in result.drawings))
+        self.assertEqual(normalized, 2*dense_points + 6)
+        self.assertIs(result.drawings[1]['points'], result.drawings[-1]['points'])
+
+    def test_shared_membership_proof_rejects_tampered_child_points(self):
+        self.membership_ladder(1, siblings=24, dense_points=120_000, tamper=True)
+        self.assertEqual(str(self.reject()), 'membership geometry')
+
+    def test_cached_membership_subtree_respects_remaining_depth(self):
+        self.membership_ladder(21, extra_wrappers=1)
+        result = import_carrier(self.bag,self.stage)
+        self.assertEqual(len(result.drawings), 2)
+
+        pristine = self.bag
+        self.bag = self.root/'over-depth'
+        self.bag.mkdir()
+        with zipfile.ZipFile(FIXTURE) as archive:
+            archive.extractall(self.bag)
+        self.membership_ladder(21, extra_wrappers=2)
+        with patch('reader._read_drawing', wraps=reader._read_drawing) as admissions:
+            self.assertEqual(str(self.reject()), 'closure depth')
+        self.assertEqual(admissions.call_count, 66)
+        self.assertTrue(pristine.exists())
+
+    def test_cached_ancestry_revalidates_the_staged_typed_path(self):
+        origin, _ = self.membership_ladder(3)
+        revalidate = FileBackedStore.revalidate_selected
+
+        def replace_ancestor(store):
+            path = store.root/f"data/drawings/{origin['issuer']}/{origin['revision']}/drawing.json"
+            path.write_bytes(path.read_bytes().replace(b'2026', b'2027', 1))
+            revalidate(store)
+
+        with patch.object(FileBackedStore, 'revalidate_selected', replace_ancestor):
+            self.assertIn('staged object changed', str(self.reject()))
+    def test_future_representation_is_not_parsed_even_with_json_media_type(self):
+        raw = b'\xff\x01'
+        self.replace_program(raw, kind='example.future/1', encoding='example.future/1')
+        for source in (self.bag, self.zip()):
+            admitted = import_carrier(source, self.stage)
+            self.assertTrue(admitted.drawings[0]['opaque'])
+            self.assertTrue(admitted.drawings[0]['blocked'])
+            self.assertIn('unsupported drawing representation', admitted.unsupported)
+            self.assertEqual(admitted.store.read_object(sha256(raw)), raw)
+    @unittest.skipUnless(os.environ.get('DRAWING_EXCHANGE_CATALOG_FIXTURE_OUTPUT'), 'Requires Swift-exported catalog v2 fixtures')
+    def test_actual_swift_catalog_v2_bags_verify(self):
+        output = Path(os.environ['DRAWING_EXCHANGE_CATALOG_FIXTURE_OUTPUT'])
+        names = ('line', 'polyline', 'rectangle', 'square', 'triangle', 'regularPolygon',
+                 'circle', 'ellipse', 'star', 'pyramid', 'elephant', 'metricSquare40', 'metricRectangle40x20')
+        for name in names:
+            with self.subTest(entry=name):
+                result = import_carrier(output/(name + '.zip'), self.stage)
+                drawing, = result.drawings
+                self.assertTrue(drawing['producerVerified'])
+                self.assertTrue(drawing['capabilities']['plot'])
+                record = parse(drawing['bytes'])
+                self.assertEqual(record['producer']['version'], '2')
+                self.assertEqual(record['representation'].get('nominalPenWidthMillimeters'), None if name == 'line' else 0.35)
     def test_bagit_exact_two_lf(self):
         for raw in (BAGIT.replace(b'\n',b'\r\n'),BAGIT+b'\n',b'\xef\xbb\xbf'+BAGIT):
             (self.bag/'bagit.txt').write_bytes(raw);self.manifests();self.reject()

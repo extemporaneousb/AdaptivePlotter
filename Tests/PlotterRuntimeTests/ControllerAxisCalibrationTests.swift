@@ -202,11 +202,17 @@ struct ControllerAxisCalibrationTests {
       calibrationCommand(proposal.commands[0], reply: "ok\r\n")
     ], clock: clock)
     let gate = MachineWriteGate()
+    let preparation = CalibrationPreparationGate()
     let link = CalibrationCloseTrackingLink(base: BlockingMachineLink(base: base,
       blockedWrite: Data((proposal.commands[0] + "\n").utf8), gate: gate))
     let interpreter = RunInterpreter(machineController: MachineController(link: link, clock: clock))
-    let task = Task { await interpreter.applyAxisCalibration(proposal) {} }
+    let task = Task { await interpreter.applyAxisCalibration(proposal) { await preparation.hold() } }
+    await preparation.waitUntilEntered()
+    #expect(await interpreter.snapshot().machine.drawingDeviceCapabilities?.configuration.axisResolution.xStepsPerMM == 40)
+    await preparation.release()
     await gate.waitUntilBlockedWrite()
+    #expect(await interpreter.snapshot().machine.lastProbe != nil)
+    #expect(await interpreter.snapshot().machine.drawingDeviceCapabilities == nil)
     let disconnect = Task { await interpreter.disconnect() }
     // This actor rendezvous is after disconnect begins and waits for the retained task.
     await link.waitUntilCancellationObserved()
@@ -334,7 +340,7 @@ private func calibrationProbeCommands(x: Double = 40, y: Double = 50, extra: Str
   var exchanges = ControllerTranscriptFixtures.successfulPassiveProbe(fragmented: false, delayNanoseconds: 0)
   exchanges[2] = ControllerTranscriptFixtures.exchange(.status, chunks: ["<\(state)|MPos:0.000,0.000,0.000>\r\n"])
   exchanges[3] = ControllerTranscriptFixtures.exchange(.configuration,
-    chunks: ["$100=\(x)\r\n$101=\(y)\r\n$Future=opaque\r\n\(extra)\r\nok\r\n"])
+    chunks: ["$100=\(x)\r\n$101=\(y)\r\n$Future=opaque\r\n$111=500\r\n\(extra)\r\nok\r\n"])
   return exchanges
 }
 

@@ -148,8 +148,10 @@ package struct PopulationIndex: Sendable {
   package func checkedPaths(for candidate: PopulationMember) throws -> [[CGPoint]] {
     let paths = try paths(for: candidate)
     guard paths.count <= DrawingExchangeLimits.maximumStrokes,
-      paths.reduce(0, { $0 + $1.count }) <= DrawingExchangeLimits.maximumPoints,
-      compatible(candidate.lines) == candidate.lines else { throw PopulationError.invalidHistory }
+      paths.reduce(0, { $0 + $1.count }) <= DrawingExchangeLimits.maximumPoints
+    else { throw PopulationError.invalidHistory }
+    let check = compatibility(candidate.lines)
+    guard check.analysisIsComplete, check.indices == candidate.lines else { throw PopulationError.invalidHistory }
     return paths
   }
 
@@ -161,6 +163,10 @@ package struct PopulationIndex: Sendable {
   /// A cross can introduce collinear strokes from two compatible parents.
   /// Keep admitted paths whole and return canonical traversal order.
   func compatible(_ ids: [Int]) -> [Int] {
+    compatibility(ids).indices
+  }
+
+  private func compatibility(_ ids: [Int]) -> PopulationGeometry.Compatibility {
     if let conflicts {
       var blocked = Set<Int>(), keep = [Int]()
       for id in ids where !blocked.contains(id) {
@@ -168,11 +174,12 @@ package struct PopulationIndex: Sendable {
         blocked.insert(id)
         blocked.formUnion(conflicts[id])
       }
-      return keep.sorted()
+      return PopulationGeometry.Compatibility(indices: keep.sorted(), analysisIsComplete: true)
     }
-    let keep = PopulationGeometry.compatibleIndices(ids.map { lines[$0].mark.points },
+    let check = PopulationGeometry.compatibleSelection(ids.map { lines[$0].mark.points },
       aspect: aspect, width: penWidth)
-    return keep.map { ids[$0] }.sorted()
+    return PopulationGeometry.Compatibility(indices: check.indices.map { ids[$0] }.sorted(),
+      analysisIsComplete: check.analysisIsComplete)
   }
 
   /// Coverage follows the visible centerlines. No RGB, opacity or pressure

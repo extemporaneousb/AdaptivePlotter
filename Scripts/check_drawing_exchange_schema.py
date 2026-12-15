@@ -23,11 +23,44 @@ def main():
         for name in package.namelist():
             if name == "data/exchange.json" or name.endswith("/drawing.json"):
                 validator.validate(json.loads(package.read(name)))
+        index = json.loads(package.read("data/exchange.json"))
+        descriptor = next(a for a in index["assets"] if a["encoding"] == "adaptiveplotter.stroke-program/1")
+        program = json.loads(package.read("data/objects/sha256/" + descriptor["object"]))
+
+    program_schema = validator.evolve(schema={**schema, "oneOf": [{"$ref": "#/$defs/StrokeProgram"}]})
+    asset_schema = validator.evolve(schema={**schema, "oneOf": [{"$ref": "#/$defs/StrokeProgramAsset"}]})
+    program_schema.validate(program)
+    asset_schema.validate(descriptor)
+    controls = json.loads(SCHEMA.with_name("authored-descriptor-controls.json").read_bytes())
+    invalid_assets = [
+        {**descriptor, **{k: control[k] for k in ("mediaType", "encoding", "dimensions") if k in control}}
+        for control in controls if control["role"] == "program"
+    ] + [{**descriptor, "byteLength": 134217729}]
+    if any(asset_schema.is_valid(asset) for asset in invalid_assets):
+        raise ValueError("Schema admitted an invalid stroke program asset")
+    invalid_programs = [
+        {**program, "schemaVersion": 2},
+        {**program, "strokes": []},
+        {**program, "contentHash": {"bytes": [0]*31}},
+        {**program, "strokes": [{**program["strokes"][0], "semanticRole": 2}]},
+        {**program, "strokes": [{**program["strokes"][0], "path": {"points": [{"x": 0, "y": 0}]}}]},
+    ]
+    if any(program_schema.is_valid(payload) for payload in invalid_programs):
+        raise ValueError("Schema admitted an invalid stroke program payload")
+
+    authored = next(r for r in examples if r.get("profile") == "adaptiveplotter.drawing/1")
+    for width in (0.35, 1):
+        validator.validate({**authored, "representation": {
+            **authored["representation"], "nominalPenWidthMillimeters": width}})
 
     result = next(r for r in examples if r.get("kind") == "result" and r["attempts"] == [])
     refused = next(r for r in examples if r.get("disposition") == "refused")
     accepted = next(r for r in examples if r.get("disposition") == "accepted")
     invalid = {
+        "nonpositive width": {**authored, "representation": {
+            **authored["representation"], "nominalPenWidthMillimeters": 0}},
+        "null width": {**authored, "representation": {
+            **authored["representation"], "nominalPenWidthMillimeters": None}},
         "receipt missing": {k: v for k, v in result.items() if k != "jobs"},
         "empty job list": {**result, "jobs": []},
         "receipt digest missing": {
@@ -60,7 +93,8 @@ def main():
     for label, record in invalid.items():
         if validator.is_valid(record):
             raise ValueError(f"Schema admitted invalid example: {label}")
-    print(f"DX-0001 schema passed: {len(examples)} examples, {len(invalid)} refusals and fixture envelopes")
+    refusals = len(invalid) + len(invalid_assets) + len(invalid_programs)
+    print(f"DX-0001 schema passed: {len(examples)} examples, {refusals} refusals, fixture envelopes and stroke payload")
 
 
 if __name__ == "__main__":

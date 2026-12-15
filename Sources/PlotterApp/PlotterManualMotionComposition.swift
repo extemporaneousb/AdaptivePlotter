@@ -56,6 +56,14 @@ enum PlotterManualMotionComposition {
     }
   }
 
+  static func settleNativeDrawingPreparationPenUp(using actions: any PlotterMachineSession,
+    profile: PenActuationProfile, device: DrawingDeviceCapture) async -> PenOutcome {
+    switch await actions.beginDrawingPreparationPenUp(profile, device: device) {
+    case .admitted(let operation): return await operation.outcome()
+    case .rejected(let outcome): return outcome
+    }
+  }
+
   static func makeRuntimeComposition(
     journalFileURL: URL,
     machineSession: (any PlotterMachineSession)?,

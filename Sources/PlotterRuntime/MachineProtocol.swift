@@ -172,21 +172,31 @@ public struct RelativeJogRequest: Codable, Hashable, Sendable {
   /// state is unknown. That move is conservatively treated as possible ink;
   /// automated carriage travel leaves this false and still requires Pen Up.
   public let permitsUnknownPenStateAsPossibleInk: Bool
+  public let acceptedMovementBounds: AxisAlignedBounds<MachineSpace>?
+  public let expectedDrawingTravelArrival: MachinePosition?
+  public let expectedDrawingCapability: DrawingDeviceCapabilities?
 
   public init(
     delta: Vector2<MachineSpace>,
     feedMMPerMinute: Double,
-    permitsUnknownPenStateAsPossibleInk: Bool = false
+    permitsUnknownPenStateAsPossibleInk: Bool = false,
+    acceptedMovementBounds: AxisAlignedBounds<MachineSpace>? = nil,
+    expectedDrawingTravelArrival: MachinePosition? = nil,
+    expectedDrawingCapability: DrawingDeviceCapabilities? = nil
   ) {
     self.delta = delta
     self.feedMMPerMinute = feedMMPerMinute
     self.permitsUnknownPenStateAsPossibleInk = permitsUnknownPenStateAsPossibleInk
+    self.acceptedMovementBounds = acceptedMovementBounds
+    self.expectedDrawingTravelArrival = expectedDrawingTravelArrival
+    self.expectedDrawingCapability = expectedDrawingCapability
   }
 
   private enum CodingKeys: String, CodingKey {
     case delta
     case feedMMPerMinute
     case permitsUnknownPenStateAsPossibleInk
+    case acceptedMovementBounds, expectedDrawingTravelArrival, expectedDrawingCapability
   }
 
   public init(from decoder: any Decoder) throws {
@@ -198,6 +208,12 @@ public struct RelativeJogRequest: Codable, Hashable, Sendable {
         Bool.self,
         forKey: .permitsUnknownPenStateAsPossibleInk
       ) ?? false
+    acceptedMovementBounds = try container.decodeIfPresent(
+      AxisAlignedBounds<MachineSpace>.self, forKey: .acceptedMovementBounds)
+    expectedDrawingTravelArrival = try container.decodeIfPresent(
+      MachinePosition.self, forKey: .expectedDrawingTravelArrival)
+    expectedDrawingCapability = try container.decodeIfPresent(
+      DrawingDeviceCapabilities.self, forKey: .expectedDrawingCapability)
   }
 }
 
@@ -264,6 +280,7 @@ public enum DrawingPlanRequestError: Error, Equatable, Sendable {
   case invalidTravelFeed
   case invalidDrawingFeed
   case invalidPenActuationProfile
+  case invalidDevicePreparation
 }
 
 /// One immutable plan execution request. Geometry and current planning
@@ -276,6 +293,8 @@ public struct DrawingPlanRequest: Codable, Hashable, Sendable {
   public let drawingFeedMMPerMinute: Double
   public let penActuationProfile: PenActuationProfile
   public let motionRecipe: DrawingMotionRecipe?
+  public let acceptedMovementBounds: AxisAlignedBounds<MachineSpace>?
+  public let devicePreparation: DrawingDevicePreparation?
 
   public init(
     operationID: DrawingPlanOperationID = DrawingPlanOperationID(),
@@ -283,7 +302,9 @@ public struct DrawingPlanRequest: Codable, Hashable, Sendable {
     travelFeedMMPerMinute: Double,
     drawingFeedMMPerMinute: Double,
     penActuationProfile: PenActuationProfile,
-    motionRecipe: DrawingMotionRecipe? = nil
+    motionRecipe: DrawingMotionRecipe? = nil,
+    acceptedMovementBounds: AxisAlignedBounds<MachineSpace>? = nil,
+    devicePreparation: DrawingDevicePreparation? = nil
   ) throws {
     guard travelFeedMMPerMinute.isFinite, travelFeedMMPerMinute > 0 else {
       throw DrawingPlanRequestError.invalidTravelFeed
@@ -301,7 +322,15 @@ public struct DrawingPlanRequest: Codable, Hashable, Sendable {
         travelFeedMMPerMinute: travelFeedMMPerMinute, drawingFeedMMPerMinute: drawingFeedMMPerMinute,
         penActuationProfile: penActuationProfile)
     }
+    if let preparation = devicePreparation {
+      guard preparation.capture.planHash == plan.contentHash, preparation.motionRecipe == motionRecipe,
+        preparation.capture.target.acceptedMovementBounds == acceptedMovementBounds else {
+        throw DrawingPlanRequestError.invalidDevicePreparation
+      }
+    }
     self.motionRecipe = motionRecipe
+    self.acceptedMovementBounds = acceptedMovementBounds
+    self.devicePreparation = devicePreparation
     self.operationID = operationID
     self.plan = plan
     self.travelFeedMMPerMinute = travelFeedMMPerMinute
@@ -311,22 +340,45 @@ public struct DrawingPlanRequest: Codable, Hashable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case operationID, plan, travelFeedMMPerMinute, drawingFeedMMPerMinute
-    case penActuationProfile, motionRecipe
+    case penActuationProfile, motionRecipe, acceptedMovementBounds, deviceCapture
   }
 
   public init(from decoder: any Decoder) throws {
     let values = try decoder.container(keyedBy: CodingKeys.self)
+    let plan = try values.decode(ExecutionPlanRevision.self, forKey: .plan)
+    let motionRecipe = try values.decodeIfPresent(DrawingMotionRecipe.self, forKey: .motionRecipe)
+    let devicePreparation: DrawingDevicePreparation?
+    if let capture = try values.decodeIfPresent(DrawingDeviceCapture.self, forKey: .deviceCapture) {
+      guard let motionRecipe else { throw DrawingPlanRequestError.invalidDevicePreparation }
+      devicePreparation = try DrawingDevicePreparation(plan: plan, recipe: motionRecipe, capture: capture)
+    } else {
+      devicePreparation = nil
+    }
     try self.init(
       operationID: values.decode(DrawingPlanOperationID.self, forKey: .operationID),
-      plan: values.decode(ExecutionPlanRevision.self, forKey: .plan),
+      plan: plan,
       travelFeedMMPerMinute: values.decode(Double.self, forKey: .travelFeedMMPerMinute),
       drawingFeedMMPerMinute: values.decode(Double.self, forKey: .drawingFeedMMPerMinute),
       penActuationProfile: values.decode(
         PenActuationProfile.self,
         forKey: .penActuationProfile
       ),
-      motionRecipe: values.decodeIfPresent(DrawingMotionRecipe.self, forKey: .motionRecipe)
+      motionRecipe: motionRecipe,
+      acceptedMovementBounds: values.decodeIfPresent(AxisAlignedBounds<MachineSpace>.self, forKey: .acceptedMovementBounds),
+      devicePreparation: devicePreparation
     )
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var values = encoder.container(keyedBy: CodingKeys.self)
+    try values.encode(operationID, forKey: .operationID)
+    try values.encode(plan, forKey: .plan)
+    try values.encode(travelFeedMMPerMinute, forKey: .travelFeedMMPerMinute)
+    try values.encode(drawingFeedMMPerMinute, forKey: .drawingFeedMMPerMinute)
+    try values.encode(penActuationProfile, forKey: .penActuationProfile)
+    try values.encodeIfPresent(motionRecipe, forKey: .motionRecipe)
+    try values.encodeIfPresent(acceptedMovementBounds, forKey: .acceptedMovementBounds)
+    try values.encodeIfPresent(devicePreparation?.capture, forKey: .deviceCapture)
   }
 }
 
@@ -528,6 +580,7 @@ public enum DrawingPlanRefusal: Codable, Hashable, Sendable {
   case unrepresentableStroke(StrokeID)
   case invalidWireGeometry(StrokeID)
   case motionPolicyContextChanged
+  case deviceConfigurationChanged
 }
 
 public enum DrawingPlanAmbiguity: Codable, Hashable, Sendable {
@@ -827,6 +880,24 @@ public struct PenActuationProfile: Codable, Hashable, Sendable {
   }
 }
 
+/// The settled controller pose did not authorize planned ink at the wire geometry.
+public enum DrawingPositionRefusal: Codable, Hashable, Sendable {
+  case outsideArrivalTolerance(expected: MachinePosition, reported: MachinePosition)
+  case outsideDrawableRegion(reported: MachinePosition)
+  case outsideAcceptedMovementBounds(reported: MachinePosition)
+
+  var actionableDescription: String {
+    switch self {
+    case .outsideArrivalTolerance:
+      return "The settled controller position differs from the requested drawing pose."
+    case .outsideDrawableRegion:
+      return "The drawing would cross the drawable boundary from the settled controller position."
+    case .outsideAcceptedMovementBounds:
+      return "The planned move would leave the accepted movement bounds from the settled controller position."
+    }
+  }
+}
+
 public enum PenRefusal: Codable, Hashable, Sendable {
   case noSerialDeviceSelected
   case notConnected
@@ -840,6 +911,8 @@ public enum PenRefusal: Codable, Hashable, Sendable {
   case stickyAmbiguity(MotionAmbiguity)
   case controllerRejected(String)
   case freshStatusUnavailable(String)
+  case drawingPosition(DrawingPositionRefusal)
+  case drawingDeviceConfigurationChanged
 }
 
 /// `commandedAndSettled` is controller evidence only: both the actuation and
@@ -880,6 +953,10 @@ extension PenRefusal {
     case .freshStatusUnavailable(let detail):
       return
         "Fresh pre-command controller status was unavailable (\(detail)); reconnect and probe before retrying."
+    case .drawingPosition(let refusal):
+      return refusal.actionableDescription
+    case .drawingDeviceConfigurationChanged:
+      return "Review drawing preparation after the controller configuration changes."
     }
   }
 }
@@ -936,6 +1013,9 @@ public enum MotionRefusal: Codable, Hashable, Sendable {
   case nonPositiveFeed(Double)
   case feedExceedsMaximum(requested: Double, maximum: Double)
   case penNotUp(PenState)
+  case outsideAcceptedMovementBounds(reported: MachinePosition)
+  case drawingTravelArrivalChanged
+  case drawingDeviceConfigurationChanged
   case operationInFlight
   case stickyAmbiguity(MotionAmbiguity)
   case controllerRejected(String)
@@ -994,6 +1074,8 @@ public enum DrawingStrokeRefusal: Codable, Hashable, Sendable {
   case stickyAmbiguity(MotionAmbiguity)
   case controllerRejected(String)
   case freshStatusUnavailable(String)
+  case drawingPosition(DrawingPositionRefusal)
+  case drawingDeviceConfigurationChanged
 }
 
 /// Exact controller-owned position samples for one accepted drawing stroke.
@@ -1108,6 +1190,12 @@ extension MotionRefusal {
       return "Feed \(requested) mm/min exceeds the controller-reported axis limit \(maximum)."
     case .penNotUp:
       return "Issue a successful Pen Up command before moving."
+    case .outsideAcceptedMovementBounds:
+      return "The rounded travel move would leave the accepted movement bounds."
+    case .drawingTravelArrivalChanged:
+      return "The rounded travel would miss the expected arrival from the current controller position."
+    case .drawingDeviceConfigurationChanged:
+      return "Review drawing preparation after the controller configuration changes."
     case .operationInFlight:
       return "Wait for the current controller operation to finish."
     case .stickyAmbiguity(let ambiguity):
@@ -1163,6 +1251,10 @@ extension DrawingStrokeRefusal {
     case .freshStatusUnavailable(let detail):
       return
         "Fresh pre-stroke controller status was unavailable (\(detail)); reconnect and probe before retrying."
+    case .drawingPosition(let refusal):
+      return refusal.actionableDescription
+    case .drawingDeviceConfigurationChanged:
+      return "Review drawing preparation after the controller configuration changes."
     }
   }
 }

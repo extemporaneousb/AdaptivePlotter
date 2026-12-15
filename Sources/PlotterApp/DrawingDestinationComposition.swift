@@ -109,7 +109,9 @@ extension PlotterApplicationRuntime {
     let applicability: [String: Any] = ["environment": try object(facts.environment),
       "tool": try object(facts.toolAssemblyRevision), "paper": try object(facts.paper),
       "registration": try object(facts.registrationRevisionID), "opticalConfiguration": try object(facts.opticalConfiguration),
-      "material": facts.materialContextHash?.description ?? "unavailable", "runInProgress": facts.runInProgress,
+      "material": facts.materialContextHash?.description ?? "unavailable",
+      "controllerConfiguration": try object(machineSnapshot?.machine.drawingDeviceCapabilities?.configuration),
+      "penActuation": try object(currentPenActuationProfile), "runInProgress": facts.runInProgress,
       "terminalRequiresNewPlan": facts.terminalRequiresNewPlan, "archiveAvailable": facts.drawingArchiveIsAvailable]
     let options = DrawingDestinationOptions(drawBorder: snapshot.drawBorder,
       sheetPlacementIsCurrent: snapshot.sheetPlacementIsCurrent, paperCoverageIsCurrent: snapshot.paperCoverageIsCurrent,
@@ -220,7 +222,8 @@ import PlotterUI
     .init(environment: original.projection.environment, interactiveLearningIsComplete: false, plan: nil,
       paperCoverageIsCurrent: false, displayedFrame: nil, interpreter: nil, penActuationProfile: .initialDefaults)
   }
-  func prepareAndSubmit(pendingID: UUID, submission: PlotterDrawingRunSubmission) async throws -> DrawingDestinationReply {
+  func prepareAndSubmit(pendingID: UUID, submission: PlotterDrawingRunSubmission,
+    device: DrawingDeviceCapture) async throws -> DrawingDestinationReply {
     guard let drawing else { throw DrawingDestinationRefusal.preparationUnavailable }
     guard drawing.capabilities.supported.contains(.plot) else { throw DrawingDestinationRefusal.unsupportedDrawing }
     guard submission == original, matchesCurrent(), let application,
@@ -234,7 +237,8 @@ import PlotterUI
     let encoder = DrawingArtifactCoding.encoder()
     let provenance = try encoder.encode(NativeApplicability(environment: facts.revisions.environment,
       tool: facts.revisions.toolAssemblyRevision, paper: facts.revisions.paper,
-      registration: facts.revisions.registrationRevisionID, material: facts.revisions.materialContextHash?.description))
+      registration: facts.revisions.registrationRevisionID, material: facts.revisions.materialContextHash?.description,
+      device: device.capability.configuration, pen: device.target.pen))
     let options = DrawingDestinationOptions(drawBorder: draft.drawBorder,
       sheetPlacementIsCurrent: draft.sheetPlacementIsCurrent, paperCoverageIsCurrent: draft.paperCoverageIsCurrent,
       readiness: "native-request", applicability: .hash(provenance),
@@ -256,6 +260,8 @@ import PlotterUI
     let paper: PaperRevisionContext
     let registration: LearningArtifactRevisionID?
     let material: String?
+    let device: DrawingDeviceCapabilities.Configuration
+    let pen: DrawingMotionPenPolicy
   }
 }
 @MainActor private struct NativeDrawingAdmission: DrawingDestinationIssuanceAdmission {

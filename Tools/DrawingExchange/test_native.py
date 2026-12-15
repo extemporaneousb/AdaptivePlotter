@@ -13,7 +13,7 @@ import unittest
 import uuid
 import test_carrier as fixture
 from carrier import import_carrier, inspect_result, task_index, task_grouping_keys, TASK_CONTRACTS, Limits
-from reader import parse, sha256
+from reader import parse, sha256, PROGRAM_BYTES, RECORD_BYTES
 import native
 
 
@@ -29,11 +29,12 @@ class NativeInspectionTests(unittest.TestCase):
         path=self.f.bag/'data/objects/sha256'/wrapper['object']
         if path.exists():path.unlink()
 
-    def make(self, fault=None, terminal=True, encoding=native.PROPOSAL, stroke_count=1, environment='simulation'):
+    def make(self, fault=None, terminal=True, encoding=native.PROPOSAL, stroke_count=1,
+             environment='simulation', device_capture=False):
         uid,run=self.f.result_bag()
         index=self.f.index();drawing=index['roots'][0]
         source=parse((self.f.bag/f"data/drawings/{drawing['issuer']}/{drawing['revision']}/drawing.json").read_bytes())
-        program=parse((self.f.bag/'data/objects/sha256'/source['representation']['object']).read_bytes())
+        program=parse((self.f.bag/'data/objects/sha256'/source['representation']['object']).read_bytes(), PROGRAM_BYTES)
         def asset(value,encoding):
             raw=json.dumps(value,separators=(',',':')).encode();h=sha256(raw)
             (self.f.bag/'data/objects/sha256'/h).write_bytes(raw)
@@ -45,6 +46,12 @@ class NativeInspectionTests(unittest.TestCase):
               'strokes':[{'fixture':'binding-only-no-physical-plan-validation',
                           'logicalStrokeID':{'rawValue':str(uuid.UUID(int=100+i))},
                           'endingCheckpointID':{'rawValue':str(uuid.UUID(int=200+i))}} for i in range(stroke_count)]}
+        if device_capture:
+            bounds = {'minX': -100, 'maxX': 100, 'minY': -50, 'maxY': 50}
+            plan['drawableRegion'] = {'bounds': bounds, 'edgeClearance': 0}
+            plan['provenance'] = {'modelContentHash': raw_hash, 'registrationContentHash': raw_hash}
+            for stroke in plan['strokes']:
+                stroke['path'] = {'points': [{'x': 0, 'y': 5}, {'x': 2, 'y': 5}]}
         plan_asset=asset(plan,'adaptiveplotter.local-prepared-plan/1')
         options=asset(dict(readiness='fixture',**({'environment':environment} if environment is not None else {})),'adaptiveplotter.local-medium-options/1')
         old_job=index['jobs'][0]
@@ -60,6 +67,24 @@ class NativeInspectionTests(unittest.TestCase):
               'recordedAt':{'monotonicNanoseconds':123,'wallTime':0},
               'context':{'program':program,'paper':{},'candidate':{'authoredDrawing':drawing,'candidateID':drawing['digest'],
                   'contentHash':{'bytes':list(bytes.fromhex(drawing['digest']))},'sourceProgram':program,'programContentHash':program['contentHash']}}}
+        if device_capture:
+            pen = {'raisedSpindleValue': 40, 'loweredSpindleValue': 760, 'settleSeconds': 0.3}
+            limits = {'maximumXFeedMMPerMinute': 900, 'maximumYFeedMMPerMinute': 800}
+            resolution = {'xStepsPerMM': 80, 'yStepsPerMM': 100}
+            body['observationPlan'] = {'acceptedMovementBounds': bounds}
+            body['context']['motionRecipe'] = {'policy': {'pen': pen, 'controllerLimits': limits}}
+            body['context']['deviceCapture'] = {
+                'revision': 1, 'planHash': copy.deepcopy(raw_hash), 'belowStepSegmentCount': 0,
+                'capability': {'probeID': uid, 'observedAt': {'wallTime': 0, 'monotonicNanoseconds': 100},
+                               'configuration': {'sessionID': run, 'axisResolution': resolution.copy(),
+                                                 'motionLimits': limits.copy(), 'link': {'transport': 'simulated'}}},
+                'target': {'field': program['fieldExtent'].copy(), 'axisResolution': resolution,
+                           'resolutionEvidence': {'source': 'simulation', 'probeID': uid, 'observedAtMonotonicNanoseconds': 100},
+                           'intendedSize': {'width': 2, 'height': 2}, 'drawableRegion': copy.deepcopy(plan['drawableRegion']),
+                           'acceptedMovementBounds': bounds.copy(), 'calibration': copy.deepcopy(plan['provenance']),
+                           'wireIncrementMM': 0.001, 'pen': pen.copy(), 'material': {},
+                           'budget': {'maximumStrokes': 100_000, 'maximumPoints': 2_000_000}}
+            }
         state={'intent':dict(body,runID={'rawValue':run},issuance=binding),'baselines':[],
                'progressFrames':[],'inkDispatchPossible':True}
         record={'schemaVersion':4,'runID':{'rawValue':run},'requestID':uid,'role':body['role'],
@@ -98,6 +123,22 @@ class NativeInspectionTests(unittest.TestCase):
         ref={'archive':uid,'run':run,'sequence':1,'digest':sha256(raw)}
         index.update(jobs=[job],attempts=[ref]);self.f.put_index(index)
         return self.f.bag
+
+    def test_native_binding_reads_large_stroke_program_at_program_limit(self):
+        _, drawing = self.f.root_drawing(self.f.index())
+        path = self.f.bag/'data/objects/sha256'/drawing['representation']['object']
+        self.f.replace_program(path.read_bytes().ljust(RECORD_BYTES + 1, b' '))
+        verified = import_carrier(self.make(), self.f.stage)
+        self.assertTrue(verified.native_inspections[0]['nativeBindingVerified'])
+
+    def test_native_binding_does_not_interpret_a_future_representation(self):
+        _, drawing = self.f.root_drawing(self.f.index())
+        path = self.f.bag/'data/objects/sha256'/drawing['representation']['object']
+        self.f.replace_program(path.read_bytes(), kind='example.future/1', encoding='example.future/1')
+        verified = import_carrier(self.make(), self.f.stage)
+        self.assertTrue(verified.drawings[0]['opaque'])
+        self.assertEqual(verified.native_inspections, [])
+        self.assertIn('native intent/coverage/frontier semantics unsupported', verified.unsupported)
 
     def progress(self, body, count):
         plan=body['plan']
@@ -225,9 +266,49 @@ class NativeInspectionTests(unittest.TestCase):
         binding=facts['nativeBindings'][0]
         self.assertTrue(binding['nativeBindingVerified'])
         self.assertFalse(binding['physicalPlanCanonicalHashVerified'])
+        self.assertEqual(binding['deviceCaptureEvidence'], {'state': 'absent'})
         self.assertEqual(binding['frontiers'],{'planned':1,'commanded':1,'controllerCompleted':1,'inkVerified':0})
         self.assertIn(native.PHYSICAL_LIMIT,result.unsupported)
         self.assertFalse(facts['retryAuthority']);self.assertFalse(facts['physicalValidityClaim'])
+
+    def test_device_capture_v1_reports_partial_evidence_and_rejects_known_mismatch(self):
+        pristine = self.f.root/'capture-pristine'
+        shutil.copytree(self.f.bag, pristine)
+        result = import_carrier(self.make(terminal=False, device_capture=True), self.f.stage)
+        row = result.native_inspections[0]
+        self.assertEqual(row['deviceCaptureEvidence'], {'state': 'partiallyChecked', 'revision': 1})
+        self.assertIn(native.DEVICE_CAPTURE_LIMIT, row['limitations'])
+        for mutate, reason in (
+            (lambda c: c.update(planHash={'bytes': [0]*32}), 'device capture plan hash'),
+            (lambda c: c['target']['axisResolution'].update(yStepsPerMM=101), 'device capture axis resolution'),
+            (lambda c: c['target']['resolutionEvidence'].update(source='controllerReadback'), 'device capture probe evidence'),
+            (lambda c: c['target']['acceptedMovementBounds'].update(maxY=1), 'device capture region/calibration'),
+            (lambda c: c['target']['pen'].update(settleSeconds=0), 'device capture pen'),
+            (lambda c: c['target']['budget'].update(maximumPoints=20_000), 'device capture wire precision/budget'),
+            (lambda c: c['target']['material'].update(paperStock='Different paper'), 'device capture material binding'),
+        ):
+            with self.subTest(reason=reason):
+                self.f.bag = self.f.root/reason
+                shutil.copytree(pristine, self.f.bag)
+                def fault(body, *_):
+                    mutate(body['context']['deviceCapture'])
+                with self.assertRaisesRegex(ValueError, reason):
+                    import_carrier(self.make(fault, terminal=False, device_capture=True), self.f.stage)
+
+    def test_absent_and_future_device_captures_do_not_borrow_v1_evidence(self):
+        pristine = self.f.bag
+        for capture, expected in (
+            (None, {'state': 'absent'}),
+            ({'revision': 5, 'futureCapture': {'retained': True}}, {'state': 'unsupportedRevision', 'revision': 5}),
+        ):
+            with self.subTest(capture=capture):
+                self.f.bag = self.f.root/expected['state']
+                shutil.copytree(pristine, self.f.bag)
+                def fault(body, *_):
+                    body['context']['deviceCapture'] = capture
+                row = import_carrier(self.make(fault, terminal=False), self.f.stage).native_inspections[0]
+                self.assertTrue(row['nativeBindingVerified'])
+                self.assertEqual(row['deviceCaptureEvidence'], expected)
 
     def test_terminal_positive_frontier_cannot_be_cleaned_by_raw_false_and_envelope(self):
         def change(body,binding,state,record,snapshot):
@@ -437,6 +518,9 @@ class NativeInspectionTests(unittest.TestCase):
             entry=next(e for e in coverage['entries'] if e['kind']=='adaptiveplotter.observation')
             self.assertEqual(entry,{'kind':'adaptiveplotter.observation','status':'present','asset':coverage['rawTerminal'],'classification':classification})
             self.assertEqual(result.native_inspections[0]['observation'],classification)
+            capture = result.native_inspections[0]['deviceCaptureEvidence']
+            self.assertEqual(capture, {'state': 'partiallyChecked', 'revision': 1})
+            self.assertIn(native.DEVICE_CAPTURE_LIMIT, result.native_inspections[0]['limitations'])
 
     def test_native_chain_retains_exact_prefix_when_media_digests_and_counts_are_equal(self):
         pristine=self.f.root/'chain-pristine';shutil.copytree(self.f.bag,pristine)

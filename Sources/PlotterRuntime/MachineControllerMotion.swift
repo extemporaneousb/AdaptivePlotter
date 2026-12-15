@@ -87,28 +87,19 @@ extension MachineController {
   static func controllerMotionConfiguration(
     from exchanges: [PassiveProbeExchange]
   ) -> (feedLimits: ControllerAxisFeedLimits?, timing: ControllerMotionTiming?) {
-    var settings: [String: Double] = [:]
-    for exchange in exchanges where exchange.query == .configuration {
-      for line in exchange.lines {
-        guard case .configuration(let key, let value) = line.kind,
-          let number = Double(value), number.isFinite, number > 0
-        else { continue }
-        settings[key] = number
-      }
-    }
-    guard let maximumXFeed = settings["$110"], let maximumYFeed = settings["$111"] else {
-      return (nil, nil)
-    }
-    let feedLimits = ControllerAxisFeedLimits(
-      maximumXFeedMMPerMinute: maximumXFeed,
-      maximumYFeedMMPerMinute: maximumYFeed
-    )
-    guard let xAcceleration = settings["$120"], let yAcceleration = settings["$121"] else {
-      return (feedLimits, nil)
-    }
+    controllerMotionConfiguration(from: ControllerMotionReadback(exchanges))
+  }
+
+  static func controllerMotionConfiguration(
+    from readback: ControllerMotionReadback
+  ) -> (feedLimits: ControllerAxisFeedLimits?, timing: ControllerMotionTiming?) {
+    guard let feedLimits = readback.conservativeFeedLimits else { return (nil, nil) }
+    let limits = readback.motionLimits
+    guard let xAcceleration = limits.xAccelerationMMPerSecondSquared,
+      let yAcceleration = limits.yAccelerationMMPerSecondSquared else { return (feedLimits, nil) }
     return (feedLimits, ControllerMotionTiming(
-      maximumXFeedMMPerMinute: maximumXFeed,
-      maximumYFeedMMPerMinute: maximumYFeed,
+      maximumXFeedMMPerMinute: feedLimits.maximumXFeedMMPerMinute,
+      maximumYFeedMMPerMinute: feedLimits.maximumYFeedMMPerMinute,
       xAccelerationMMPerSecondSquared: xAcceleration,
       yAccelerationMMPerSecondSquared: yAcceleration
     ))
@@ -148,8 +139,12 @@ extension MachineController {
   }
 
   static func controllerMaximumFeed(for wire: WireRelativeJog, axisLimits: ControllerAxisFeedLimits) -> Double? {
-    let xMagnitude = abs(wire.delta.dx)
-    let yMagnitude = abs(wire.delta.dy)
+    controllerMaximumFeed(for: wire.delta, axisLimits: axisLimits)
+  }
+
+  static func controllerMaximumFeed(for delta: Vector2<MachineSpace>, axisLimits: ControllerAxisFeedLimits) -> Double? {
+    let xMagnitude = abs(delta.dx)
+    let yMagnitude = abs(delta.dy)
     let scale = max(xMagnitude, yMagnitude)
     guard scale.isFinite, scale > 0 else { return nil }
     let scaledMagnitude = hypot(xMagnitude / scale, yMagnitude / scale)

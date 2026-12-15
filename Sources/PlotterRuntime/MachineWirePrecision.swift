@@ -1,4 +1,5 @@
 import Foundation
+import PlotterModel
 
 /// The controller's existing three-decimal command representation. This is
 /// serialization precision, not measured axis resolution or pose settlement.
@@ -41,5 +42,15 @@ enum MachineWirePrecision {
   static func units(_ value: Double) -> Int64? {
     guard let quantized = number(value)?.value else { return nil }
     return Int64(exactly: (quantized * unitsPerMillimetre).rounded())
+  }
+
+  static func containedUnits(minimum: Double, maximum: Double, origin: Double) -> ClosedRange<Int64>? {
+    // The existing containment epsilon absorbs only roundoff in transformed
+    // boundary points. It is not an extra physical movement allowance.
+    let epsilon = DrawingRegionContainmentPolicy.numericalEpsilonMM
+    let lower = ((minimum - origin - epsilon) * MachineWirePrecision.unitsPerMillimetre).rounded(.up)
+    let upper = ((maximum - origin + epsilon) * MachineWirePrecision.unitsPerMillimetre).rounded(.down)
+    guard let lower = Int64(exactly: lower), let upper = Int64(exactly: upper), lower <= upper else { return nil }
+    return lower...upper
   }
 }

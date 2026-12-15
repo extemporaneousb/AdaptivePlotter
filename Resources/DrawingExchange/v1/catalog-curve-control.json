@@ -1,0 +1,8 @@
+{
+  "entries": ["circle", "ellipse"],
+  "policy": {
+    "maximumChordError": 1e-16,
+    "algorithmRevision": 1,
+    "maximumSegments": 4294967295
+  }
+}

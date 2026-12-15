@@ -1608,17 +1608,39 @@ cumulative positions from each immutable stroke using the shared
 unrepresentable whole stroke before lower pen execution, and bounds component
 rounding error to half a wire unit in the interior. Feasible cumulative integer
 intervals constrain boundary rounding inward to less than one wire unit, without
-extending the admitted region. Submitted/completed progress counts are actual
-wire requests; archived intended geometry is unchanged. `PlannedDrawingObservation` operates only after
-execution and returns exact-frame observed/residual evidence or a typed
-rejection; it has no motion, resend, or promotion capability.
+extending the admitted region. Continuous execution retains one envelope per
+stroke. Isolated execution retains the envelopes of each remaining suffix.
+The controller translates the appropriate envelope using the Idle machine
+position requested before Pen Down and again before dispatch. Isolated motion
+checks again at every segment. Continuous motion checks the entire stroke
+before refilling without intermediate Idle barriers. The travel policy checks
+nominal preflight and actual dispatch against the movement bounds, arrival
+tolerance, direction-specific feed limit and serialized Pen-Up delta.
+Submitted and completed progress refer to controller requests and completion
+evidence. The archive retains the original intended geometry.
+`PlannedDrawingObservation` operates only after execution and returns exact-frame
+observed/residual evidence or a typed rejection.
 `DrawingPlanner.motionRecipe(for:policy:)` produces an independent immutable
 `DrawingMotionRecipe` binding the existing exact plan revision/hash to versioned
 motion intent. `DrawingProgram` and `ExecutionPlanRevision` canonical identities
-remain unchanged. `DrawingMotionPolicyContext` captures controller readback beside
-the Runtime protocol authority; `PlotterDrawingRunRuntime` retains the recipe in
-the durable attempt and passes that same recipe to the lower request. Missing
-legacy policy stays unknown; no-recipe requests retain isolated execution.
+remain unchanged. `DrawingDeviceCapabilities` binds the most recent completed
+configuration to its controller session, using the same readback parser as the
+motion controller. The passive probe requires status and configuration in the
+same observed reset epoch. Ordinary motion and initial Pen Up fence status
+reception at the host and inspect the complete receipt for invalidating
+responses before dispatch. The realtime status protocol supplies no
+per-request controller timestamp or sequence. `DrawingDevicePreparation`
+binds the final schedule,
+capability, target, material context and motion recipe before ordinary Start
+can issue a job. `DrawingTarget` exposes placed dimensions, geometry and fidelity
+requirements without granting motion authority. The ordinary run owner reuses
+the cached schedule, retains the target, readback and recipe as attempt
+evidence, and supplies the same schedule to the lower request. The controller
+checks for configuration changes at dispatch. A retained v1 device capture
+is checked against reconstructed wire and material evidence and the nominal
+observation travel route. Historical records without a device capture retain
+unknown device evidence. Requests without a
+recipe retain isolated execution.
 
 For continuous recipes, `RunInterpreter` caches the existing wire schedule and
 source ranges once per plan and delegates each admitted stroke as one

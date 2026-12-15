@@ -7,17 +7,26 @@ import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 
-/// An immutable vector preview. The display and native producer use exactly
-/// the same ordered paths. Zooming never requests a new population.
+/// An immutable vector preview. Fresh candidates are checked before display.
+/// Reopening uses the stored ordered paths, even after the authoring policy changes.
 struct PopulationSheet: @unchecked Sendable {
   let record: PopulationRecord
   let paths: [UUID: CGPath]
+  let requiresRegeneration: Bool
+  var isReviewOnly: Bool { record.pool.isHistorical || requiresRegeneration }
+  private let useRetainedGeometry: Bool
 
   func path(for member: PopulationMember) -> CGPath? {
     if let cached = paths[member.id] { return cached }
-    guard let lines = try? record.pool.isHistorical ? record.index.paths(for: member) : record.index.checkedPaths(for: member)
+    guard let lines = try? Self.lines(for: member, in: record, useRetainedGeometry: useRetainedGeometry)
     else { return nil }
     return Self.path(lines)
+  }
+
+  private static func lines(for member: PopulationMember, in record: PopulationRecord,
+    useRetainedGeometry: Bool) throws -> [[CGPoint]] {
+    if useRetainedGeometry { return try record.index.paths(for: member) }
+    return try record.index.checkedPaths(for: member)
   }
 
   private static func path(_ lines: [[CGPoint]]) -> CGPath? {
@@ -29,15 +38,34 @@ struct PopulationSheet: @unchecked Sendable {
     return path.copy()
   }
 
-  init(_ record: PopulationRecord) throws {
+  init(_ record: PopulationRecord, useRetainedGeometry: Bool = false) throws {
     self.record = record
+    self.useRetainedGeometry = useRetainedGeometry || record.pool.isHistorical
     var previews = [UUID: CGPath]()
     for member in record.search.members {
       try Task.checkCancellation()
-      let lines = try record.pool.isHistorical ? record.index.paths(for: member) : record.index.checkedPaths(for: member)
+      let lines = try Self.lines(for: member, in: record, useRetainedGeometry: self.useRetainedGeometry)
       previews[member.id] = Self.path(lines)
     }
     paths = previews
+    if useRetainedGeometry && !record.pool.isHistorical {
+      requiresRegeneration = try Self.hasUnprovenMember(record)
+    } else {
+      requiresRegeneration = false
+    }
+  }
+
+  // Include reserve breeders and ancestry roots, not just the visible cards.
+  // Resolve this once on the restoration worker. Rendering never runs a proof.
+  private static func hasUnprovenMember(_ record: PopulationRecord) throws -> Bool {
+    for member in record.search.reviewable {
+      try Task.checkCancellation()
+      if (try? record.index.checkedPaths(for: member)) == nil {
+        try Task.checkCancellation()
+        return true
+      }
+    }
+    return false
   }
 }
 
@@ -71,7 +99,8 @@ package final class PopulationWorkspace {
   var clockID: UUID? { playback?.id }
   var playing: Bool { playback != nil }
   var liveRun: PopulationPlayback? { playback?.singleStep == false ? playback : nil }
-  var canContinue: Bool { sheet?.record.search.lineage != nil && !playing }
+  var isReviewOnly: Bool { sheet?.isReviewOnly == true }
+  var canContinue: Bool { !isReviewOnly && sheet?.record.search.lineage != nil && !playing }
 
   func pause() {
     if playing { working?.cancel() }
@@ -193,20 +222,37 @@ extension PortraitAuthoringModel {
 
   package func generatePopulation(evolving: Bool = false, seed: UInt64 = .random(in: 1...UInt64.max),
     clockID: UUID? = nil, automatic: Bool = false) async {
-    guard acceptsChanges, !isBusy, !needsRecovery, let photo = currentPhotoRef, let data = sourceData,
-      let store, stage == .explore else { return }
+    await generatePopulation(evolving: evolving, seed: seed, clockID: clockID, automatic: automatic, retained: nil)
+  }
+
+  func regenerateRetainedPopulation(seed: UInt64 = .random(in: 1...UInt64.max)) async {
+    guard let sheet = population.sheet, sheet.requiresRegeneration else { return }
+    await generatePopulation(evolving: false, seed: seed, clockID: nil, automatic: false, retained: sheet.record)
+  }
+
+  private func generatePopulation(evolving: Bool, seed: UInt64, clockID: UUID?, automatic: Bool,
+    retained: PopulationRecord?
+  ) async {
+    guard !Task.isCancelled, acceptsChanges, !isBusy, !needsRecovery,
+      let photo = currentPhotoRef, let data = sourceData, let store, stage == .explore else { return }
+    if let retained {
+      guard population.selectedID == retained.summary.id, retained.summary.photo == photo,
+        population.sheet?.requiresRegeneration == true else { return }
+    }
     let parent = evolving ? population.current : nil
     if let clockID {
       guard population.clockID == clockID else { return }
     } else if automatic || population.playing { return }
-    if evolving && parent == nil { return }
+    if evolving && (parent == nil || population.isReviewOnly) { return }
     let width = strokeStyle.nominalLineWidth
-    let options = population.options, study = population.study, rounds = population.requestedRounds
+    let options = retained?.summary.options ?? population.options, study = retained?.search.study ?? population.study
+    let rounds = population.requestedRounds
     let visible = population.gallery.panel.map(\.id)
     let worker = population.worker, learn = population.adaptive || population.usePreference
     await runPopulation(photo: photo, clockID: clockID, followingBirth: evolving, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
       try await worker.population(photo: photo, data: data, options: options, study: study,
-        rounds: rounds, learn: learn, parent: parent, store: store, seed: seed, width: width, automatic: automatic, visibleIDs: visible)
+        rounds: rounds, learn: learn, parent: parent, store: store, seed: seed, width: width, automatic: automatic,
+        visibleIDs: visible, retainedCrop: retained?.pool.raster)
     }
   }
 
@@ -260,7 +306,7 @@ extension PortraitAuthoringModel {
 
   func canRejectPopulationMember(_ id: UUID) -> Bool {
     guard acceptsChanges, !needsRecovery, stage == .explore, let sheet = population.sheet,
-      sheet.record.summary.photo == currentPhotoRef, !sheet.record.pool.isHistorical,
+      sheet.record.summary.photo == currentPhotoRef, !sheet.isReviewOnly,
       population.review?.killed.contains(id) == false else { return false }
     if let live = population.liveRun { return !live.pending.contains(id) }
     return !isBusy
@@ -269,7 +315,7 @@ extension PortraitAuthoringModel {
   package func judgePopulation(_ vote: PopulationVote, targets: [UUID]) async {
     let live = vote == .reject ? population.liveRun : nil
     guard acceptsChanges, !needsRecovery, !isBusy || live != nil, let store, let record = population.current,
-      stage == .explore, record.summary.photo == currentPhotoRef, !record.pool.isHistorical, vote != .save,
+      stage == .explore, record.summary.photo == currentPhotoRef, !population.isReviewOnly, vote != .save,
       targets.count == vote.targetCount,
       Set(targets).count == targets.count,
       targets.allSatisfy({ id in record.search.reviewable.contains { $0.id == id } }) else { return }
@@ -336,6 +382,7 @@ extension PortraitAuthoringModel {
       return nil
     }
     let style = strokeStyle, width = nominalPenWidthMM, intent = photoPresentationRevision
+    let maySaveNewGeometry = !population.isReviewOnly
     // Recovery replays the same transaction and exact review bytes.
     let eventID = UUID(), eventDate = Date()
     var saved: DrawingRef?
@@ -345,8 +392,13 @@ extension PortraitAuthoringModel {
         saved = next.savedDrawing(for: id)
         return
       }
+      guard maySaveNewGeometry, let paths = try? record.index.checkedPaths(for: member) else {
+        try Task.checkCancellation()
+        throw FlowPortfolioError.invalid(
+          "This study needs a current population geometry check. Regenerate from this crop to save new drawings.")
+      }
       let prepared = try await PopulationNativeDrawing.prepare(in: store.library, photo: record.summary.photo,
-        source: data, raster: record.pool.raster, paths: record.index.checkedPaths(for: member),
+        source: data, raster: record.pool.raster, paths: paths,
         style: style, nominalPenWidthMM: width, title: member.name,
         provenance: record.provenance(member), candidateID: member.id, inputID: record.summary.root)
       let next = try await store.retainPopulationMember(member.id, prepared: prepared,

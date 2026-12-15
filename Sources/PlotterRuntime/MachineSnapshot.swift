@@ -30,6 +30,15 @@ public struct MachineSnapshot: Codable, Hashable, Sendable {
   public let latestStatusSample: ControllerStatusSample?
   public let link: MachineLinkDescriptor
   public let lastProbe: PassiveProbeResult?
+  private let capturedDrawingCapabilities: DrawingDeviceCapabilities?
+
+  public var drawingDeviceCapabilities: DrawingDeviceCapabilities? {
+    guard let capturedDrawingCapabilities, stickyAmbiguity == nil, blockers.isEmpty,
+      connection == .connected || connection == .moving || connection == .actuatingPen,
+      capturedDrawingCapabilities.configuration.link == link,
+      capturedDrawingCapabilities.probeID == lastProbe?.probeID else { return nil }
+    return capturedDrawingCapabilities
+  }
   public let blockers: [MachineBlocker]
   public let controllerState: ControllerState?
   public let position: MachinePosition?
@@ -66,10 +75,12 @@ public struct MachineSnapshot: Codable, Hashable, Sendable {
     jogCancellationInFlight: Bool = false,
     lastJogCancelOutcome: JogCancelOutcome? = nil,
     controllerAxisFeedLimits: ControllerAxisFeedLimits? = nil,
-    latestStatusSample: ControllerStatusSample? = nil
+    latestStatusSample: ControllerStatusSample? = nil,
+    drawingDeviceCapabilities: DrawingDeviceCapabilities? = nil
   ) {
     self.connection = connection
     self.latestStatusSample = latestStatusSample
+    capturedDrawingCapabilities = drawingDeviceCapabilities
     self.link = link
     self.lastProbe = lastProbe
     self.blockers = blockers

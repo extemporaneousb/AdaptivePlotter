@@ -1219,7 +1219,7 @@ final class PlotterApplicationRuntime:
   private var currentPenInteractionSnapshot: PlotterPenInteractionRuntimeSnapshot? {
     frameMode == .live ? livePenInteractionSnapshot : simulatedPenInteractionSnapshot
   }
-  private var currentPenActuationProfile: PenActuationProfile {
+  var currentPenActuationProfile: PenActuationProfile {
     currentPenInteractionSnapshot?.profile ?? .initialDefaults
   }
   private var effectivePenActuationProfile: PenActuationProfile {
@@ -1436,11 +1436,19 @@ final class PlotterApplicationRuntime:
   var materialUsesBorderImages = true
   var materialInspection: DrawingMaterialInspection?
   var materialMeasurementStatus: String?
-  private var materialFeasibilityReceipt: (plan: Digest, profile: String, summary: String)?
+  private struct MaterialDetailBinding: Equatable {
+    let plan: Digest
+    let program: Digest
+    let profile: DrawingMaterialProfileRevision
+    let retainedApplicability: DrawingMaterialApplicability?
+    let currentApplicability: DrawingMaterialApplicability?
+  }
+
+  private var materialFeasibilityReceipt: (binding: MaterialDetailBinding, summary: String)?
   var materialFeasibilityStatus: String? {
     guard let receipt = materialFeasibilityReceipt else { return nil }
-    guard receipt.plan == drawingDraftSnapshot.plan?.contentHash, receipt.profile == drawingMaterials.activeKey else {
-      return "Drawing scale, geometry or material changed. Assess the current drawing again."
+    guard receipt.binding == currentMaterialDetailBinding else {
+      return "Drawing placement, material or measurement conditions changed. Check detail again."
     }
     return receipt.summary
   }
@@ -2426,18 +2434,39 @@ final class PlotterApplicationRuntime:
     return nil
   }
 
+  private var currentMaterialDetailBinding: MaterialDetailBinding? {
+    let draft = drawingDraftSnapshot
+    guard drawingFrameEditSession == nil, let record = drawingMaterials.activeRecord,
+      let program = draft.program, let plan = draft.plan else { return nil }
+    return MaterialDetailBinding(plan: plan.contentHash, program: program.contentHash, profile: record.profile,
+      retainedApplicability: record.applicability,
+      currentApplicability: record.profile.depositedWidth == nil ? nil : currentMaterialApplicability)
+  }
+
   func assessCurrentMaterial() async -> String? {
     if let reason = materialAssessmentUnavailableReason { return reason }
-    guard let profile = drawingMaterials.activeRecord?.profile,
-      let program = drawingDraftSnapshot.program, let plan = drawingDraftSnapshot.plan
-    else { return "Select a material and project a drawing first." }
+    let draft = drawingDraftSnapshot
+    guard let binding = currentMaterialDetailBinding, let program = draft.program, let plan = draft.plan else {
+      return "Select a material and project a drawing first."
+    }
+    let profile = binding.profile
+    let measurementIsApplicable = binding.currentApplicability.map { binding.retainedApplicability == $0 } ?? false
+    let placement = plan.placement
+    let assessment = Task.detached {
+      try DrawingMaterialFeasibility.assess(program: program, placement: placement,
+        profile: profile, measurementIsApplicable: measurementIsApplicable)
+    }
     do {
-      let report = try await Task.detached {
-        try DrawingMaterialFeasibility.assess(program: program, placement: plan.placement, profile: profile)
-      }.value
-      guard drawingDraftSnapshot.plan?.contentHash == plan.contentHash,
-        drawingMaterials.activeKey == profile.key else { return "Drawing scale or material changed during analysis; assess the current drawing again." }
-      materialFeasibilityReceipt = (plan.contentHash, profile.key, report.summary + " " + report.limitations.joined(separator: " "))
+      let report = try await withTaskCancellationHandler {
+        try await assessment.value
+      } onCancel: {
+        assessment.cancel()
+      }
+      try Task.checkCancellation()
+      guard binding == currentMaterialDetailBinding else {
+        return "Drawing placement, material or measurement conditions changed during analysis. Check detail again."
+      }
+      materialFeasibilityReceipt = (binding, report.summary + " " + report.limitations.joined(separator: " "))
       return nil
     } catch { return error.localizedDescription }
   }

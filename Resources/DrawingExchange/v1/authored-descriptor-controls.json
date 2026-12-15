@@ -1,0 +1,53 @@
+[
+  {
+    "name": "combined-program-mislabel",
+    "role": "program",
+    "mediaType": "application/octet-stream",
+    "encoding": "example.opaque/1",
+    "error": "Stroke program asset descriptor"
+  },
+  {
+    "name": "program-media-mismatch",
+    "role": "program",
+    "mediaType": "application/octet-stream",
+    "encoding": "adaptiveplotter.stroke-program/1",
+    "error": "Stroke program asset descriptor"
+  },
+  {
+    "name": "program-encoding-mismatch",
+    "role": "program",
+    "mediaType": "application/json",
+    "encoding": "utf8-json",
+    "error": "Stroke program asset descriptor"
+  },
+  {
+    "name": "program-media-layout",
+    "role": "program",
+    "mediaType": "application/json",
+    "encoding": "adaptiveplotter.stroke-program/1",
+    "dimensions": { "width": 5, "height": 5 },
+    "error": "Stroke program asset descriptor"
+  },
+  {
+    "name": "producer-media-mismatch",
+    "role": "producer",
+    "mediaType": "application/octet-stream",
+    "encoding": "adaptiveplotter.example.catalog-receipt/1",
+    "error": "Drawing producer asset descriptor"
+  },
+  {
+    "name": "producer-profile-mismatch",
+    "role": "producer",
+    "mediaType": "application/json",
+    "encoding": "adaptiveplotter.catalog-receipt/2",
+    "error": "Drawing producer asset profile"
+  },
+  {
+    "name": "producer-media-layout",
+    "role": "producer",
+    "mediaType": "application/json",
+    "encoding": "adaptiveplotter.example.catalog-receipt/1",
+    "dimensions": { "width": 5, "height": 5 },
+    "error": "Drawing producer asset descriptor"
+  }
+]

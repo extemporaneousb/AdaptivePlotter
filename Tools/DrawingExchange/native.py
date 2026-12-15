@@ -14,6 +14,8 @@ TERMINAL_JSON_BYTES = 256 * 1024**2
 COVERAGE = 'adaptiveplotter.native-coverage/1'
 PHYSICAL_LIMIT = 'native physical-plan canonical hash and registration semantics unsupported'
 CLOCK_LIMIT = 'Raw monotonic ticks have no declared clock namespace; cross-event elapsed time is unavailable.'
+DEVICE_CAPTURE_LIMIT = ('Device capture is historical. The wire schedule, placement-derived dimensions, '
+                        'material applicability and current readiness remain unverified.')
 
 
 def identity(value):
@@ -84,7 +86,78 @@ def observation_entries(record, terminal_asset):
     return [observation, composite]
 
 
-def inspect_attempt(store, snapshot, receipt, descriptors, coverage):
+def device_capture_evidence(body, plan):
+    context = body['context']
+    capture = context.get('deviceCapture')
+    if capture is None:
+        return {'state': 'absent'}, ['The archived attempt has no device capture.']
+    reader.require(type(capture) is dict, 'native device capture object')
+    revision = reader.integer(capture['revision'], 1, 2**63-1)
+    if revision != 1:
+        return {'state': 'unsupportedRevision', 'revision': revision}, ['The archived device capture revision is unsupported.']
+    target = capture['target']
+    capability = capture['capability']
+    configuration = capability['configuration']
+    link = configuration['link']
+    policy = context['motionRecipe']['policy']
+    reader.require(digest(capture['planHash']) == digest(plan['contentHash']), 'native device capture plan hash')
+    for dim in ('width','height'):
+        reader.require(reader.number(target['field'][dim], True) == context['program']['fieldExtent'][dim],
+                       'native device capture field')
+        reader.number(target['intendedSize'][dim], True)
+    reader.require(target['drawableRegion'] == plan['drawableRegion'] and target['calibration'] == plan['provenance']
+                   and target['acceptedMovementBounds'] == body['observationPlan']['acceptedMovementBounds'],
+                   'native device capture region/calibration')
+    bounds = target['acceptedMovementBounds']
+    for lo, hi in (('minX','maxX'),('minY','maxY')):
+        reader.require(reader.number(bounds[lo]) < reader.number(bounds[hi]), 'native device capture movement bounds')
+    for axis in ('xStepsPerMM','yStepsPerMM'):
+        reader.require(reader.number(target['axisResolution'][axis], True) ==
+                       reader.number(configuration['axisResolution'][axis], True), 'native device capture axis resolution')
+    limits = configuration['motionLimits']
+    reader.require(limits == policy['controllerLimits'], 'native device capture controller limits')
+    for feed in ('maximumXFeedMMPerMinute','maximumYFeedMMPerMinute'):
+        reader.number(limits[feed], True)
+    for field in ('xAccelerationMMPerSecondSquared','yAccelerationMMPerSecondSquared'):
+        if field in limits:
+            reader.number(limits[field], True)
+    if 'junctionDeviationMM' in limits:
+        reader.require(reader.number(limits['junctionDeviationMM']) >= 0, 'native device capture junction deviation')
+    pen = target['pen']
+    reader.require(pen == policy['pen'], 'native device capture pen')
+    for position in ('raisedSpindleValue','loweredSpindleValue'):
+        reader.integer(pen[position], 0, 1000)
+    reader.require(reader.number(pen['settleSeconds']) >= 0, 'native device capture pen settle time')
+    evidence = target['resolutionEvidence']
+    source = {'simulated': 'simulation', 'bsdSerial': 'controllerReadback'}.get(link['transport'])
+    ticks = reader.integer(capability['observedAt']['monotonicNanoseconds'], 0, 2**64-1)
+    reader.number(capability['observedAt']['wallTime'])
+    reader.uuid_text(configuration['sessionID'], canonical=False)
+    reader.require(source is not None and evidence['source'] == source and
+                   reader.uuid_text(evidence['probeID'], canonical=False) ==
+                   reader.uuid_text(capability['probeID'], canonical=False) and
+                   reader.integer(evidence['observedAtMonotonicNanoseconds'], 0, 2**64-1) == ticks <=
+                   body['recordedAt']['monotonicNanoseconds'], 'native device capture probe evidence')
+    budget = target['budget']
+    reader.require(reader.number(target['wireIncrementMM'], True) == 0.001 and
+                   reader.integer(budget['maximumStrokes'], 1) == reader.MAXIMUM_STROKES and
+                   reader.integer(budget['maximumPoints'], 1) == reader.MAXIMUM_POINTS,
+                   'native device capture wire precision/budget')
+    segments = sum(len(stroke['path']['points']) - 1 for stroke in plan['strokes'])
+    reader.integer(capture['belowStepSegmentCount'], 0, segments)
+    material = target['material']
+    reader.require(type(material) is dict, 'native device capture material')
+    profile = context.get('materialProfile')
+    profile_key = None if profile is None else f"{identity(profile['id'])}@{reader.integer(profile['revision'], 1)}"
+    nominal_width = None if profile is None else reader.number(profile['nominalWidthMM'], True)
+    width = material.get('nominalWidthMM')
+    reader.require(material.get('profileKey') == profile_key and material.get('paperStock') == context.get('paperStock')
+                   and (None if width is None else reader.number(width, True)) == nominal_width,
+                   'native device capture material binding')
+    return {'state': 'partiallyChecked', 'revision': revision}, [DEVICE_CAPTURE_LIMIT]
+
+
+def inspect_attempt(store, snapshot, receipt, descriptors, coverage, program_reads):
     """Return binding facts only for exact known payload encodings.
 
     Known malformed bytes reject. An unknown payload is preserved and supplies no
@@ -128,11 +201,12 @@ def inspect_attempt(store, snapshot, receipt, descriptors, coverage):
                    digest(binding['physicalPlanID']) == digest(plan['revisionID']) == digest(plan['contentHash']) == digest(binding['physicalPlanHash']), 'native exact physical plan binding')
     reader.require(type(plan['strokes']) is list and len(plan['strokes']) > 0, 'native planned strokes')
     drawing = reader.parse(store.read_object(receipt['drawing']['digest'], store.limits.record_bytes))
-    representation = drawing['representation']
-    source_program = reader.parse(store.read_object(representation['object'], store.limits.record_bytes))
-    reader.validate_program(source_program)
-    source_hash = reader.program_digest(source_program)
-    reader.require(source_hash == representation['programHash'] == digest(source_program['contentHash']), 'native source program semantic hash')
+    representation = drawing.get('representation', {})
+    if drawing.get('profile') != 'adaptiveplotter.drawing/1' or representation.get('kind') != reader.STROKE_PROFILE:
+        return None
+    admitted_program = program_reads.read(representation)
+    source_program = admitted_program.value
+    source_hash = admitted_program.digest
     context = body['context']; candidate = context['candidate']
     reader.require(ref_equal(candidate['authoredDrawing'], receipt['drawing']) and candidate['sourceProgram'] == source_program and
                    digest(candidate['programContentHash']) == source_hash, 'native exact authored program')
@@ -140,6 +214,7 @@ def inspect_attempt(store, snapshot, receipt, descriptors, coverage):
     reader.validate_program(context['program'])
     reader.require(reader.program_digest(context['program']) == digest(context['program']['contentHash']) == digest(plan['sourceProgramContentHash']) and
                    identity(context['program']['id']) == identity(plan['sourceProgramID']), 'native execution program binding')
+    device_capture, capture_limitations = device_capture_evidence(body, plan)
     program_relation_supported = context['program'] == source_program
     state = payload(coverage['rawAttempt'], ATTEMPT)
     intent = state['intent']
@@ -252,10 +327,11 @@ def inspect_attempt(store, snapshot, receipt, descriptors, coverage):
     if environment is not None:
         reader.require(snapshot['environment'] == environment, 'native environment differs from original options')
     return {'nativeBindingVerified': program_relation_supported, 'programRelationSupported': program_relation_supported, 'physicalPlanCanonicalHashVerified': False,
+            'deviceCaptureEvidence': device_capture,
             'archive': snapshot['issuerArchive'], 'run': snapshot['run'], 'sequence': snapshot['sequence'],
             'job': snapshot['job'], 'drawing': snapshot['drawing'], 'environment': environment,
             'state': snapshot['state'], 'observation': snapshot['observation'], 'dispatch': snapshot['dispatch'],
             'frontiers': counts, 'rawAttempt': coverage['rawAttempt']['object'], 'originalMedia': sorted(known_media),
             'selectedRequirementsSupported': not snapshot.get('requiredFeatures') and not receipt.get('requiredFeatures') and not coverage.get('requiredFeatures') and not drawing.get('requiredFeatures'),
-            'limitations': [PHYSICAL_LIMIT, CLOCK_LIMIT] + ([] if environment is not None else ['Raw execution environment was not retained.']) +
+            'limitations': [PHYSICAL_LIMIT, CLOCK_LIMIT] + capture_limitations + ([] if environment is not None else ['Raw execution environment was not retained.']) +
                 ([] if program_relation_supported else ['Native execution-program compositor relation is unsupported; authored-to-execution geometry is unproved.'])}

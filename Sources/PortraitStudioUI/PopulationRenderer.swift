@@ -37,7 +37,9 @@ extension PortraitAuthoringRenderer {
 
   func population(photo: PhotoRef, data: Data, options: PortraitAnalysisOptions,
     study: PopulationStudy, rounds requestedRounds: Int?, learn: Bool, parent: PopulationRecord?, store: FlowPortfolioStore,
-    seed: UInt64, width: Double, automatic: Bool = false, visibleIDs: [UUID]? = nil) async throws -> PopulationSheet {
+    seed: UInt64, width: Double, automatic: Bool = false, visibleIDs: [UUID]? = nil,
+    retainedCrop: PortraitRaster? = nil
+  ) async throws -> PopulationSheet {
     try Task.checkCancellation()
     let migration = parent.map { record in
       let killed = record.review.killed
@@ -66,7 +68,7 @@ extension PortraitAuthoringRenderer {
     } else {
       let key = PopulationCropCache.Key(photo: photo, source: .init(data: data, sourcePixelExtent: nil),
         options: options, width: width)
-      let cache = populationCache?.key == key ? populationCache : nil
+      let cache = retainedCrop == nil && populationCache?.key == key ? populationCache : nil
       let sources = PopulationArtist.sources(for: study)
       if let cached = cache?.entries[sources] {
         pool = cached.pool
@@ -75,7 +77,8 @@ extension PortraitAuthoringRenderer {
       } else {
         let previous = cache?.closest(to: sources)
         let raster: PortraitRaster
-        if let previous { raster = previous.raster }
+        if let retainedCrop { raster = retainedCrop }
+        else if let previous { raster = previous.raster }
         else {
           let source = try await preparedSource(data: data)
           raster = try PortraitImageAnalyzer.analyze(preparedSource: source, options: options, maximumDimension: 320)
@@ -87,7 +90,7 @@ extension PortraitAuthoringRenderer {
         let asset = try FlowPortfolioStore.populationAsset(pool)
         digest = asset.descriptor.asset.object
         newPool = asset
-        poolKey = key
+        if retainedCrop == nil { poolKey = key }
       }
       var engine = PortraitEvolution(index: index, seed: seed, preference: preference)
       search = try engine.initialPopulation(study: study, rounds: rounds)
@@ -115,6 +118,6 @@ extension PortraitAuthoringRenderer {
   }
 
   func restore(_ summary: PopulationSummary, store: FlowPortfolioStore) async throws -> PopulationSheet {
-    try await PopulationSheet(store.population(summary))
+    try await PopulationSheet(store.population(summary), useRetainedGeometry: true)
   }
 }

@@ -14,6 +14,177 @@ import Testing
 @Suite("Drawing Studio run episode", .serialized)
 @MainActor
 struct PlotterDrawingRunEpisodeTests {
+  @Test("ordinary Start refuses missing readback or an unrepresentable stroke before any issuance",
+    arguments: [false, true])
+  func deviceAdmissionHasNoEffects(tinyStroke: Bool) async throws {
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    let plan: PlotterDrawingRunPlan
+    if tinyStroke {
+      let original = fixture.plan
+      let pattern = try DrawingProgram(id: ProgramID(), fieldExtent: Size2(width: 10, height: 10),
+        strokes: [LogicalStroke(id: StrokeID(), path: Polyline(points: [Point2(x: 1, y: 1), Point2(x: 1.005, y: 1)]),
+          style: original.program.strokes[0].style, ordering: 0)],
+        source: DrawingSourceProvenance(kind: "import", sourceIdentifier: "substep-fixture"))
+      let placement = try DrawingPlacement(fieldAnchor: Point2(x: 1, y: 1), machineAnchor: fixture.finalPosition.point,
+        uniformScale: 1)
+      let execution = try DrawingPlanner.plan(program: pattern, placement: placement,
+        drawableRegion: original.plan.drawableRegion, provenance: original.plan.provenance)
+      plan = PlotterDrawingRunPlan(draftRevision: .init(rawValue: 2), program: pattern, placementID: UUID(),
+        plan: execution, evidenceRole: .ordinaryDrawing, paperCoverage: original.paperCoverage,
+        registration: original.registration)
+    } else {
+      plan = fixture.plan
+    }
+    let harness = await drawingRunHarness(fixture: fixture, facts: fixture.facts(plan: plan))
+    if !tinyStroke {
+      await harness.interpreter.replaceControllerSnapshot(
+        drawingRunReadySnapshot(position: fixture.finalPosition, xSteps: nil))
+    }
+    let synchronized = await harness.runtime.synchronize(environment: .live)
+    let result = await harness.submit(.init(projection: synchronized.projection, intent: .start))
+    let refusal = try drawingRunRefusal(result)
+    #expect(refusal.reason == .drawingDeviceAdmissionRefused)
+    #expect(refusal.remedy == (tinyStroke ? .reviewExactPlan : .restoreControllerReadiness))
+    #expect(await harness.events.values.isEmpty)
+    #expect(await harness.evidence.archive.records.isEmpty)
+    #expect(await harness.evidence.archive.incompleteAttempts.isEmpty)
+    #expect(await harness.interpreter.planRequests.isEmpty)
+    #expect(harness.destination.lastTicket == nil)
+    #expect(harness.destination.lastKey == nil)
+    await harness.destination.close()
+  }
+
+  @Test("Known infeasible baseline travel refuses native Start and an inconsistent archive route")
+  func baselineTravelRefusesBeforeIssuance() async throws {
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    let art = fixture.plan
+    let style = art.program.strokes[0].style
+    let path = try Polyline<FieldSpace>(points: [Point2(x: 10, y: 8), Point2(x: 10, y: 10)])
+    let program = try DrawingProgram(id: ProgramID(), fieldExtent: Size2(width: 20, height: 20),
+      strokes: [LogicalStroke(id: StrokeID(), path: path, style: style, ordering: 0)],
+      source: DrawingSourceProvenance(kind: "fixture", sourceIdentifier: "baseline-feed"))
+    let bounds = try AxisAlignedBounds<MachineSpace>(minX: 0, minY: 0, maxX: 20, maxY: 20)
+    let region = try DrawableMachineRegion(bounds: bounds)
+    let placement = try DrawingPlacement(fieldAnchor: Point2(x: 0, y: 0), machineAnchor: Point2(x: 0, y: 0),
+      uniformScale: 1)
+    let execution = try DrawingPlanner.plan(program: program, placement: placement, drawableRegion: region,
+      provenance: art.plan.provenance)
+    let plan = PlotterDrawingRunPlan(draftRevision: .init(rawValue: 2), program: program, placementID: UUID(),
+      plan: execution, evidenceRole: .ordinaryDrawing, paperCoverage: art.paperCoverage, registration: art.registration)
+    let current = try MachinePosition(x: 10, y: 5)
+    let controller = drawingRunReadySnapshot(position: current, xFeed: 400)
+    func facts(for interpreter: RunInterpreterSnapshot) -> PlotterDrawingRunExternalFacts {
+      PlotterDrawingRunExternalFacts(environment: .live, interactiveLearningIsComplete: true,
+        plan: plan, paperCoverageIsCurrent: true, displayedFrame: fixture.previewFrame,
+        interpreter: interpreter, penActuationProfile: .initialDefaults, acceptedMovementBounds: bounds)
+    }
+    let harness = await drawingRunHarness(fixture: fixture, facts: facts(for: controller))
+    await harness.interpreter.replaceControllerSnapshot(controller)
+    let synchronized = await harness.runtime.synchronize(environment: .live)
+    guard case .unavailable(let issue) = synchronized.readiness else {
+      Issue.record("Preflight left Draw available for an impossible travel leg")
+      return
+    }
+    #expect(issue.reason == .drawingDeviceAdmissionRefused)
+    #expect(issue.detail.contains("travel feed"))
+    let refused = try drawingRunRefusal(await harness.submit(.init(projection: synchronized.projection, intent: .start)))
+    #expect(refused.reason == .drawingDeviceAdmissionRefused)
+    #expect(refused.detail?.contains("travel feed") == true)
+    #expect(await harness.events.values.isEmpty)
+    #expect(await harness.evidence.archive.incompleteAttempts.isEmpty)
+    #expect(harness.destination.lastTicket == nil)
+
+    // A sufficiently steep diagonal can use the same 500 mm/min feed with
+    // the X component below its 400 mm/min ceiling.
+    let diagonalStart = try MachinePosition(x: 10, y: 15)
+    let diagonalSnapshot = drawingRunReadySnapshot(position: diagonalStart, xFeed: 400)
+    await harness.interpreter.replaceControllerSnapshot(diagonalSnapshot)
+    await harness.facts.replace(facts(for: diagonalSnapshot))
+    let recovered = await harness.runtime.synchronize(environment: .live)
+    #expect(recovered.readiness == .ready)
+    #expect(recovered.planIdentity == synchronized.planIdentity)
+
+    _ = await harness.submit(.init(projection: recovered.projection, intent: .start))
+    let intent = try #require(await harness.evidence.archive.attempts.first?.intent)
+    #expect(intent.context.deviceCapture != nil)
+    #expect(intent.observationPlan?.currentPosition == diagonalStart)
+    let encoded = try JSONEncoder().encode(intent)
+    #expect(try JSONDecoder().decode(DrawingRunIntent.self, from: encoded) == intent)
+    let rejected = try DrawingRunObservationPlan(executionPlan: execution,
+      acceptedMovementBounds: bounds, currentPosition: current)
+    let routeBytes = try JSONEncoder().encode(rejected)
+    var forged = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    forged["observationPlan"] = try JSONSerialization.jsonObject(with: routeBytes)
+    let forgedBytes = try JSONSerialization.data(withJSONObject: forged)
+    #expect(throws: DrawingRunEvidenceError.invalidAttemptContext) {
+      try JSONDecoder().decode(DrawingRunIntent.self, from: forgedBytes)
+    }
+    await harness.destination.close()
+  }
+
+  @Test("A fresh observation pose outside movement bounds cannot capture a baseline")
+  func unsafeObservationAnchorRefusesEffects() async throws {
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    let harness = await drawingRunHarness(fixture: fixture)
+    let bounds = fixture.drawableRegion.bounds
+    let outside = try MachinePosition(x: bounds.minX - 0.0002, y: bounds.minY)
+    await harness.interpreter.reportNextObservationPosition(outside)
+    let ready = await harness.runtime.synchronize(environment: .live)
+    _ = await harness.submit(.init(projection: ready.projection, intent: .start))
+    let events = await harness.events.values
+    #expect(events.contains("normalize"))
+    #expect(!events.contains("travel"))
+    #expect(!events.contains { $0.hasPrefix("capture") || $0 == "execute" })
+    #expect(await harness.interpreter.planRequests.isEmpty)
+    await harness.destination.close()
+  }
+
+  @Test("Native attempt decode rechecks sealed material, wire resolution, budget and fidelity count")
+  func deviceCaptureTamperingRefuses() async throws {
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    let harness = await drawingRunHarness(fixture: fixture)
+    let ready = await harness.runtime.synchronize(environment: .live)
+    let completed = await harness.submit(.init(projection: ready.projection, intent: .start))
+    let intent = try #require(completed.snapshot.terminal?.record.attemptEvidence?.intent)
+    let encoded = try JSONEncoder().encode(intent)
+    #expect(try JSONDecoder().decode(DrawingRunIntent.self, from: encoded) == intent)
+    let original = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    let originalContext = try #require(original["context"] as? [String: Any])
+    let originalCapture = try #require(originalContext["deviceCapture"] as? [String: Any])
+    for changed in ["material", "wireIncrementMM", "budget", "belowStepSegmentCount"] {
+      var envelope = original
+      var context = originalContext
+      var capture = originalCapture
+      var target = try #require(capture["target"] as? [String: Any])
+      switch changed {
+      case "material":
+        var material = try #require(target["material"] as? [String: Any])
+        material["nominalWidthMM"] = 7.0
+        target["material"] = material
+      case "wireIncrementMM": target[changed] = 0.01
+      case "budget":
+        var budget = try #require(target["budget"] as? [String: Any])
+        budget["maximumPoints"] = 1
+        target["budget"] = budget
+      default: capture[changed] = -1
+      }
+      capture["target"] = target
+      context["deviceCapture"] = capture
+      envelope["context"] = context
+      let forged = try JSONSerialization.data(withJSONObject: envelope)
+      #expect(throws: (any Error).self) { try JSONDecoder().decode(DrawingRunIntent.self, from: forged) }
+    }
+
+    var historical = original
+    var historicalContext = originalContext
+    historicalContext.removeValue(forKey: "deviceCapture")
+    historical["context"] = historicalContext
+    let legacy = try JSONDecoder().decode(DrawingRunIntent.self,
+      from: JSONSerialization.data(withJSONObject: historical))
+    #expect(legacy.context.deviceCapture == nil)
+    await harness.destination.close()
+  }
+
   @Test("unresolved terminal construction retains staged geometry instead of a later draft")
   func unresolvedAttemptRetainsStagedPlan() async throws {
     let fixture = try await DrawingRunEpisodeFixtureCache.load()

@@ -88,6 +88,10 @@ public enum DrawingExchangeCodec {
     let nominalPenWidthMillimeters: Double?
     let intendedPhysicalFieldMillimeters: Size2<FieldSpace>?
     let historicalUnits: Historical?
+
+    enum CodingKeys: String, CodingKey {
+      case kind, object, programHash, nominalPenWidthMillimeters, intendedPhysicalFieldMillimeters, historicalUnits
+    }
   }
   struct Historical: Codable { let state: String; let units: String?; let producerReceipt: ExchangeDigest? }
   struct Wire: Codable {
@@ -120,13 +124,13 @@ public enum DrawingExchangeCodec {
     let object = try ExchangeJSON.validate(record)
     guard let profile = object["profile"] as? String else { throw DrawingExchangeError.malformed("Missing profile") }
     guard profile == drawingProfile else { return .opaque(originalJSON: record, profile: profile) }
-    if let representation = object["representation"] as? [String: Any] {
+    if let representation = object["representation"] as? [String: Any], representation["kind"] as? String == strokeProfile {
       for key in ["nominalPenWidthMillimeters", "intendedPhysicalFieldMillimeters", "historicalUnits"] where representation[key] is NSNull {
         throw DrawingExchangeError.malformed("Null optional representation field: \(key)")
       }
-    }
-    if let representation = object["representation"] as? [String: Any], let historical = representation["historicalUnits"] as? [String: Any] {
-      for key in ["units", "producerReceipt"] where historical[key] is NSNull { throw DrawingExchangeError.malformed("Null historical unit claim") }
+      if let historical = representation["historicalUnits"] as? [String: Any] {
+        for key in ["units", "producerReceipt"] where historical[key] is NSNull { throw DrawingExchangeError.malformed("Null historical unit claim") }
+      }
     }
     let wire = try JSONDecoder().decode(Wire.self, from: record)
     try validateClosedReferences(object)
@@ -136,14 +140,29 @@ public enum DrawingExchangeCodec {
     let ref = DrawingRef(issuer: wire.ref.issuer, revision: wire.ref.revision, digest: recordDigest)
     if let expected, ref != expected { throw DrawingExchangeError.digestMismatch("Drawing reference") }
     guard wire.representation.kind == strokeProfile else { return .opaque(originalJSON: record, profile: wire.representation.kind) }
+    let programAsset = try jsonAsset(assetDescriptors[wire.representation.object], digest: wire.representation.object,
+      role: "Stroke program", encoding: strokeProfile)
     let programBytes = try objects.bytes(wire.representation.object, maximum: DrawingExchangeLimits.maximumProgramBytes)
-    guard programBytes.count <= DrawingExchangeLimits.maximumProgramBytes else { throw DrawingExchangeError.limit("Program bytes") }
+    if let programAsset, programAsset.byteLength != UInt64(programBytes.count) {
+      throw DrawingExchangeError.malformed("Stroke program asset length")
+    }
     // Strict JSON preflight uses a separate program-size limit and rejects ambiguous duplicate keys.
     _ = try ExchangeJSON.validate(programBytes, maximumBytes: DrawingExchangeLimits.maximumProgramBytes)
     if case .files(let files, _) = objects { files.counters.update { $0.programJSONDecodeCalls += 1 } }
     let program = try JSONDecoder().decode(DrawingProgram.self, from: programBytes)
     guard wire.representation.programHash == ExchangeDigest(program.contentHash) else { throw DrawingExchangeError.digestMismatch("Program semantic hash") }
     let receiptBytes = try objects.bytes(wire.producer.record)
+    if let receiptAsset = try jsonAsset(assetDescriptors[wire.producer.record], digest: wire.producer.record, role: "Drawing producer") {
+      guard receiptAsset.byteLength == UInt64(receiptBytes.count) else {
+        throw DrawingExchangeError.malformed("Drawing producer asset length")
+      }
+      if receiptAsset.encoding != "utf8-json" {
+        let json = try ExchangeJSON.validate(receiptBytes)
+        guard exchangeNamespacedID(receiptAsset.encoding), json["profile"] as? String == receiptAsset.encoding else {
+          throw DrawingExchangeError.malformed("Drawing producer asset profile")
+        }
+      }
+    }
     if case .files(let files, _) = objects { files.counters.update { $0.semanticBytesHashed += UInt64(receiptBytes.count) } }
     let receipt = try DrawingProducerReceipt(id: wire.producer.id, version: wire.producer.version, recordJSON: receiptBytes)
     guard receipt.record == wire.producer.record else { throw DrawingExchangeError.digestMismatch("Producer record") }
@@ -249,6 +268,18 @@ public enum DrawingExchangeCodec {
       units: units, reference: ref, capabilities: caps, requiredFeatures: wire.requiredFeatures)
     return .materialized(.init(originalJSON: record, originalProgramJSON: programBytes, drawing: drawing))
   }
+  private static func jsonAsset(_ descriptor: ExchangeAssetDescriptor?, digest: ExchangeDigest, role: String,
+    encoding: String? = nil) throws -> ExchangeAsset? {
+    // Direct record reads may not have an index. Exchange closure admission
+    // requires an indexed, canonical asset at every object edge before decode.
+    guard let descriptor else { return nil }
+    let asset = descriptor.asset
+    guard asset.object == digest, asset.mediaType == "application/json", encoding == nil || asset.encoding == encoding,
+      descriptor.dimensions == nil, descriptor.pixelLayout == nil, descriptor.arrayLayout == nil,
+      descriptor.orientation == nil, descriptor.colorSpace == nil, descriptor.containerType == nil,
+      descriptor.decodedDigest == nil else { throw DrawingExchangeError.malformed(role + " asset descriptor") }
+    return asset
+  }
   public static func freeze(_ drawing: Drawing, identity: ExchangeIdentity, createdAt: Date,
     originalProgramJSON: Data? = nil) throws -> FrozenDrawingRecord {
     guard createdAt.timeIntervalSinceReferenceDate.isFinite else { throw DrawingExchangeError.malformed("New exports require a finite date") }
@@ -304,6 +335,12 @@ public enum DrawingExchangeCodec {
       if let raw = json["tessellation"] {
         tessellation = try JSONDecoder().decode(CurveTessellationPolicy.self, from: JSONSerialization.data(withJSONObject: raw))
       } else { tessellation = .catalogDefault }
+      if let pointCount = try DrawingProgramCatalog.curvePointCount(for: entry, tessellation: tessellation) {
+        guard pointCount <= DrawingExchangeLimits.maximumPoints,
+          program.strokes.count == 1, first.path.points.count == pointCount else {
+          throw DrawingExchangeError.invalidProducer("Catalog tessellation point count")
+        }
+      }
       let expected = try DrawingProgramCatalog.program(for: entry, style: first.style, tessellation: tessellation)
       guard expected == program else { throw DrawingExchangeError.invalidProducer("Catalog geometry does not match its typed claim") }
     }
@@ -324,6 +361,25 @@ public enum DrawingExchangeCodec {
         if let known = link["knownRef"] { try identity(known, digest: true) }
       default: throw DrawingExchangeError.malformed("Unknown source state")
       }
+    }
+  }
+}
+
+extension DrawingExchangeCodec.Representation {
+  init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    kind = try container.decode(String.self, forKey: .kind)
+    object = try container.decode(ExchangeDigest.self, forKey: .object)
+    if kind == DrawingExchangeCodec.strokeProfile {
+      programHash = try container.decode(ExchangeDigest.self, forKey: .programHash)
+      nominalPenWidthMillimeters = try container.decodeIfPresent(Double.self, forKey: .nominalPenWidthMillimeters)
+      intendedPhysicalFieldMillimeters = try container.decodeIfPresent(Size2<FieldSpace>.self, forKey: .intendedPhysicalFieldMillimeters)
+      historicalUnits = try container.decodeIfPresent(DrawingExchangeCodec.Historical.self, forKey: .historicalUnits)
+    } else {
+      programHash = nil
+      nominalPenWidthMillimeters = nil
+      intendedPhysicalFieldMillimeters = nil
+      historicalUnits = nil
     }
   }
 }

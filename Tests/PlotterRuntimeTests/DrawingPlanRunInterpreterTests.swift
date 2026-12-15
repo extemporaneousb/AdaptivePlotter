@@ -55,6 +55,258 @@ struct DrawingPlanRunInterpreterTests {
     #expect(fixture.link.completedWriteCount == exchanges.count)
   }
 
+  @Test("rounded approach cannot translate the serialized stroke outside the drawable boundary",
+    arguments: [false, true], [-1.0, 1.0])
+  func settledApproachContainment(swapAxes: Bool, direction: Double) async throws {
+    func point(_ value: Double) -> (Double, Double) {
+      swapAxes ? (0, direction * value) : (direction * value, 0)
+    }
+
+    for (continuous, bound) in [(false, 10.0248), (false, 10.025), (true, 10.0248), (true, 10.025)] {
+      // The aligned control starts and ends on the exact 0.001-mm wire grid.
+      let start = point(bound - 1)
+      let end = point(bound)
+      let approach = point(8)
+      let settled = point(9.025)
+      let translatedEnd = point(10.025)
+      let base = try drawingPlanRequest([[start, end]], boundary: bound)
+      let profile = base.penActuationProfile
+      let encodedTravel = MachineController.encodeRelativeJog(
+        try travelRequest(from: approach, to: start, request: base))
+      #expect(String(decoding: encodedTravel, as: UTF8.self).contains(
+        "\(swapAxes ? "Y" : "X")\(direction < 0 ? "-" : "")1.025"))
+      var exchanges = drawingPlanProbeExchanges(position: approach)
+      exchanges += penExchanges(.raise, at: approach, profile: profile)
+      exchanges += travelExchanges(try travelRequest(from: approach, to: start, request: base),
+        from: approach, to: settled)
+      // Include the old transmission path in the simulated transcript, then
+      // check exactly where authority stopped. No real motion is involved.
+      exchanges += penExchanges(.lower, at: settled, profile: profile)
+      let refusalWriteCount = exchanges.count - 2
+      let stroke = try strokeRequest(from: start, to: end, request: base)
+      if continuous {
+        exchanges.append(planStatusExchange(settled))
+        exchanges.append(SimulatedCommandExchange(expectedWrite: MachineController.encodeDrawingStroke(stroke),
+          reads: [ScheduledMachineRead(outcome: .bytes(Data("ok\r\n".utf8)))]))
+        exchanges.append(polylineReplyFence())
+        exchanges.append(planStatusExchange(translatedEnd))
+      } else {
+        exchanges += strokeExchanges(stroke, from: settled, to: translatedEnd)
+      }
+      exchanges += penExchanges(.raise, at: translatedEnd, profile: profile)
+
+      let fixture = try await DrawingPlanInterpreterFixture.make(exchanges: exchanges)
+      let request = continuous ? try await continuousPlanRequest(base, interpreter: fixture.interpreter) : base
+      let outcome = await fixture.interpreter.requestDrawingPlan(request)
+      if bound < 10.025 {
+        guard case .refused(let progress, .penLower(.drawingPosition(.outsideDrawableRegion))) = outcome else {
+          Issue.record("Expected settled containment refusal with no Pen Down; got \(outcome)")
+          continue
+        }
+        #expect(progress.submittedSegmentCount == 0)
+        #expect(progress.completedCheckpointIDs.isEmpty)
+        #expect(fixture.link.completedWriteCount == refusalWriteCount)
+        #expect(await fixture.interpreter.snapshot().machine.penState == .up)
+      } else {
+        guard case .completed(let progress, _) = outcome else {
+          Issue.record("Expected completion of the aligned control; got \(outcome)")
+          continue
+        }
+        #expect(progress.completedCheckpointIDs == request.plan.checkpoints.map(\.id))
+        #expect(fixture.link.completedWriteCount == exchanges.count)
+      }
+    }
+  }
+
+  @Test("zero-rounded approach still refuses a settled anchor outside the drawable region")
+  func zeroRoundedApproachOutsideRegion() async throws {
+    let request = try drawingPlanRequest([[(10.0248, 0), (9.0248, 0)]], boundary: 10.0248)
+    let reported = (10.025, 0.0)
+    let motion = try travelRequest(from: reported, to: (10.0248, 0), request: request)
+    #expect(MachineController.encodeRelativeJog(motion).isEmpty)
+    var exchanges = drawingPlanProbeExchanges(position: reported)
+    exchanges += penExchanges(.raise, at: reported, profile: request.penActuationProfile)
+    exchanges.append(planStatusExchange(reported))
+    let fixture = try await DrawingPlanInterpreterFixture.make(exchanges: exchanges)
+    let outcome = await fixture.interpreter.requestDrawingPlan(request)
+    guard case .refused(let progress, .penLower(.drawingPosition(.outsideDrawableRegion))) = outcome else {
+      Issue.record("Expected unsafe anchor to refuse before contact, got \(outcome)")
+      return
+    }
+    #expect(progress.submittedSegmentCount == 0)
+    #expect(fixture.link.completedWriteCount == exchanges.count)
+  }
+
+  @Test("fresh pre-lower status can veto an earlier contained approach",
+    arguments: [9.005, 7.9])
+  func freshPreLowerStatusCanRefuse(x: Double) async throws {
+    let request = try drawingPlanRequest([[(9, 0), (10, 0)]])
+    let approach = (8.0, 0.0)
+    let settled = (9.0, 0.0)
+    let drifted = (x, 0.0)
+    let profile = request.penActuationProfile
+    var exchanges = drawingPlanProbeExchanges(position: approach)
+    exchanges += penExchanges(.raise, at: approach, profile: profile)
+    exchanges += travelExchanges(try travelRequest(from: approach, to: settled, request: request),
+      from: approach, to: settled)
+    exchanges.append(planStatusExchange(drifted))
+    let fixture = try await DrawingPlanInterpreterFixture.make(exchanges: exchanges)
+    let outcome = await fixture.interpreter.requestDrawingPlan(request)
+    guard case .refused(let progress, .penLower(.drawingPosition(let refusal))) = outcome else {
+      Issue.record("Expected a refusal before lowering using the new Idle sample, got \(outcome)")
+      return
+    }
+    let reported = try MachinePosition(x: x, y: 0)
+    let expected = try MachinePosition(x: 9, y: 0)
+    #expect(refusal == (x > 9 ? .outsideDrawableRegion(reported: reported)
+      : .outsideArrivalTolerance(expected: expected, reported: reported)))
+    #expect(fixture.link.completedWriteCount == exchanges.count)
+    #expect(progress.submittedSegmentCount == 0)
+    #expect(await fixture.interpreter.snapshot().machine.penState == .up)
+  }
+
+  @Test("post-lower drift vetoes an unsafe intermediate vertex in either motion mode",
+    arguments: [false, true])
+  func driftAfterLowerRefusesDrawing(continuous: Bool) async throws {
+    let base = try drawingPlanRequest([[(9, 0), (10, 0), (9, 0)]])
+    let start = (9.0, 0.0)
+    let drifted = (9.005, 0.0)
+    let profile = base.penActuationProfile
+    var exchanges = drawingPlanProbeExchanges(position: start)
+    exchanges += penExchanges(.raise, at: start, profile: profile)
+    exchanges += penExchanges(.lower, at: start, profile: profile)
+    exchanges.append(planStatusExchange(drifted))
+    exchanges += penExchanges(.raise, at: drifted, profile: profile)
+    let fixture = try await DrawingPlanInterpreterFixture.make(exchanges: exchanges)
+    let request = continuous ? try await continuousPlanRequest(base, interpreter: fixture.interpreter) : base
+    let outcome = await fixture.interpreter.requestDrawingPlan(request)
+    guard case .possibleInk(let progress, .strokeRefused(.drawingPosition(.outsideDrawableRegion)),
+      .commandedAndSettled(command: .raise, commandedState: .up)) = outcome else {
+      Issue.record("Expected possible ink with settled Pen Up; got \(outcome)")
+      return
+    }
+    #expect(fixture.link.completedWriteCount == exchanges.count)
+    #expect(progress.acknowledgedSegmentCount == (continuous ? 0 : nil))
+    #expect(progress.controllerCompletedSegmentCount == 0)
+    #expect(progress.completedCheckpointIDs.isEmpty)
+  }
+
+  @Test("pen-up approach uses movement bounds and refuses its rounded out-of-bounds endpoint",
+    arguments: [9.0248, 9.025])
+  func roundedTravelUsesMovementBounds(maximumX: Double) async throws {
+    let region = try DrawableMachineRegion(bounds: .init(minX: 8.5, minY: -1, maxX: 9.1, maxY: 1))
+    let movement = try AxisAlignedBounds<MachineSpace>(minX: 7, minY: -2, maxX: maximumX, maxY: 2)
+    let start = (9.0248, 0.0)
+    let end = (9.0108, 0.0)
+    let approach = (8.0, 0.0)
+    let settled = (9.025, 0.0)
+    let request = try drawingPlanRequest([[start, end]], region: region, movementBounds: movement)
+    let profile = request.penActuationProfile
+    #expect(!region.contains(try Point2(x: approach.0, y: approach.1)))
+    var exchanges = drawingPlanProbeExchanges(position: approach)
+    exchanges += penExchanges(.raise, at: approach, profile: profile)
+    if maximumX < settled.0 {
+      exchanges.append(planStatusExchange(approach))
+    } else {
+      exchanges += travelExchanges(try travelRequest(from: approach, to: start, request: request),
+        from: approach, to: settled)
+      exchanges += penExchanges(.lower, at: settled, profile: profile)
+      exchanges += strokeExchanges(try strokeRequest(from: start, to: end, request: request),
+        from: settled, to: (9.011, 0))
+      exchanges += penExchanges(.raise, at: (9.011, 0), profile: profile)
+    }
+
+    let fixture = try await DrawingPlanInterpreterFixture.make(exchanges: exchanges)
+    let outcome = await fixture.interpreter.requestDrawingPlan(request)
+    if maximumX < settled.0 {
+      guard case .refused(let progress, .travel(.outsideAcceptedMovementBounds)) = outcome else {
+        Issue.record("Expected rounded approach to be refused before travel, got \(outcome)")
+        return
+      }
+      #expect(progress.submittedSegmentCount == 0)
+      #expect(await fixture.interpreter.snapshot().machine.penState == .up)
+    } else {
+      guard case .completed = outcome else {
+        Issue.record("Safe pen-up travel from outside the drawable region should complete, got \(outcome)")
+        return
+      }
+    }
+    #expect(fixture.link.completedWriteCount == exchanges.count)
+  }
+
+  @Test("stale pre-lower status cannot reuse a separately settled Idle report")
+  func predatingStatusRefusesBeforeLowering() async throws {
+    let start = (9.0, 0.0)
+    let request = try drawingPlanRequest([[start, (10, 0)]])
+    var exchanges = drawingPlanProbeExchanges(position: start)
+    exchanges += penExchanges(.raise, at: start, profile: request.penActuationProfile)
+    exchanges.append(planStatusExchange(start))
+    let clock = DeterministicRuntimeClock()
+    try await clock.sleep(nanoseconds: 10)
+    let link = SimulatedGRBLLink(exchanges: exchanges, clock: clock)
+    let wrapped = PredatedDrawingStatusLink(base: link, staleAtWriteCount: exchanges.count)
+    let interpreter = try await readyDrawingPlanInterpreter(link: wrapped, clock: clock)
+    let outcome = await interpreter.requestDrawingPlan(request)
+    guard case .refused(let progress, .penLower(.freshStatusUnavailable(let detail))) = outcome else {
+      Issue.record("Expected the predated sample to refuse lowering, got \(outcome)")
+      return
+    }
+    #expect(detail.contains("predates"))
+    #expect(progress.submittedSegmentCount == 0)
+    #expect(link.completedWriteCount == exchanges.count)
+  }
+
+  @Test("a clean Idle cannot mask a relevant limit status in the same pre-command receipt",
+    arguments: [false, true])
+  func mixedStatusReceiptRefuses(travel: Bool) async throws {
+    let movement = try AxisAlignedBounds<MachineSpace>(minX: -12, minY: -12, maxX: 12, maxY: 12)
+    let start = (9.0, 0.0)
+    let approach = travel ? (8.0, 0.0) : start
+    let request = try drawingPlanRequest([[start, (10, 0)]], movementBounds: movement)
+    var exchanges = drawingPlanProbeExchanges(position: approach)
+    exchanges += penExchanges(.raise, at: approach, profile: request.penActuationProfile)
+    let reports = "<Idle|MPos:\(approach.0),0,0|Pn:X>\r\n<Idle|MPos:\(approach.0),0,0>\r\n"
+    exchanges.append(SimulatedCommandExchange(expectedWrite: PassiveQuery.status.wireBytes,
+      reads: [ScheduledMachineRead(outcome: .bytes(Data(reports.utf8)))]))
+    let fixture = try await DrawingPlanInterpreterFixture.make(exchanges: exchanges)
+    let outcome = await fixture.interpreter.requestDrawingPlan(request)
+    switch (travel, outcome) {
+    case (true, .refused(let progress, .travel(.freshStatusUnavailable(let detail)))),
+        (false, .refused(let progress, .penLower(.freshStatusUnavailable(let detail)))):
+      #expect(detail.contains("multiple status reports"))
+      #expect(progress.submittedSegmentCount == 0)
+    default:
+      Issue.record("Expected refusal before the protected physical command, got \(outcome)")
+    }
+    #expect(fixture.link.completedWriteCount == exchanges.count)
+    #expect(await fixture.interpreter.snapshot().machine.motionGuardState == .inactive)
+  }
+
+  @Test("later isolated dispatch rechecks the remaining path against fresh position")
+  func laterDispatchRequiresContainedSuffix() async throws {
+    let start = (8.0, 0.0)
+    let joint = (9.0, 0.0)
+    let drifted = (9.005, 0.0)
+    let request = try drawingPlanRequest([[start, joint, (10, 0)]])
+    var exchanges = drawingPlanProbeExchanges(position: start)
+    exchanges += penExchanges(.raise, at: start, profile: request.penActuationProfile)
+    exchanges += penExchanges(.lower, at: start, profile: request.penActuationProfile)
+    exchanges += strokeExchanges(try strokeRequest(from: start, to: joint, request: request),
+      from: start, to: joint)
+    exchanges.append(planStatusExchange(drifted))
+    exchanges += penExchanges(.raise, at: drifted, profile: request.penActuationProfile)
+    let fixture = try await DrawingPlanInterpreterFixture.make(exchanges: exchanges)
+    let outcome = await fixture.interpreter.requestDrawingPlan(request)
+    guard case .possibleInk(let progress, .strokeRefused(.drawingPosition(.outsideDrawableRegion)),
+      .commandedAndSettled(command: .raise, commandedState: .up)) = outcome else {
+      Issue.record("Expected later dispatch to refuse the translated suffix, got \(outcome)")
+      return
+    }
+    #expect(progress.controllerCompletedSegmentCount == 1)
+    #expect(progress.completedCheckpointIDs.isEmpty)
+    #expect(fixture.link.completedWriteCount == exchanges.count)
+  }
+
   @Test("interior sub-wire geometry coalesces without aborting or changing the immutable plan")
   func interiorSubWireSegment() async throws {
     let request = try drawingPlanRequest([[
@@ -633,6 +885,23 @@ private struct DrawingPlanInterpreterFixture {
   }
 }
 
+private struct PredatedDrawingStatusLink: MachineLink {
+  let base: SimulatedGRBLLink
+  let staleAtWriteCount: Int
+  var descriptor: MachineLinkDescriptor { base.descriptor }
+  func open() async throws -> MachineLinkOpenReceipt { try await base.open() }
+  func close() async throws { try await base.close() }
+  func discardPendingInput() async throws -> MachineLinkDiscardReceipt { try await base.discardPendingInput() }
+  func write(_ bytes: Data) async throws -> MachineLinkWriteReceipt { try await base.write(bytes) }
+  func read(maximumBytes: Int, timeoutNanoseconds: UInt64) async throws -> MachineLinkReadReceipt {
+    let receipt = try await base.read(maximumBytes: maximumBytes, timeoutNanoseconds: timeoutNanoseconds)
+    if base.completedWriteCount == staleAtWriteCount {
+      return MachineLinkReadReceipt(bytes: receipt.bytes, receivedAtMonotonicNanoseconds: 0)
+    }
+    return receipt
+  }
+}
+
 private func readyDrawingPlanInterpreter(
   link: any MachineLink,
   clock: DeterministicRuntimeClock
@@ -651,7 +920,8 @@ private func readyDrawingPlanInterpreter(
 }
 
 private func drawingPlanRequest(
-  _ strokePoints: [[(Double, Double)]], boundary: Double = 10, region: DrawableMachineRegion? = nil
+  _ strokePoints: [[(Double, Double)]], boundary: Double = 10, region: DrawableMachineRegion? = nil,
+  movementBounds: AxisAlignedBounds<MachineSpace>? = nil
 ) throws -> DrawingPlanRequest {
   let programHash = try planDigest(1)
   let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
@@ -702,7 +972,8 @@ private func drawingPlanRequest(
     plan: plan,
     travelFeedMMPerMinute: 120,
     drawingFeedMMPerMinute: 60,
-    penActuationProfile: .initialDefaults
+    penActuationProfile: .initialDefaults,
+    acceptedMovementBounds: movementBounds
   )
 }
 

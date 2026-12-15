@@ -103,20 +103,48 @@ public struct DrawingRunAttemptContext: Codable, Hashable, Sendable {
   public let candidate: DrawingRunCandidateReference?
   /// Nil is a historical attempt whose execution policy was not captured.
   public let motionRecipe: DrawingMotionRecipe?
+  public let deviceCapture: DrawingDeviceCapture?
 
   public init(program: DrawingProgram, registration: TipCameraRegistration,
     materialProfile: DrawingMaterialProfileRevision? = nil,
     materialApplicability: DrawingMaterialApplicability? = nil,
     paperStock: String? = nil, drawingFeedMMPerMinute: Double, penActuationProfile: PenActuationProfile,
     paper: PaperRevisionContext, candidate: DrawingRunCandidateReference? = nil,
-    motionRecipe: DrawingMotionRecipe? = nil) throws {
+    motionRecipe: DrawingMotionRecipe? = nil, deviceCapture: DrawingDeviceCapture? = nil) throws {
     self.program = program; self.registration = registration
     self.materialProfile = materialProfile; self.materialApplicability = materialApplicability
     self.paperStock = paperStock
     self.drawingFeedMMPerMinute = drawingFeedMMPerMinute
     self.penActuationProfile = penActuationProfile; self.paper = paper; self.candidate = candidate
     self.motionRecipe = motionRecipe
+    self.deviceCapture = deviceCapture
     try validate()
+  }
+
+  /// Resolve the pen-relative targets from the same material conditions stored
+  /// by ordinary preparation. A stale profile can still supply declared width.
+  public static func targetMaterial(profile: DrawingMaterialProfileRevision?,
+    applicability: DrawingMaterialApplicability?, paperStock: String?, registration: TipCameraRegistration,
+    drawingFeed: Double, pen: PenActuationProfile) -> DrawingTarget.Material {
+    let measurementIsApplicable: Bool
+    if let paperStock, let applicability,
+      let current = try? DrawingMaterialApplicability(registration: registration,
+        paperStock: paperStock, drawingFeedMMPerMinute: drawingFeed, penActuationProfile: pen) {
+      measurementIsApplicable = current == applicability
+    } else {
+      measurementIsApplicable = false
+    }
+    let selected = profile.map {
+      DrawingMaterialGeometryPolicy.selectWidth(profile: $0, measurementIsApplicable: measurementIsApplicable)
+    }
+    let width = selected?.width
+    return DrawingTarget.Material(profileKey: profile?.key, paperStock: paperStock,
+      nominalWidthMM: profile?.nominalWidthMM, widthSource: selected?.source,
+      applicableQualification: selected?.qualification, applicableDepositedWidth: selected?.depositedWidth,
+      measurementEvidenceID: selected?.measurementEvidenceID,
+      minimumUsefulLengthMM: width.map(DrawingMaterialGeometryPolicy.minimumUsefulLength(width:)),
+      minimumClearGapMM: width.map(DrawingMaterialGeometryPolicy.minimumClearGap(width:)),
+      minimumCenterlineSpacingMM: width.map(DrawingMaterialGeometryPolicy.minimumCenterlineSpacing(width:)))
   }
 
   public static func materialContextHash(profile: DrawingMaterialProfileRevision,
@@ -179,11 +207,29 @@ public struct DrawingRunIntentBody: Codable, Hashable, Sendable {
   public let recordedAt: RuntimeTimestamp
   public init(requestID: UUID, plan: ExecutionPlanRevision, placementID: UUID,
     role: BorderValidationEvidenceRole, context: DrawingRunAttemptContext,
-    observationPlan: DrawingRunObservationPlan? = nil, recordedAt: RuntimeTimestamp) throws {
+    observationPlan: DrawingRunObservationPlan? = nil, recordedAt: RuntimeTimestamp,
+    devicePreparation: DrawingDevicePreparation? = nil) throws {
     self.requestID = requestID; self.plan = plan; self.placementID = placementID
     self.role = role; self.context = context; self.observationPlan = observationPlan; self.recordedAt = recordedAt
     try validate()
+    try validateDeviceCapture(prepared: devicePreparation)
   }
+
+  private enum CodingKeys: String, CodingKey {
+    case requestID, plan, placementID, role, context, observationPlan, recordedAt
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    try self.init(requestID: values.decode(UUID.self, forKey: .requestID),
+      plan: values.decode(ExecutionPlanRevision.self, forKey: .plan),
+      placementID: values.decode(UUID.self, forKey: .placementID),
+      role: values.decode(BorderValidationEvidenceRole.self, forKey: .role),
+      context: values.decode(DrawingRunAttemptContext.self, forKey: .context),
+      observationPlan: values.decodeIfPresent(DrawingRunObservationPlan.self, forKey: .observationPlan),
+      recordedAt: values.decode(RuntimeTimestamp.self, forKey: .recordedAt))
+  }
+
   func validate() throws {
     try context.validate()
     if let recipe = context.motionRecipe {
@@ -217,6 +263,36 @@ public struct DrawingRunIntentBody: Codable, Hashable, Sendable {
       plan.provenance.registrationRevisionID.rawValue == context.registration.acceptedRevisionID.rawValue,
       plan.provenance.registrationContentHash.description
         == (try DrawingMaterialApplicability.registrationHash(context.registration)) else {
+      throw DrawingRunEvidenceError.invalidAttemptContext
+    }
+  }
+
+  /// Verify the immutable evidence once at the constructor or decoder. The
+  /// ordinary owner can use the exact schedule it already proved for this plan.
+  private func validateDeviceCapture(prepared: DrawingDevicePreparation?) throws {
+    guard let device = context.deviceCapture else {
+      guard prepared == nil else { throw DrawingRunEvidenceError.invalidAttemptContext }
+      return
+    }
+    let material = DrawingRunAttemptContext.targetMaterial(profile: context.materialProfile,
+      applicability: context.materialApplicability, paperStock: context.paperStock, registration: context.registration,
+      drawingFeed: context.drawingFeedMMPerMinute, pen: context.penActuationProfile)
+    guard let recipe = context.motionRecipe, let observationPlan, device.planHash == plan.contentHash,
+      device.target.field == context.program.fieldExtent, device.target.material == material,
+      device.target.acceptedMovementBounds == observationPlan.acceptedMovementBounds,
+      device.capability.observedAt.monotonicNanoseconds <= recordedAt.monotonicNanoseconds else {
+      throw DrawingRunEvidenceError.invalidAttemptContext
+    }
+    if let prepared {
+      guard prepared.capture == device, prepared.motionRecipe == recipe else {
+        throw DrawingRunEvidenceError.invalidAttemptContext
+      }
+    }
+    do {
+      let proof = try prepared ?? DrawingDevicePreparation(plan: plan, recipe: recipe, capture: device,
+        requiresCurrentPolicy: false)
+      try proof.validateNominalTravel(observationPlan)
+    } catch {
       throw DrawingRunEvidenceError.invalidAttemptContext
     }
   }

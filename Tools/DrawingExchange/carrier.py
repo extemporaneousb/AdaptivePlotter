@@ -23,7 +23,7 @@ class Limits:
     entries: int = 100000
     total_bytes: int = 128 * 1024**3
     file_bytes: int = 32 * 1024**3
-    record_bytes: int = 8 * 1024**2
+    record_bytes: int = reader.RECORD_BYTES
     tag_bytes: int = 32 * 1024**2
     expansion_ratio: int = 10000
     chunk_bytes: int = 1024 * 1024
@@ -49,6 +49,8 @@ class FileBackedStore:
         self.root, self.inventory, self.limits = Path(root), inventory, limits
         self.objects = {}
         self.materialized_objects=set();self.materialized_bytes=0
+        self.materialization_work_bytes = 0
+        self.selected_paths = set()
         self.root_fingerprint=fingerprint(os.stat(self.root,follow_symlinks=False))
         self.fingerprints = {p:fingerprint(os.stat(self.root/p,follow_symlinks=False)) for p in inventory}
         for path, (digest, size) in inventory.items():
@@ -60,7 +62,9 @@ class FileBackedStore:
         return self.objects[digest][1]
     def open_object(self, digest):
         self.object_size(digest)
-        path, _ = self.objects[digest]
+        return self._open_path(self.objects[digest][0])
+
+    def _open_path(self, path):
         directory=os.open(self.root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
         try:
             reader.require(os.fstat(directory).st_ino==self.root_fingerprint[1] and os.fstat(directory).st_dev==self.root_fingerprint[0],'staging root changed')
@@ -71,8 +75,10 @@ class FileBackedStore:
             fd=os.open(parts[-1],os.O_RDONLY|os.O_NOFOLLOW,dir_fd=directory)
         finally:os.close(directory)
         s = os.fstat(fd)
-        if not (stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_size == self.objects[digest][1] and fingerprint(s)==self.fingerprints[path]):
+        if not (stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_size == self.inventory[path][1]
+                and fingerprint(s)==self.fingerprints[path]):
             os.close(fd); raise ValueError('staged object changed')
+        self.selected_paths.add(path)
         return os.fdopen(fd, 'rb')
     def read_object(self, digest, maximum=None):
         size = self.object_size(digest)
@@ -81,8 +87,13 @@ class FileBackedStore:
         if digest not in self.materialized_objects:
             reader.require(size <= self.limits.materialized_bytes-self.materialized_bytes,'package materialization budget')
             self.materialized_objects.add(digest);self.materialized_bytes+=size
+        # Nested closures can revisit records. Bound actual reads independently
+        # of the distinct-byte limit, without charging cached program views.
+        work_limit = 4 * self.limits.materialized_bytes
+        reader.require(size <= work_limit - self.materialization_work_bytes, 'package materialization work budget')
+        self.materialization_work_bytes += size
         with self.open_object(digest) as f:
-            before=fingerprint(os.fstat(f.fileno()));raw = f.read(maximum+1)
+            before=fingerprint(os.fstat(f.fileno()));raw = f.read(size+1)
             reader.require(fingerprint(os.fstat(f.fileno()))==before,'staged object changed while reading')
         reader.require(len(raw) == size, 'staged object changed')
         return raw
@@ -91,6 +102,14 @@ class FileBackedStore:
         suffix={"drawings":"drawing.json","inputs":"input.json","photos":"photo.json"}[kind]
         path=f"data/{kind}/{ref['issuer']}/{ref['revision']}/{suffix}"
         reader.require(path in self.inventory and self.inventory[path][0]==ref['digest'],'typed record path/hash')
+        with self._open_path(path):
+            pass
+
+    def revalidate_selected(self):
+        # Recheck dependencies reached before a cached admission was reused.
+        for path in sorted(self.selected_paths):
+            with self._open_path(path):
+                pass
     def validate_media(self, descriptor, dimensions=None):
         encoding=descriptor['encoding']; media=descriptor['mediaType']
         if encoding not in ('png','jpeg','jpg'): return False
@@ -343,12 +362,14 @@ def import_carrier(source, staging_parent, *, limits=Limits(), cancelled=None, f
             if path.startswith('data/objects/sha256/'):
                 reader.require(path=='data/objects/sha256/'+digest and digest in descriptors,'unlisted/misnamed object')
         drawing_results={}
+        drawing_reads = reader.DrawingReads(store, descriptors)
         for ref in index['roots']:
             identity=tuple(ref[k] for k in ('issuer','revision','digest'))
-            if identity not in drawing_results:drawing_results[identity]=reader.drawing(store,ref,asset_descriptors=descriptors)
+            if identity not in drawing_results:
+                drawing_results[identity]=drawing_reads.read(ref).value.copy()
         drawings=list(drawing_results.values())
         # Closure validator covers all indexed records, including opaque evidence.
-        native_inspections = validate_closure(store,index,descriptors,unsupported)
+        native_inspections = validate_closure(store,index,descriptors,unsupported,drawing_reads)
         if exchange_blocked:
             for result in drawings:
                 result["blocked"]=True
@@ -448,10 +469,12 @@ def envelope_shape(kind,value,unsupported):
         reader.timestamp(value['includedAsOf']);array(value['entries'])
         fields(value['frontiers'],('planned','commanded','controllerCompleted','inkVerified'))
 
-def validate_closure(store,index,descriptors,unsupported):
-    """Independent envelope/link admission; native evidence remains unsupported."""
+def validate_closure(store,index,descriptors,unsupported,drawing_reads=None):
+    """Independent envelope/link admission and bounded inspection of native bindings."""
     envelope_shape('index',index,unsupported)
-    identities={}; visited=set(); jobs={}; requests={}; attempts={}; used=set();admitted_paths=set();validated_drawings=set();native_inspections=[]
+    if drawing_reads is None:
+        drawing_reads = reader.DrawingReads(store, descriptors)
+    identities={}; visited=set(); jobs={}; requests={}; attempts={}; used=set();admitted_paths=set();native_inspections=[]
     profiles={'drawing':'drawing','photo':'photo','input':'image-input','assessment':'assessment',
               'ranking-capsule':'feature-ranking','attempt':'plot-attempt','job':'plot-job-receipt'}
     def key(ref): return tuple(ref[k] for k in ('issuer','revision','digest'))
@@ -489,7 +512,8 @@ def validate_closure(store,index,descriptors,unsupported):
         reader.require(path in store.inventory and store.inventory[path][0]==d,'missing/wrong typed path or digest')
         reader.require(identity not in identities or identities[identity]==(kind,d),'identity/type divergence')
         identities[identity]=(kind,d);used.add(d);admitted_paths.add(path)
-        value=reader.parse(store.read_object(d,store.limits.record_bytes))
+        admitted = drawing_reads.read(ref) if kind == 'drawing' else None
+        value = admitted.envelope if admitted else reader.parse(store.read_object(d,store.limits.record_bytes))
         fields(value,('profile',));text(value['profile'])
         if (kind,d) in visited: return value
         visited.add((kind,d))
@@ -503,9 +527,17 @@ def validate_closure(store,index,descriptors,unsupported):
         unsupported.extend(reader.features(value,()))
         if kind not in ('job','attempt'): reader.require(value['ref']=={k:ref[k] for k in ('issuer','revision')},'record identity')
         if kind=='drawing':
-            if d not in validated_drawings:
-                reader.drawing(store,ref,asset_descriptors=descriptors);validated_drawings.add(d)
-            digest(value['representation']['object']); digest(value['producer']['record'])
+            if admitted.value.get('opaque'):
+                unsupported.append('unsupported drawing representation')
+                producer = value['producer']['record']
+                reader.require(producer in descriptors,'undeclared producer receipt')
+                maximum = min(store.limits.record_bytes,reader.RECORD_BYTES)
+                fields(reader.parse(store.read_object(producer,maximum),maximum),())
+            # Drawing admission validates known program bytes at the program
+            # limit. A future representation only gets closure/asset checks.
+            for object_id in (value['representation']['object'], value['producer']['record']):
+                reader.require(object_id in descriptors,'undeclared drawing asset')
+                asset(descriptors[object_id])
             for name,child_kind in (('parent','drawing'),('input','input')):
                 link=value[name];state=reader.declaration(link)
                 if state=='present': typed(link['ref'],child_kind)
@@ -549,7 +581,7 @@ def validate_closure(store,index,descriptors,unsupported):
             if 'plan' in value:asset(value['plan'])
             for a in value['assessments']:typed(a,'assessment')
             attempts[(ref['archive'],ref['run'],ref['sequence'])]=(d,value)
-            inspection = native.inspect_attempt(store, value, receipt, descriptors, coverage)
+            inspection = native.inspect_attempt(store, value, receipt, descriptors, coverage, drawing_reads.program_reads)
             if inspection is None:
                 unsupported.append('native intent/coverage/frontier semantics unsupported')
             else:
@@ -673,6 +705,7 @@ def validate_closure(store,index,descriptors,unsupported):
             reader.require(set(prior['originalMedia'])<=set(row['originalMedia']),'native cumulative media reverted')
         prior_native[key]=row
     unsupported[:]=sorted(set(unsupported))
+    store.revalidate_selected()
     return sorted(native_inspections, key=lambda row: (row['archive'], row['run'], row['sequence']))
 
 def validate_coverage(value,asset,unsupported,assessment):

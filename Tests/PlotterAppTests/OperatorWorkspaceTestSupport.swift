@@ -2252,6 +2252,18 @@ actor ClosurePlotterMachineSession: PlotterMachineSession {
   func reconcilePenActuationProfile(_ profile: PenActuationProfile) async -> Bool {
     await reconcilePenProfileAction(profile)
   }
+  func beginDrawingPreparationPenUp(_ profile: PenActuationProfile, device: DrawingDeviceCapture) async -> PenActuationAdmission {
+    guard device.capability.isCurrent(await snapshot()?.machine) else {
+      return .rejected(.refused(.drawingDeviceConfigurationChanged))
+    }
+    return await beginPenActuation(.raise, profile: profile)
+  }
+
+  func freshDrawingObservationPosition(capability: DrawingDeviceCapabilities) async -> MachinePosition? {
+    guard let machine = await snapshot()?.machine, capability.isCurrent(machine) else { return nil }
+    return machine.position
+  }
+
   func beginRelativeJog(_ request: RelativeJogRequest) async -> RelativeJogAdmission {
     await jogAction(request)
   }
@@ -2324,6 +2336,8 @@ actor LowerMachineSessionFixture {
   private var moving = false
   private var activePenCommand: PenCommand?
   private var transportIsAvailable = true
+  private var controllerSessionID = UUID()
+  private var lastProbe: PassiveProbeResult?
   private var cancelPending = false
   private var pendingCancelIntent: JogCancelIntent?
   private var continuation: CheckedContinuation<MotionOutcome, Never>?
@@ -2400,6 +2414,10 @@ actor LowerMachineSessionFixture {
   }
 
   func reportTransportAvailability(_ available: Bool) {
+    if !available && transportIsAvailable {
+      controllerSessionID = UUID()
+      lastProbe = nil
+    }
     transportIsAvailable = available
   }
 
@@ -2436,7 +2454,7 @@ actor LowerMachineSessionFixture {
           : reportsActivePenConnection && activePenCommand != nil ? .actuatingPen
           : moving && (activeBoundaryRequest == nil || reportsBoundaryMoving) ? .moving : .connected,
         link: descriptor,
-        lastProbe: nil,
+        lastProbe: lastProbe,
         blockers: [],
         controllerState: moving && (activeBoundaryRequest == nil || reportsBoundaryMoving)
           ? .jog : .idle,
@@ -2448,13 +2466,14 @@ actor LowerMachineSessionFixture {
         lastDrawingStrokeOutcome: lastDrawing,
         lastPenOutcome: lastPen,
         lastJogCancelOutcome: lastCancel,
-        controllerAxisFeedLimits: feedLimits
+        controllerAxisFeedLimits: feedLimits,
+        drawingDeviceCapabilities: DrawingDeviceCapabilities(link: descriptor, sessionID: controllerSessionID, probe: lastProbe)
       ),
       lastMotionOutcome: lastMotion,
       lastDrawingStrokeOutcome: lastDrawing,
       drawingPlanProgress: drawingPlanProgress,
       lastPenOutcome: lastPen,
-      lastProbe: nil,
+      lastProbe: lastProbe,
       lastJogCancelOutcome: lastCancel
     )
   }
@@ -2472,10 +2491,10 @@ actor LowerMachineSessionFixture {
         .status,
         [String(format: "<Idle|MPos:%.3f,%.3f,0.000>", position.point.x, position.point.y)]
       ),
-      (.configuration, ["$100=80.000", "$101=80.000", "$110=900.000"]),
+      (.configuration, ["$100=80.000", "$101=80.000", "$110=900.000", "$111=900.000"]),
       (.coordinateOffsets, ["[G54:0.000,0.000,0.000]", "[G92:0.000,0.000,0.000]"]),
     ]
-    return PassiveProbeResult(
+    let result = PassiveProbeResult(
       link: descriptor,
       startedAt: RuntimeTimestamp(monotonicNanoseconds: 1),
       completedAt: RuntimeTimestamp(monotonicNanoseconds: 2),
@@ -2492,6 +2511,8 @@ actor LowerMachineSessionFixture {
       },
       blockers: []
     )
+    lastProbe = result
+    return result
   }
 
   func performRelativeMotion(_ request: RelativeJogRequest) async -> MotionOutcome {

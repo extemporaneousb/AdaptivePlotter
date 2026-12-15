@@ -1894,12 +1894,12 @@ Navigation supersedes stale rendering and automatic playback.
 
 A new population uses one opaque pen and a single field-space width. Review and
 retention require compatible, nondegenerate geometry. Historical unverified
-pools remain available for inspection and reframing. For population Drawing
-provenance the physical run owner checks exact serialized geometry at approved
-scale against the connected runtime's captured axis configuration. It refuses
-missing resolution or strokes spanning less than a full motor step on both
-axes. This veto grants no motion authority and implies no physical ink result.
-Nominal paper-space pen width remains optional.
+pools remain available for inspection and reframing. A retained study whose
+members or ancestry fail current material geometry can be reviewed, including
+its existing Drawing links. Continuing the study requires a separate generation
+from the saved crop. The ordinary drawing preflight applies the same machine
+and material policy to artwork from every producer. Nominal paper-space pen
+width remains optional.
 
 Earlier Flow authoring records keep their original storage semantics.
 A count/byte-bounded RAM hot tier
@@ -2135,6 +2135,40 @@ point is inside that registration's applicability. A plan may use extrapolation
 for diagnostic preview, but its camera/ink result is non-attributable unless all
 evidence points are applicable or a newly validated registration revision
 explicitly expands the applicable region.
+
+An ordinary drawing's Pen-Up travel keeps both ends of each serialized move
+inside accepted movement bounds. This includes baseline, approach, and
+post-drawing observation travel. An observation pose may round inward within
+its arrival tolerance. A skipped observation move still requires an admitted
+Idle position. Before Pen Down, the Idle machine position must satisfy pose
+settlement and keep the full serialized ink centerline inside the drawable
+region and movement bounds. Dispatch repeats the geometry check from its own
+Idle report. An unsafe pose found after Pen Down prevents the move and enters
+the existing possible-ink and Pen-Up recovery path. These checks use controller
+coordinates.
+
+Ordinary drawing preparation checks the final composed wire schedule, including
+a selected frame and the planned Pen-Up travel sequence, before retaining a
+run job or acquiring baseline evidence. The current controller session
+supplies independent X/Y step and feed settings from the most recent completed
+configuration exchange associated with current status. A detected reset
+invalidates that binding until a fresh probe succeeds. Missing readback, a
+stroke spanning less than one full configured step on both axes, or a
+deterministically infeasible movement or feed refuses Start. Substep features in
+an otherwise representable stroke are retained as fidelity diagnostics. The
+same schedule and settings travel from preparation into the lower plan
+operation. A relevant change requires current preparation. Authored reference
+previews remain available while a controller is disconnected or unknown.
+
+Check Detail assesses whole-stroke length and crowded centerlines in placed
+controller coordinates. It uses an applicable deposited-width estimate or
+bound when available, with the declared nominal width as fallback. Near-parallel
+overlap uses a common projection axis, so reversing or exchanging two strokes
+preserves their geometric classification. Crossings and ordinary same-path joins
+are exempt. Retraces remain visible in the report. An interrupted work budget
+marks the report incomplete and the reported issue counts are lower bounds.
+Detail remains an advisory assessment, while the separate device admission
+checks govern Draw.
 
 One planning adapter is the only upper route to that pure planner. It preserves
 deterministic program, placement, and content-addressed plan identity. The
