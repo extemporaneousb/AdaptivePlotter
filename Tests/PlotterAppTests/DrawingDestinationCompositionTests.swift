@@ -6,6 +6,7 @@ import PortraitCore
 import PortraitLibrary
 import PortraitStudioUI
 import PlotterModel
+import PlotterRuntime
 import Testing
 @testable import PlotterApp
 
@@ -32,6 +33,113 @@ import Testing
       await app.shutdown()
     } catch { await app.shutdown(); throw error }
   }
+  enum WidthOrigin: Sendable, CaseIterable { case initialCatalog, selectedCatalog, declaredStroke }
+
+  @Test("Native Draw retains catalog unknown and declared Stroke width through pending, active camera and cold review",
+    arguments: WidthOrigin.allCases)
+  func authoredWidthRemainsExact(_ origin: WidthOrigin) async throws {
+    let declared = origin == .declaredStroke
+    let materials = DrawingMaterialLibrary()
+    let fixture = try await DrawingWorkbenchApplicationFixture.make(drawingMaterials: materials)
+    defer { fixture.stores.remove() }
+    let app = fixture.application, library = app.receivedDrawings.sketches.library
+    let gate = DestinationArtifactGate()
+    defer { gate.release() }
+    do {
+      let nominalWidth: Double?
+      if declared {
+        let style = app.drawingStrokeStyle
+        let document = try StrokeText.parse(Data(StrokeAuthoring.example.utf8), id: ProgramID(),
+          source: StrokeAuthoring.source, style: style)
+        let drawing = try Drawing(program: StrokeCompiler.compile(document), input: .none, parent: .none,
+          producer: .init(id: "example.declared-strokes", version: "1", recordJSON: Data("{}".utf8)),
+          units: DrawingUnits(nominalPenWidthMM: style.nominalLineWidth))
+        let retained = try await app.receivedDrawings.sketches.retain(drawing, reason: "declared-width-fixture")
+        try #require(await app.projectDrawing(retained) == nil)
+        #expect(app.receivedDrawings.projectedDrawing?.reference == retained.reference)
+        #expect(app.receivedDrawings.projectedDrawing?.units.nominalPenWidthMM == style.nominalLineWidth)
+        nominalWidth = style.nominalLineWidth
+      } else {
+        if origin == .selectedCatalog {
+          try await fixture.submit(.selectCatalogItem(.metricSquare40))
+          let retained = try #require(app.receivedDrawings.projectedDrawing)
+          #expect(retained.units.nominalPenWidthMM == nil)
+        } else {
+          #expect(app.receivedDrawings.projectedDrawing == nil)
+        }
+        if !app.drawingTargetIsVisible { try await fixture.submit(.showTarget) }
+        #expect(app.drawingDraftSnapshot.authoredProgram?.source.kind == "built-in-vector-catalog")
+        nominalWidth = nil
+      }
+      let source: DrawingStrokeAppearance.Source = declared ? .nominal : .unknown
+      let widthLabel = declared ? "Nominal stroke widths" : DrawingStrokeAppearance.Source.unknown.label
+      func matches(_ appearance: DrawingStrokeAppearance) -> Bool {
+        appearance.source == source && appearance.widthMM == nominalWidth
+      }
+      try await fixture.submit(.fitInDrawableRegion)
+      try await fixture.submit(.assertPaperCoverage)
+      try await waitUntil { app.drawingRunSnapshot?.readiness == .ready }
+      #expect(materials.activeRecord == nil)
+      let plan = try #require(app.drawingDraftSnapshot.plan)
+      let viewport = CGSize(width: 440, height: 320)
+      func verifyPreview() throws {
+        let presentation = app.drawingStudioPresentation
+        let preview = try #require(presentation.drawingPreview)
+        #expect(preview.plan == plan)
+        #expect(preview.materialStatus == widthLabel)
+        let geometry = try #require(preview.plane.geometry(in: viewport))
+        #expect(!geometry.viewport.lines.isEmpty)
+        #expect(geometry.viewport.lines.allSatisfy { matches($0.appearance) && ($0.projectedWidth != nil) == declared })
+        let camera = try #require(presentation.canvas.targetPreview)
+        #expect(camera.executionPlanContentHash == plan.revisionID.description)
+        let optics = try #require(camera.renderGeometry)
+        #expect(!optics.paths.isEmpty)
+        #expect(optics.paths.allSatisfy { matches($0.appearance) && ($0.width != nil) == declared })
+      }
+      try verifyPreview()
+      try await library.holdNextDestinationTicketCommit(gate)
+      let request = try #require(app.testPlotterUIProjection().semantic.request(matching: .drawingRun(.start)))
+      let submitted = Task { await app.submitPlotterUIRequest(request) }
+      try await gate.waitUntilEntered()
+      try await waitUntil { app.drawingRunSnapshot?.phase == .validating }
+      #expect(app.drawingRunSnapshot?.activeRunID == nil)
+      try verifyPreview()
+      gate.release()
+      await fixture.planGate.waitUntilStarted()
+      #expect(await submitted.value == .accepted(requestID: request.id))
+      try await waitUntil { app.drawingRunSnapshot?.activeRunID != nil }
+      try verifyPreview()
+      await fixture.planGate.release(.cancelled)
+      let terminal = try await issuanceSettled(fixture.runRuntime)
+      let intent = try #require(terminal.terminal?.record.attemptEvidence?.intent)
+      let width = try #require(intent.context.authoredWidth)
+      #expect(width.nominalWidthMM == nominalWidth)
+      let ref = try #require(intent.context.candidate?.authoredDrawing)
+      let drawing = try await library.drawing(ref)
+      #expect(drawing.producer.id == (declared ? "example.declared-strokes" : "adaptiveplotter.builtin"))
+      #expect(drawing.units.nominalPenWidthMM == nominalWidth)
+      await app.shutdown()
+
+      let reopened = DrawingRunEvidenceStore(fileURL: fixture.stores.evidenceStore.fileURL)
+      guard case .loaded(let archive) = await reopened.load() else {
+        Issue.record("Native Run archive did not reopen")
+        return
+      }
+      let record = try #require(archive.records.first { $0.runID == intent.runID })
+      let history = try #require(DrawingReviewGeometry.resolve(record)?.plotPreview)
+      let scheduled = try history.scheduledGeometry()
+      let paths = try #require(scheduled?.paths)
+      #expect(history.plan == plan && history.materialStatus == widthLabel)
+      #expect(!paths.isEmpty && paths.allSatisfy { matches($0.appearance) && $0.width == nominalWidth })
+    } catch {
+      gate.release()
+      await fixture.planGate.release(.cancelled)
+      await library.clearDestinationTicketCommitGate()
+      await app.shutdown()
+      throw error
+    }
+  }
+
   @Test("Cold recovery ignores obsolete reference receipts after a new document selection")
   func recoveryPreservesCurrentReferenceStatus() async throws {
     let fixture = try PlotterApplicationFixture()

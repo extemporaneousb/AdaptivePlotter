@@ -128,7 +128,7 @@ struct PopulationHistoryRegressionTests {
       let raster: PortraitRaster
       let bank: [ArchivedLayer]
       let order: [PopulationArtist]
-      let fieldWidth = 0.4
+      let fieldWidth: Double?
     }
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -159,7 +159,8 @@ struct PopulationHistoryRegressionTests {
       provenance: currentCrop.provenance + "|prior-policy-fixture", analysisSummary: currentCrop.analysisSummary,
       faceBounds: currentCrop.faceBounds, sourceCropExtent: currentCrop.sourceCropExtent,
       analysisGeometry: currentCrop.analysisGeometry, personMask: currentCrop.personMask, faceAnalysis: currentCrop.faceAnalysis)
-    let archived = ArchivedPool(raster: raster, bank: [.init(artist: .flow, marks: marks)], order: [.flow])
+    let archiveBank = [ArchivedLayer(artist: .flow, marks: marks)]
+    let archived = ArchivedPool(raster: raster, bank: archiveBank, order: [.flow], fieldWidth: 0.4)
     let pool = try JSONDecoder().decode(PortraitLinePool.self, from: JSONEncoder().encode(archived))
     let asset = try FlowPortfolioStore.populationAsset(pool)
     let index = try pool.indexed()
@@ -177,9 +178,21 @@ struct PopulationHistoryRegressionTests {
     let sheet = try #require(state.sheet)
     #expect(try sheet.record.index.paths(for: visible) == Array(paths.prefix(2)))
     #expect(try sheet.record.index.paths(for: lazy) == paths)
-    #expect(sheet.paths[visible.id] != nil)
-    #expect(sheet.paths[lazy.id] == nil)
-    #expect(sheet.path(for: lazy) != nil)
+    let visibleProjection = try #require(sheet.geometry(for: visible))
+    let reserveProjection = try #require(sheet.geometry(for: lazy))
+    #expect(reserveProjection.paths.count == paths.count)
+    #expect(reserveProjection.paths.first == visibleProjection.paths.first)
+    #expect(reserveProjection.paths.allSatisfy { $0.appearance.source == .nominal && $0.width == 0.4 })
+    let widthless = ArchivedPool(raster: raster, bank: archiveBank, order: [.flow], fieldWidth: nil)
+    let widthlessPool = try JSONDecoder().decode(PortraitLinePool.self, from: JSONEncoder().encode(widthless))
+    let widthlessAsset = try FlowPortfolioStore.populationAsset(widthlessPool)
+    let widthlessSheet = try PopulationSheet(PopulationRecord(summary: summary, pool: widthlessPool,
+      index: widthlessPool.indexed(), poolDigest: widthlessAsset.descriptor.asset.object,
+      search: search, decisionIDs: [], review: record.review))
+    #expect(widthlessSheet.isReviewOnly)
+    let widthlessProjection = try #require(widthlessSheet.geometry(for: lazy))
+    #expect(widthlessProjection.paths.map(\.points) == reserveProjection.paths.map(\.points))
+    #expect(widthlessProjection.paths.allSatisfy { $0.appearance.source == .unknown && $0.width == nil })
     #expect(throws: PopulationError.self) { try PopulationSheet(sheet.record) }
     #expect(throws: PopulationError.self) { try sheet.record.index.checkedPaths(for: visible) }
     #expect(try sheet.record.index.checkedPaths(for: compatible) == [paths[0]])

@@ -392,6 +392,25 @@ class NativeInspectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'native candidate authored Drawing identity'):
             import_carrier(self.make(change),self.f.stage)
 
+    def test_authored_width_is_bound_to_exact_drawing_units(self):
+        def field(value):
+            def change(body,binding,state,record,snapshot):
+                body['context']['authoredWidth']=value
+                record['attemptEvidence']['intent']['context']['authoredWidth']=value
+            return change
+        accepted=import_carrier(self.make(field({})),self.f.stage)
+        self.assertTrue(accepted.native_inspections)
+        for value, fault in (({'nominalWidthMM':0.5}, 'native authored width differs from Drawing'),
+                             ({'nominalWidthMM':None}, 'finite number'),
+                             ({'nominalWidthMM':0}, 'finite number'),
+                             ({'nominalWidthMM':True}, 'finite number'),
+                             ({'substitute':0.5}, 'native authored width evidence shape'),
+                             (None, 'native authored width evidence shape')):
+            with self.subTest(value=value):
+                self.f.doCleanups();self.f.setUp()
+                with self.assertRaisesRegex(ValueError,fault):
+                    import_carrier(self.make(field(value)),self.f.stage)
+
     def test_self_hashed_other_execution_program_does_not_prove_authored_relation(self):
         self.make(terminal=False)
         index=self.f.index();ref=index['attempts'][0];path=self.f.bag/f"data/attempts/{ref['archive']}/{ref['run']}/1/attempt.json"

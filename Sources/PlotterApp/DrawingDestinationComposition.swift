@@ -212,7 +212,7 @@ import PlotterUI
     let frozen = PlotterDrawingRunPlan(draftRevision: identity.draftRevision, program: plan.program,
       placementID: plan.placementID, plan: plan.plan, evidenceRole: plan.evidenceRole, paperCoverage: plan.paperCoverage,
       registration: plan.registration, candidate: plan.candidate, materialProfile: plan.materialProfile,
-      materialApplicability: plan.materialApplicability, paperStock: plan.paperStock)
+      materialApplicability: plan.materialApplicability, paperStock: plan.paperStock, frameStrokeIDs: plan.frameStrokeIDs)
     return .init(environment: current.environment, interactiveLearningIsComplete: current.interactiveLearningIsComplete,
       plan: frozen, paperCoverageIsCurrent: current.paperCoverageIsCurrent, displayedFrame: current.displayedFrame,
       interpreter: current.interpreter, penActuationProfile: current.penActuationProfile,
@@ -277,8 +277,9 @@ import PlotterUI
     guard let program = preparation.draft.program, let candidate = drawing.executionReference(for: program) else {
       throw DrawingDestinationRefusal.preparationUnavailable
     }
+    let authoredWidth = try DrawingRunAuthoredWidth(nominalWidthMM: drawing.units.nominalPenWidthMM)
     try await preparation.runtime.continuePreparedIssuance(pendingID: pendingID, binding: binding,
-      candidate: candidate, publication: publication)
+      candidate: candidate, authoredWidth: authoredWidth, publication: publication)
   }
 }
 private struct DrawingRunDestinationControl: DrawingDestinationJobControl {

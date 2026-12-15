@@ -552,6 +552,9 @@ struct PlotterDrawingDraftEpisodeTests {
     let selected = try applied(await runtime.submit(
       .init(projection: opened.projection, intent: .selectProgram(program)), facts: fixture.facts()))
     let planID = try #require(selected.plan?.revisionID)
+    let firstPreview = try #require(selected.preview)
+    let optics = try #require(firstPreview.projectionOptics)
+    #expect(optics.cameraFromMachine == fixture.registration.cameraFromMachine)
     let derivations = await runtime.derivationBuildCount
     for index in 1...120 {
       let nextFrame = try replacingFrame(fixture.frame, id: "cached-preview-\(index)",
@@ -559,7 +562,8 @@ struct PlotterDrawingDraftEpisodeTests {
       let snapshot = await runtime.synchronize(fixture.facts(displayedFrame: nextFrame))
       #expect(snapshot.plan?.revisionID == planID)
       #expect(snapshot.preview?.displayedFrame.frame.id == nextFrame.frame.id)
-      #expect(snapshot.preview?.strokes.first?.points.count == points.count)
+      #expect(snapshot.preview?.strokes == firstPreview.strokes)
+      #expect(snapshot.preview?.projectionOptics == optics)
     }
     _ = await runtime.synchronize(fixture.facts(learningComplete: false, runInProgress: true))
     let ready = await runtime.synchronize(fixture.facts())

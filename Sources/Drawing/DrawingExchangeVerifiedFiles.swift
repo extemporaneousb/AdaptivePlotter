@@ -185,6 +185,11 @@ public final class VerifiedExchangeFiles: @unchecked Sendable {
     guard let handle = handles[path] else { throw DrawingExchangeError.missingAsset(path) }; return try handle.open()
   }
   public func validateAsset(_ descriptor: ExchangeAssetDescriptor) throws -> ExchangeAssetSupport {
+    try assetAdmission(descriptor).support
+  }
+
+  func assetAdmission(_ descriptor: ExchangeAssetDescriptor) throws
+    -> (support: ExchangeAssetSupport, encodedHeaderVerified: Bool) {
     let asset = descriptor.asset
     guard try byteLength(asset.object) == asset.byteLength else { throw DrawingExchangeError.malformed("Asset length") }
     if let d = descriptor.dimensions {
@@ -196,13 +201,15 @@ public final class VerifiedExchangeFiles: @unchecked Sendable {
       let known: [String: (String, [String])] = ["raw-gray8":("gray", ["gray"]), "raw-rgb8":("rgb", ["red", "green", "blue"]),
         "raw-rgba8":("rgba", ["red", "green", "blue", "alpha"]), "raw-bgra8":("bgra", ["blue", "green", "red", "alpha"])]
       if let (format, channels) = known[asset.encoding], layout.pixelFormat != format || layout.channelOrder != channels || layout.componentType != "uint8" || layout.bitDepth != 8 { throw DrawingExchangeError.malformed("Raw encoding/layout") }
-      return known[asset.encoding] != nil && layout.supportedSemantics ? .supported : .unsupported(reason: "Unsupported raw encoding/layout")
+      let support: ExchangeAssetSupport = known[asset.encoding] != nil && layout.supportedSemantics
+        ? .supported : .unsupported(reason: "Unsupported raw encoding/layout")
+      return (support, false)
     }
     if asset.encoding.hasPrefix("array-") {
       guard let layout = descriptor.arrayLayout else { throw DrawingExchangeError.malformed("Array layout") }
-      guard let length = try layout.requiredBytes() else { return .unsupported(reason: "Unsupported array dtype") }
+      guard let length = try layout.requiredBytes() else { return (.unsupported(reason: "Unsupported array dtype"), false) }
       guard UInt64(length) == asset.byteLength else { throw DrawingExchangeError.malformed("Array length") }
-      return .supported
+      return (.supported, false)
     }
     return try ExchangeEncodedImageProof.validate(descriptor, files: self)
   }

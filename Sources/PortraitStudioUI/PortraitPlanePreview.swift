@@ -3,293 +3,233 @@ import Foundation
 import PlotterModel
 import SwiftUI
 
-/// Read-only inputs from the existing Draft and material owners.
-package struct PortraitPlanePreviewSource {
-  package var region: DrawableMachineRegion?
-  package var artworkPlan: ExecutionPlanRevision?
-  package var material: DrawingMaterialProfileRevision?
-  package var materialUnavailableReason: String?
-
-  package init(region: DrawableMachineRegion? = nil, artworkPlan: ExecutionPlanRevision? = nil,
-    material: DrawingMaterialProfileRevision? = nil, materialUnavailableReason: String? = nil) {
-    self.region = region; self.artworkPlan = artworkPlan
-    self.material = material; self.materialUnavailableReason = materialUnavailableReason
-  }
-
-  package func resolve(program: DrawingProgram?, nominalWidth: Double) -> PortraitPlanePreview {
-    let matched = artworkPlan.flatMap { plan -> ExecutionPlanRevision? in
-      guard let program, let region, plan.drawableRegion == region,
-        plan.sourceProgramID == program.id, plan.sourceProgramContentHash == program.contentHash
-      else { return nil }
-      return plan
-    }
-    let profile = material?.qualification == .unavailable ? nil : material
-    let width = profile?.conservativeWidthMM ?? program?.strokes.first?.style.nominalLineWidth ?? nominalWidth
-    let reason = region == nil ? "Drawing region unavailable · reference preview"
-      : matched == nil ? "Unplaced reference preview · project this drawing for actual placement"
-      : matched?.placement.cameraGeometry != nil
-        ? "Camera-proportioned drawing · physical dimensions unverified"
-        : "Current drawing placement · physical dimensions unverified"
-    let evidence = program.flatMap { program in
-      try? PortraitDisplayEvidence(mode: matched == nil ? .reference : .planned,
-        programContentHash: program.contentHash.description, region: region,
-        placement: matched?.placement, planContentHash: matched?.contentHash.description,
-        widthSource: profile == nil ? .nominalProgram : .applicableMaterial)
-    }
-    return PortraitPlanePreview(program: program, region: region, evidence: evidence,
-      plannedStrokes: matched?.strokes, inkWidthMM: width,
-      inkWidthIsMeasured: profile?.independentlyMeasured == true,
-      materialProfile: profile, materialRevision: profile?.key,
-      statusText: reason, materialUnavailableReason: materialUnavailableReason,
-      savedPresentation: nil)
-  }
-}
-
 package struct PortraitPlaneRenderGeometry {
   package let regionRect: CGRect
-  package var regionOutline: [CGPoint]? = nil
-  package let paths: [[CGPoint]]
-  package let lineWidth: Double
+  package let regionOutline: [CGPoint]?
+  package let viewport: DrawingViewportGeometry
   package let screenScale: Double
 
-  package init(
-    regionRect: CGRect,
-    regionOutline: [CGPoint]? = nil,
-    paths: [[CGPoint]],
-    lineWidth: Double,
-    screenScale: Double
-  ) {
-    self.regionRect = regionRect
-    self.regionOutline = regionOutline
-    self.paths = paths
-    self.lineWidth = lineWidth
-    self.screenScale = screenScale
-  }
+  package var paths: [[CGPoint]] { viewport.lines.map(\.points) }
+  package var lineWidth: Double { viewport.lines.first?.paintWidth() ?? 1 }
 }
 
 /// A presentation of exact planned machine points, or an explicitly normalized
 /// reference drawing. It neither plans nor changes a drawing placement.
 package struct PortraitPlanePreview {
   package let program: DrawingProgram?
-  package let region: DrawableMachineRegion?
   package let evidence: PortraitDisplayEvidence?
   package let plannedStrokes: [PlannedMachineStroke]?
-  package let inkWidthMM: Double
-  package let inkWidthIsMeasured: Bool
-  package let materialProfile: DrawingMaterialProfileRevision?
-  package let materialRevision: String?
-  package let statusText: String
-  package let materialUnavailableReason: String?
-  package let savedPresentation: PortraitPresentationContext?
 
-  // Only the factories in this file construct previews. plannedStrokes is the
-  // matching immutable plan or its prefix, so plan hash + count identifies it.
+  private let savedPresentation: PortraitPresentationContext?
+  private let referenceHeightMM: Double
+  private let appearance: DrawingStrokeAppearance?
+  private let renderGeometry: DrawingRenderGeometry<MachineSpace>?
+  private let scheduleIdentity: String?
+  private let targetMaterial: DrawingTarget.Material?
+  private let unknownAuthoredWidth: Bool
+  private let frameIDs: Set<StrokeID>
+
   fileprivate struct GeometryKey: Equatable {
     let programHash: Digest?
-    let region: DrawableMachineRegion?
     let evidence: PortraitDisplayEvidence?
     let plannedStrokeCount: Int?
-    let inkWidthMM: Double
+    let presentation: PortraitPresentationContext?
+    let referenceHeightMM: Double
+    let appearance: DrawingStrokeAppearance?
+    let scheduleIdentity: String?
+    let targetMaterial: DrawingTarget.Material?
+    let unknownAuthoredWidth: Bool
+    let renderGeometry: DrawingRenderGeometry<MachineSpace>?
+    let frameIDs: Set<StrokeID>
   }
 
   fileprivate var geometryKey: GeometryKey {
-    .init(programHash: program?.contentHash, region: region, evidence: evidence,
-      plannedStrokeCount: plannedStrokes?.count, inkWidthMM: inkWidthMM)
+    // Mounted scheduled previews reuse the same immutable path storage. Keep
+    // that exact value in the bounded key without regenerating appearance arrays.
+    .init(programHash: program?.contentHash, evidence: evidence,
+      plannedStrokeCount: plannedStrokes?.count, presentation: savedPresentation,
+      referenceHeightMM: referenceHeightMM, appearance: appearance, scheduleIdentity: scheduleIdentity,
+      targetMaterial: targetMaterial, unknownAuthoredWidth: unknownAuthoredWidth,
+      renderGeometry: renderGeometry, frameIDs: frameIDs)
   }
 
-  fileprivate init(program: DrawingProgram?, region: DrawableMachineRegion?,
-    evidence: PortraitDisplayEvidence?, plannedStrokes: [PlannedMachineStroke]?,
-    inkWidthMM: Double, inkWidthIsMeasured: Bool,
-    materialProfile: DrawingMaterialProfileRevision?, materialRevision: String?,
-    statusText: String, materialUnavailableReason: String?,
-    savedPresentation: PortraitPresentationContext?) {
+  private init(program: DrawingProgram?, evidence: PortraitDisplayEvidence?,
+    plannedStrokes: [PlannedMachineStroke]? = nil, savedPresentation: PortraitPresentationContext? = nil,
+    referenceHeightMM: Double = 100, appearance: DrawingStrokeAppearance? = nil,
+    renderGeometry: DrawingRenderGeometry<MachineSpace>? = nil, scheduleIdentity: String? = nil,
+    targetMaterial: DrawingTarget.Material? = nil, unknownAuthoredWidth: Bool = false,
+    frameIDs: Set<StrokeID> = []) {
     self.program = program
-    self.region = region
     self.evidence = evidence
     self.plannedStrokes = plannedStrokes
-    self.inkWidthMM = inkWidthMM
-    self.inkWidthIsMeasured = inkWidthIsMeasured
-    self.materialProfile = materialProfile
-    self.materialRevision = materialRevision
-    self.statusText = statusText
-    self.materialUnavailableReason = materialUnavailableReason
     self.savedPresentation = savedPresentation
+    self.referenceHeightMM = referenceHeightMM
+    self.appearance = appearance
+    self.renderGeometry = renderGeometry
+    self.scheduleIdentity = scheduleIdentity
+    self.targetMaterial = targetMaterial
+    self.unknownAuthoredWidth = unknownAuthoredWidth
+    self.frameIDs = frameIDs
   }
 
-  /// A sealed execution plan is sufficient to draw its exact machine paths.
-  /// No current authoring program or second planning pass participates.
-  package static func planned(_ plan: ExecutionPlanRevision, completedStrokeCount: Int? = nil) -> Self {
+  package static func reference(_ program: DrawingProgram, physicalHeightMM: Double? = nil,
+    appearance: DrawingStrokeAppearance? = nil) -> Self {
+    let evidence = try? PortraitDisplayEvidence(mode: .reference,
+      programContentHash: program.contentHash.description, widthSource: widthSource(for: appearance))
+    return Self(program: program, evidence: evidence, referenceHeightMM: physicalHeightMM ?? 100,
+      appearance: appearance)
+  }
+
+  /// A sealed plan or its exact prepared schedule supplies the machine paths.
+  package static func planned(_ plan: ExecutionPlanRevision, completedStrokeCount: Int? = nil,
+    renderGeometry: DrawingRenderGeometry<MachineSpace>? = nil, scheduleIdentity: String? = nil,
+    appearance: DrawingStrokeAppearance? = nil, targetMaterial: DrawingTarget.Material? = nil,
+    unknownAuthoredWidth: Bool = false, frameIDs: Set<StrokeID> = []) -> Self {
+    let firstAppearance = renderGeometry?.paths.first?.appearance ?? appearance ?? plan.strokes.first.map {
+      DrawingStrokeAppearance.placed($0.style, targetMaterial: targetMaterial, unknownAuthoredWidth: unknownAuthoredWidth)
+    }
     let evidence = try? PortraitDisplayEvidence(mode: .planned,
       programContentHash: plan.sourceProgramContentHash.description,
       region: plan.drawableRegion, placement: plan.placement,
-      planContentHash: plan.contentHash.description, widthSource: .nominalProgram)
-    return Self(program: nil, region: plan.drawableRegion, evidence: evidence,
-      plannedStrokes: completedStrokeCount.map { Array(plan.strokes.prefix(max(0, $0))) } ?? plan.strokes, inkWidthMM: plan.strokes.first?.style.nominalLineWidth ?? 0.4,
-      inkWidthIsMeasured: false, materialProfile: nil, materialRevision: nil,
-      statusText: "Exact planned drawing · physical dimensions unverified",
-      materialUnavailableReason: nil, savedPresentation: nil)
+      planContentHash: plan.contentHash.description, widthSource: widthSource(for: firstAppearance))
+    return Self(program: nil, evidence: evidence,
+      plannedStrokes: completedStrokeCount.map { Array(plan.strokes.prefix(max(0, $0))) } ?? plan.strokes,
+      appearance: appearance, renderGeometry: renderGeometry, scheduleIdentity: scheduleIdentity,
+      targetMaterial: targetMaterial, unknownAuthoredWidth: unknownAuthoredWidth, frameIDs: frameIDs)
+  }
+
+  private static func widthSource(for appearance: DrawingStrokeAppearance?) -> PortraitDisplayEvidence.WidthSource {
+    if appearance?.source == .unknown { return .unknown }
+    return appearance?.materialRevision == nil ? .nominalProgram : .applicableMaterial
   }
 
   package var actualDrawingHeightMM: Double? {
     guard evidence?.mode == .planned, let program, let placement = evidence?.placement else { return nil }
     return try? placement.controllerEdgeLengths(for: program.fieldExtent).height
   }
-  package var actualDrawingWidthMM: Double? {
-    guard evidence?.mode == .planned, let program, let placement = evidence?.placement else { return nil }
-    return try? placement.controllerEdgeLengths(for: program.fieldExtent).width
-  }
-  package var materialReferenceHeight: Double? {
-    guard evidence?.mode == .planned, let program, let placement = evidence?.placement else { return nil }
-    return program.fieldExtent.height * placement.minimumScale
-  }
+
   private var cameraRegion: [Point2<CameraPixelSpace>]? {
     guard let camera = evidence?.placement?.cameraGeometry?.cameraFromMachine,
       let bounds = evidence?.region?.effectiveBounds else { return nil }
     return try? bounds.corners.map { try camera.applying(to: $0) }
   }
-  package var aspectRatio: Double {
-    if let points = cameraRegion,
-      let minX = points.map(\.x).min(), let maxX = points.map(\.x).max(),
-      let minY = points.map(\.y).min(), let maxY = points.map(\.y).max() {
-      return (maxX - minX) / (maxY - minY)
-    }
-    if let bounds = region?.effectiveBounds {
-      return (bounds.maxX - bounds.minX) / (bounds.maxY - bounds.minY)
-    }
-    guard let program else { return 1 }
-    return program.fieldExtent.width / program.fieldExtent.height
-  }
-  package var dimensionsText: String {
-    guard let bounds = region?.effectiveBounds else {
-      return "Drawing region and placed size unavailable."
-    }
-    let region = String(format: "Region %.1f × %.1f controller mm", bounds.maxX - bounds.minX, bounds.maxY - bounds.minY)
-    guard let width = actualDrawingWidthMM, let height = actualDrawingHeightMM else {
-      return region + " · drawing size unavailable"
-    }
-    let label = evidence?.placement?.cameraGeometry == nil ? "Artwork" : "Artwork edges (controller units)"
-    return String(format: "\(label) %.1f × %.1f · ", width, height) + region
-  }
   package var inkDescription: String {
-    let source: String
-    if let materialProfile {
-      let qualification: String
-      switch materialProfile.qualification {
-      case .nominal: qualification = "nominal estimate"
-      case .controllerCoordinateEstimate: qualification = "controller-coordinate estimate"
-      case .independentlyMeasured: qualification = "independently measured"
-      case .bounded: qualification = "bounded measurement"
-      case .unavailable: qualification = "unavailable"
-      }
-      source = "\(materialProfile.name), revision \(materialProfile.revision) · \(qualification)"
-    } else if savedPresentation != nil, evidence?.widthSource == .applicableMaterial {
-      source = "Saved material width · \(inkWidthIsMeasured ? "measured" : "estimated")"
-    } else { source = "Program nominal width · estimate" }
-    let reference = actualDrawingHeightMM == nil ? "Reference line appearance; actual drawing size unavailable. " : ""
-    return reference + String(format: "Ink %.2f mm · ", inkWidthMM) + source
-      + (materialUnavailableReason.map { ". " + $0 } ?? "")
+    if evidence?.widthSource == .unknown { return "Ink width unknown · display hairline" }
+    if let savedPresentation, savedPresentation.rendererRevision != PortraitPresentationContext.sharedPlaneRendererRevision,
+      let width = savedPresentation.inkWidthMM {
+      let source = savedPresentation.inkWidthIsMeasured ? "measured" : "estimated"
+      let label = evidence?.widthSource == .applicableMaterial ? "Saved material width" : "Saved nominal width"
+      return String(format: "%@ %.2f mm · %@", label, width, source)
+    }
+    if let appearance, let width = appearance.widthMM {
+      return String(format: "%@ %.2f mm", appearance.source.label, width)
+    }
+    guard let program, let width = program.strokes.first?.style.nominalLineWidth else {
+      return "Stroke appearance unavailable"
+    }
+    if program.strokes.contains(where: { $0.style.nominalLineWidth != width }) { return "Per-stroke nominal widths" }
+    return String(format: "Nominal width %.2f mm", width)
   }
+
   package var presentationContext: PortraitPresentationContext? {
+    guard let evidence, let program else { return nil }
     if let savedPresentation { return savedPresentation }
-    guard let evidence else { return nil }
-    return try? PortraitPresentationContext(drawingHeightMM: actualDrawingHeightMM ?? 100,
-      inkWidthMM: inkWidthMM, inkWidthIsMeasured: inkWidthIsMeasured,
-      materialRevision: materialRevision, objective: .screenAesthetic,
-      prompt: "Rate likeness and drawing quality as displayed", displayEvidence: evidence)
+    let width = if let appearance { appearance.widthMM } else { program.strokes.first?.style.nominalLineWidth }
+    guard let context = try? PortraitPresentationContext(drawingHeightMM: referenceHeightMM,
+      inkWidthMM: width, inkWidthIsMeasured: appearance?.source == .applicableMeasured,
+      materialRevision: appearance?.materialRevision, displayEvidence: evidence,
+      usesSharedPlane: true, strokeAppearance: appearance),
+      (try? context.validateDisplayEvidence(program: program)) != nil else { return nil }
+    return context
   }
 
   package static func historical(program: DrawingProgram, presentation: PortraitPresentationContext) -> Self {
     let evidence = presentation.displayEvidence.flatMap { value -> PortraitDisplayEvidence? in
-      guard value.programContentHash == program.contentHash.description,
-        (try? value.validate()) != nil else { return nil }
+      guard (try? presentation.validateDisplayEvidence(program: program)) != nil else { return nil }
       return value
     }
-    return Self(program: evidence == nil ? nil : program, region: evidence?.region,
-      evidence: evidence, plannedStrokes: nil,
-      inkWidthMM: presentation.inkWidthMM, inkWidthIsMeasured: presentation.inkWidthIsMeasured,
-      materialProfile: nil, materialRevision: presentation.materialRevision,
-      statusText: evidence == nil ? "Saved preview context unavailable"
-        : evidence?.mode == .planned ? "Saved drawing placement" : "Saved reference preview",
-      materialUnavailableReason: nil, savedPresentation: presentation)
+    return Self(program: evidence == nil ? nil : program, evidence: evidence, savedPresentation: presentation,
+      referenceHeightMM: presentation.drawingHeightMM, appearance: presentation.strokeAppearance)
   }
 
   package func geometry(in size: CGSize) -> PortraitPlaneRenderGeometry? {
     guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
-    let ratio = aspectRatio
-    let width = min(size.width, size.height * ratio), height = width / ratio
-    let rect = CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+    let viewport = CGRect(origin: .zero, size: size)
+    let ink = savedPresentation.flatMap { presentation -> DrawingStrokeAppearance? in
+      guard presentation.rendererRevision != PortraitPresentationContext.sharedPlaneRendererRevision else { return nil }
+      return DrawingStrokeAppearance(source: presentation.inkWidthIsMeasured ? .applicableMeasured : .nominal,
+        widthMM: presentation.inkWidthMM, materialRevision: presentation.materialRevision)
+    } ?? appearance
     if evidence?.mode == .planned, let bounds = evidence?.region?.effectiveBounds,
       let placement = evidence?.placement {
-      let scale = width / (bounds.maxX - bounds.minX)
-      let paths = plannedStrokes?.map { $0.path.points }
-        ?? program.flatMap { program in
-          try? program.strokes.map { try placement.applying(to: $0.path).points }
-        }
-      guard let paths else { return nil }
+      let strokes = renderGeometry ?? plannedStrokes.map {
+        DrawingRenderGeometry.planned(strokes: $0, appearance: ink, targetMaterial: targetMaterial,
+          unknownAuthoredWidth: unknownAuthoredWidth, frameIDs: frameIDs)
+      } ?? program.flatMap { program in
+        try? DrawingRenderGeometry.authored(program, physicalHeightMM: program.fieldExtent.height, appearance: ink)
+          .projected(using: placement.applying(to:), widthScale: 1)
+      }
+      guard let strokes else { return nil }
       if let camera = placement.cameraGeometry, let corners = cameraRegion,
         let minX = corners.map(\.x).min(), let maxX = corners.map(\.x).max(),
-        let minY = corners.map(\.y).min() {
-        let pixelScale = width / (maxX - minX)
-        func screen(_ point: Point2<CameraPixelSpace>) -> CGPoint {
-          CGPoint(x: rect.minX + (point.x - minX) * pixelScale,
-            y: rect.minY + (point.y - minY) * pixelScale)
-        }
-        guard let projected = try? paths.map({ points in
-          try points.map { screen(try camera.cameraFromMachine.applying(to: $0)) }
-        }) else { return nil }
-        // Material width is a conservative controller-coordinate envelope. It
-        // does not establish a physical circular pen footprint in camera space.
-        return .init(regionRect: rect, regionOutline: corners.map(screen), paths: projected,
-          lineWidth: inkWidthMM * camera.maximumPixelsPerControllerUnit * pixelScale,
-          screenScale: pixelScale)
+        let minY = corners.map(\.y).min(), let maxY = corners.map(\.y).max(),
+        let cameraBounds = try? AxisAlignedBounds<CameraPixelSpace>(minX: minX,
+          minY: minY, maxX: maxX, maxY: maxY),
+        let transform = DrawingViewportTransform(source: cameraBounds, in: viewport, verticalAxis: .down),
+        let projected = try? strokes.projected(using: camera.cameraFromMachine.applying(to:),
+          widthScale: camera.maximumPixelsPerControllerUnit) {
+        return .init(regionRect: transform.rect, regionOutline: corners.map(transform.point),
+          viewport: transform.project(projected), screenScale: transform.scale)
       }
-      return .init(regionRect: rect, paths: paths.map { points in points.map { point in
-        CGPoint(x: rect.minX + (point.x - bounds.minX) * scale,
-          y: rect.maxY - (point.y - bounds.minY) * scale)
-      } }, lineWidth: inkWidthMM * scale, screenScale: scale)
+      guard placement.cameraGeometry == nil,
+        let transform = DrawingViewportTransform(source: bounds, in: viewport, verticalAxis: .up)
+      else { return nil }
+      return .init(regionRect: transform.rect, regionOutline: nil,
+        viewport: transform.project(strokes), screenScale: transform.scale)
     }
-    // Reference fit has no claimed machine placement or actual millimeter size.
-    guard let program else { return nil }
-    let scale = min(width / program.fieldExtent.width, height / program.fieldExtent.height) * 0.9
-    let origin = CGPoint(x: rect.midX - program.fieldExtent.width * scale / 2,
-      y: rect.midY + program.fieldExtent.height * scale / 2)
-    return .init(regionRect: rect, paths: program.strokes.map { stroke in stroke.path.points.map {
-      CGPoint(x: origin.x + $0.x * scale, y: origin.y - $0.y * scale)
-    } }, lineWidth: inkWidthMM * program.fieldExtent.height / 100 * scale, screenScale: scale)
+    guard let program, let field = try? AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0,
+      maxX: program.fieldExtent.width, maxY: program.fieldExtent.height) else { return nil }
+    let frame = evidence?.region.flatMap { DrawingViewportTransform(source: $0.effectiveBounds,
+      in: viewport, verticalAxis: .up)?.rect }
+      ?? DrawingViewportTransform(source: field, in: viewport, verticalAxis: .up)?.rect
+    guard let frame else { return nil }
+    // Fit inside the reference page. An extreme aspect can make that page's
+    // thin axis unrepresentable, so keep a centered centerline in the viewport.
+    let inset = frame.insetBy(dx: frame.width * 0.05, dy: frame.height * 0.05)
+    let available = inset.width > 0 && inset.height > 0 ? inset
+      : viewport.insetBy(dx: viewport.width * 0.05, dy: viewport.height * 0.05)
+    guard let transform = DrawingViewportTransform(source: field, in: available, verticalAxis: .up) else { return nil }
+    let authored = DrawingRenderGeometry.authored(program, physicalHeightMM: referenceHeightMM, appearance: ink)
+    let projected = DrawingViewportGeometry(authored, point: transform.point, widthScale: transform.scale,
+      clipRect: frame.width > 0 && frame.height > 0 && frame.maxX > frame.minX && frame.maxY > frame.minY
+        ? frame : viewport)
+    return .init(regionRect: frame, regionOutline: nil, viewport: projected, screenScale: transform.scale)
   }
 }
 
-/// Screen-space drawing commands shared by cached and uncached presentation.
-/// Separate paths preserve the original per-stroke compositing and rounded caps.
+/// Screen-space commands shared by the cached and uncached SwiftUI preview.
 package struct PortraitPlaneDrawing {
   package let outline: Path
-  package let paths: [Path]
-  package let lineWidth: Double
+  package var paths: [Path] { artwork.paths }
+  package var lineWidth: Double { artwork.widths.first ?? 1 }
   package let pointCount: Int
+  private let artwork: DrawingViewportPaint
 
   package init?(preview: PortraitPlanePreview, size: CGSize) {
     guard let geometry = preview.geometry(in: size) else { return nil }
-    outline = geometry.regionOutline.map { points in
+    let region = geometry.regionOutline.map { points in
       Path { path in
-        if let first = points.first { path.move(to: first) }
-        for point in points.dropFirst() { path.addLine(to: point) }
+        path.addLines(points)
         path.closeSubpath()
       }
-    } ?? Path(geometry.regionRect)
-    paths = geometry.paths.map { points in
-      Path { path in
-        if let first = points.first { path.move(to: first) }
-        for point in points.dropFirst() { path.addLine(to: point) }
-      }
     }
-    lineWidth = geometry.lineWidth
-    pointCount = geometry.paths.reduce(0) { $0 + $1.count }
+    outline = region ?? Path(geometry.regionRect)
+    artwork = DrawingViewportPaint(geometry.viewport, clippingPath: region)
+    pointCount = geometry.viewport.lines.reduce(0) { $0 + $1.points.count }
   }
 
   package func draw(in context: inout GraphicsContext) {
-    context.clip(to: outline)
-    let style = SwiftUI.StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
-    for path in paths { context.stroke(path, with: .color(.black), style: style) }
+    artwork.draw(in: context)
     context.stroke(outline, with: .color(.gray.opacity(0.5)), lineWidth: 1)
   }
 }

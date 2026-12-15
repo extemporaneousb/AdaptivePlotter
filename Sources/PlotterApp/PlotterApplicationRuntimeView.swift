@@ -256,9 +256,9 @@ struct PlotterApplicationRuntimeView: View {
       }.accessibilityIdentifier("drawing.material.assess")
         .disabled(application.materialAssessmentUnavailableReason != nil)
         .help(application.materialAssessmentUnavailableReason ?? "Check drawing detail against the selected pen at this size.")
-      if let status = application.materialFeasibilityStatus {
-        StudioHelpButton("Detail check", text: status)
-      }
+      let detail = [application.materialFeasibilityStatus, application.drawingDeviceDetailStatus]
+        .compactMap { $0 }.joined(separator: "\n\n")
+      if !detail.isEmpty { StudioHelpButton("Detail check", text: detail) }
 
     }
     .accessibilityElement(children: .contain)

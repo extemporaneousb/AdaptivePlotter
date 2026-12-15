@@ -58,6 +58,7 @@ public enum DrawingImageRecords {
     let admitted = try DrawingImageAdmission.photo(reference, files: files, assetDescriptors: descriptors)
     let record = ExchangePhotoRecord(originalJSON: admitted.originalJSON, reference: admitted.reference,
       original: admitted.original, width: admitted.width, height: admitted.height,
+      supportsSourceProjection: index.requiredFeatures.isEmpty && admitted.supportsSourceProjection,
       supportedSemantics: index.requiredFeatures.isEmpty && admitted.supportedSemantics)
     return .init(record: record, assets: try assets(in: [record.originalJSON], files: files, descriptors: descriptors))
   }
@@ -73,7 +74,9 @@ public enum DrawingImageRecords {
     let photo = try admitPhoto(admitted.photo, scopedFiles: files)
     let record = ExchangeImageInputRecord(originalJSON: admitted.originalJSON, reference: admitted.reference,
       photo: admitted.photo, raster: admitted.raster, mask: admitted.mask, sourceToInput: admitted.sourceToInput,
-      inputToField: admitted.inputToField, supportedSemantics: index.requiredFeatures.isEmpty && admitted.supportedSemantics)
+      inputToField: admitted.inputToField, preparedSize: admitted.preparedSize,
+      supportsSourceProjection: index.requiredFeatures.isEmpty && admitted.supportsSourceProjection,
+      supportedSemantics: index.requiredFeatures.isEmpty && admitted.supportedSemantics)
     return .init(record: record, photo: photo, assets: try assets(in: [record.originalJSON, photo.record.originalJSON], files: files, descriptors: descriptors))
   }
   static func datedFact(_ bytes: Data, key: String) throws -> DrawingImageDatedFact {

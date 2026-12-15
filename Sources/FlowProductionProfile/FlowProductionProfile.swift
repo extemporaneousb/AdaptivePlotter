@@ -95,7 +95,7 @@ struct FlowProductionProfile {
         let production = try await renderer.produce(data: data, recipe: recipe, strokeStyle: style,
           nominalPenWidthMM: 0.4, photo: photo)
         let rendered = Date()
-        let preview = try PortraitAuthoringRenderer.preview(production.artifacts.program)
+        let preview = try PortraitDrawingPreview.png(production.drawing)
         let previewed = Date()
         let strokeFeatures = checkpoint == nil ? [] : FlowArtistFeatures.strokes(recipe: recipe,
           program: production.artifacts.program, raster: production.artifacts.raster)
@@ -133,6 +133,7 @@ struct FlowProductionProfile {
           "tracingMS": d.tracingMS, "flowRetainedBytes": production.artifacts.flowWorkspace?.retainedByteCount ?? 0,
           "hash": production.artifacts.program.contentHash.description,
           "previewHash": DrawingArtifactCoding.sha256(preview),
+          "previewRenderer": PortraitDrawingPreview.rendererRevision,
           "rasterHash": DrawingArtifactCoding.sha256(try DrawingArtifactCoding.encoder().encode(production.artifacts.raster)),
           "featureHash": DrawingArtifactCoding.sha256(try DrawingArtifactCoding.encoder().encode(features)),
           "score": score, "removedIndices": removed.sorted(),

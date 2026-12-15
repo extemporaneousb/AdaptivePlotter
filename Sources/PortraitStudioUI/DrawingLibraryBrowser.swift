@@ -21,6 +21,17 @@ package struct DrawingBrowserHandoffRequest {
 }
 package typealias DrawingBrowserHandoff = @MainActor (Drawing, DrawingBrowserHandoffRequest) async -> String?
 
+/// Source selection and requested physical dimensions for a future artist host.
+@MainActor
+package struct DrawingRedrawAtSizeRequest {
+  package let drawing: DrawingRef
+  package let input: FrozenImageInputRecord
+  package let intendedSize: Size2<MachineSpace>
+  fileprivate let current: @MainActor () -> Bool
+  package var isCurrent: Bool { current() }
+}
+package typealias DrawingBrowserRedraw = @MainActor (DrawingRedrawAtSizeRequest) async -> String?
+
 @Observable @MainActor
 package final class DrawingLibraryBrowserModel {
   package let sketches: PortraitSketchCollection
@@ -146,6 +157,30 @@ package final class DrawingLibraryBrowserModel {
     let failure = await handoff(request.drawing, request)
     if request.isCurrent { error = failure }
   }
+  package func redrawSelected(at size: Size2<MachineSpace>, using handoff: DrawingBrowserRedraw) async {
+    guard !isClosed, !isBusy, !sketches.isClosing, editor == nil, strokeDraft == nil,
+      let drawing = sketches.selected, let ref = drawing.reference,
+      PortraitLineEditModel.canShowSource(drawing), case .present(let inputRef) = drawing.input else { return }
+    requestRevision &+= 1
+    let revision = requestRevision
+    let epoch = sketches.selectionEpoch
+    let isCurrent: @MainActor () -> Bool = { [weak self] in
+      guard let self else { return false }
+      return self.current(revision) && self.sketches.selectionEpoch == epoch && !Task.isCancelled
+    }
+    isBusy = true
+    defer { if current(revision) { isBusy = false } }
+    do {
+      let input = try await sketches.library.input(inputRef)
+      guard isCurrent() else { return }
+      _ = try DrawingSourceProjection(drawing: drawing, input: input)
+      let failure = await handoff(.init(drawing: ref, input: input, intendedSize: size, current: isCurrent))
+      if isCurrent() { error = failure }
+    } catch {
+      if isCurrent() { self.error = error.localizedDescription }
+    }
+  }
+
   package func importDrawings(from url: URL, route: Binding<DrawingLibraryRoute>) async {
     guard !isClosed, !isBusy, !sketches.isClosing, !Task.isCancelled else { return }
     let opening = route.wrappedValue
@@ -324,6 +359,7 @@ package final class DrawingLibraryBrowserModel {
 package struct DrawingLibraryBrowser: View {
   package let sketches: PortraitSketchCollection
   package let handoff: DrawingBrowserHandoff?
+  private let redraw: DrawingBrowserRedraw?
   @Environment(\.drawingPresentationPolicy) private var presentationPolicy
   @Binding private var route: DrawingLibraryRoute
   private let openStudio: (PhotoRef) async -> String?
@@ -349,8 +385,9 @@ package struct DrawingLibraryBrowser: View {
   package init(sketches: PortraitSketchCollection, close: @escaping () -> Void, handoff: DrawingBrowserHandoff? = nil,
     route: Binding<DrawingLibraryRoute> = .constant(.init()), openStudio: @escaping (PhotoRef) async -> String? = { _ in nil },
     review: @escaping (Drawing) -> AnyView = { _ in AnyView(EmptyView()) },
-    model: DrawingLibraryBrowserModel? = nil, embedded: Bool = false, detailOnly: Bool = false, browsedDrawing: DrawingLibraryEntry? = nil) {
-    self.sketches = sketches; self.close = close; self.handoff = handoff
+    model: DrawingLibraryBrowserModel? = nil, embedded: Bool = false, detailOnly: Bool = false, browsedDrawing: DrawingLibraryEntry? = nil,
+    redraw: DrawingBrowserRedraw? = nil) {
+    self.sketches = sketches; self.close = close; self.handoff = handoff; self.redraw = redraw
     _route = route; self.openStudio = openStudio; self.review = review
     self.embedded = embedded; self.detailOnly = detailOnly; self.browsedDrawing = browsedDrawing
     _model = State(initialValue: model ?? DrawingLibraryBrowserModel(sketches: sketches))
@@ -428,19 +465,23 @@ package struct DrawingLibraryBrowser: View {
                 namingReference = ref
               }
             Text("\(drawing.program.strokes.count) strokes").foregroundStyle(.secondary)
-            if drawing.capabilities.supported.contains(.preview) {
-              PortraitPlaneProgramPreview(preview: PortraitPlanePreviewSource().resolve(
-                program: drawing.program, nominalWidth: drawing.program.strokes.first?.style.nominalLineWidth ?? 0.4))
-                .frame(minWidth: 250, minHeight: 220)
-            } else {
-              Text("Preview unavailable: this drawing requires unsupported features.")
-                .foregroundStyle(.secondary).frame(minWidth: 250, minHeight: 220)
-            }
+            LibraryDrawingRevisionPreview(drawing: drawing, library: sketches.library).id(ref)
             VStack(alignment: .leading, spacing: 8) {
-              if let handoff, !embedded {
-                Button("Send to Plotter") { Task { await model.sendSelected(using: handoff) } }
-                  .fixedSize()
-                  .accessibilityIdentifier("drawing.library.send").disabled(!drawing.capabilities.supported.contains(.plot))
+              HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                  if let handoff {
+                    Button("Scale in Plotter") { Task { await model.sendSelected(using: handoff) } }
+                      .accessibilityIdentifier("drawing.library.send").disabled(!model.canSendSelected)
+                  } else {
+                    Text("Scale in Plotter")
+                  }
+                  Text("Use Size in AdaptivePlotter to reprepare these exact strokes.")
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                LibraryDrawingRedrawControls(eligible: PortraitLineEditModel.canShowSource(drawing),
+                  nominalSize: drawing.units.intendedPhysicalFieldMM, redraw: redraw.map { handoff in
+                    { size in await model.redrawSelected(at: size, using: handoff) }
+                  }).id(ref)
               }
               HStack {
                 Button("Edit") { _ = model.beginEdit() }.accessibilityIdentifier("drawing.library.edit").disabled(!PortraitLineEditModel.supports(drawing))
@@ -474,7 +515,19 @@ package struct DrawingLibraryBrowser: View {
                 }
               }
             }
-            if !detailOnly {
+            if detailOnly {
+              LibraryDrawingChildren(library: sketches.library, parent: ref) { child in
+                let opening = route
+                Task {
+                  do {
+                    let target = try await opening.resolvingParent(child, in: sketches.library)
+                    if route == opening, !Task.isCancelled { route = target }
+                  } catch {
+                    if route == opening, !Task.isCancelled { model.report(error.localizedDescription) }
+                  }
+                }
+              }.id(ref)
+            } else {
               Button("Child Drawings") {
                 route.collection = .children; route.branchParent = ref; route.photo = nil; route.input = nil; route.drawing = nil
               }
@@ -564,6 +617,109 @@ package struct DrawingLibraryBrowser: View {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     await model.exportDrawing(ref, to: url)
+  }
+}
+
+private struct LibraryDrawingRevisionPreview: View {
+  let drawing: Drawing
+  let library: DrawingLibrary
+  @State private var showsSource = false
+
+  var body: some View {
+    if drawing.capabilities.supported.contains(.preview) {
+      let preview = PortraitPlanePreview.reference(drawing.program,
+        physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height,
+        appearance: drawing.units.nominalPenWidthMM == nil ? .unknown : nil)
+      PortraitPlaneProgramPreview(preview: preview).frame(minWidth: 250, minHeight: 220)
+      Text(preview.inkDescription).font(.caption).foregroundStyle(.secondary)
+      if PortraitLineEditModel.canShowSource(drawing) {
+        DisclosureGroup("Source Photo Alignment", isExpanded: $showsSource) {
+          if showsSource { DrawingSourceOverlayView(drawing: drawing, library: library).frame(minHeight: 220) }
+        }
+      } else if drawing.input != .none {
+        Text("Verified source alignment unavailable").font(.caption).foregroundStyle(.secondary)
+      }
+    } else {
+      Text("Preview unavailable for this drawing’s required features.")
+        .foregroundStyle(.secondary).frame(minWidth: 250, minHeight: 220)
+    }
+  }
+}
+
+private struct LibraryDrawingRedrawControls: View {
+  let eligible: Bool
+  let redraw: (@MainActor (Size2<MachineSpace>) async -> Void)?
+  @State private var width: Double
+  @State private var height: Double
+
+  init(eligible: Bool, nominalSize: Size2<FieldSpace>?, redraw: (@MainActor (Size2<MachineSpace>) async -> Void)?) {
+    self.eligible = eligible
+    self.redraw = redraw
+    _width = State(initialValue: nominalSize?.width ?? 0)
+    _height = State(initialValue: nominalSize?.height ?? 0)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      if let redraw, eligible {
+        HStack {
+          TextField("Width (mm)", value: $width, format: .number)
+          TextField("Height (mm)", value: $height, format: .number)
+        }
+        let size = try? Size2<MachineSpace>(width: width, height: height)
+        Button("Redraw at Size") { if let size { Task { await redraw(size) } } }.disabled(size == nil)
+        Text("Use the retained crop to generate new artwork for these dimensions.")
+          .font(.caption).foregroundStyle(.secondary)
+      } else {
+        Button("Redraw at Size") {}.disabled(true)
+        Text(eligible ? "Requires an artist that accepts the requested size." : "Exact retained photo crop unavailable.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+private struct LibraryDrawingChildren: View {
+  let library: DrawingLibrary
+  let parent: DrawingRef
+  let open: (DrawingRef) -> Void
+  @State private var expanded = false
+  @State private var entries: [DrawingLibraryEntry] = []
+  @State private var cursor: DrawingLibraryCursor?
+  @State private var isLoading = false
+  @State private var error: String?
+
+  var body: some View {
+    DisclosureGroup("Child Drawings", isExpanded: $expanded) {
+      if expanded {
+        if entries.isEmpty && !isLoading && error == nil {
+          Text("No child drawings.").foregroundStyle(.secondary)
+        }
+        ForEach(entries) { entry in
+          Button(entry.title ?? "Drawing · \(entry.strokeCount) strokes") { open(entry.reference) }
+            .buttonStyle(.link)
+        }
+        if cursor != nil { Button("Load More") { Task { await load(after: cursor) } }.disabled(isLoading) }
+        if isLoading { ProgressView().controlSize(.small) }
+        if let error { Text(error).foregroundStyle(.secondary) }
+      }
+    }.task(id: expanded) {
+      if expanded { await load(after: nil) }
+    }
+  }
+
+  private func load(after cursor: DrawingLibraryCursor?) async {
+    isLoading = true
+    defer { isLoading = false }
+    do {
+      let page = try await library.drawings(in: .children(parent), after: cursor)
+      guard !Task.isCancelled, expanded else { return }
+      entries = cursor == nil ? page.entries : entries + page.entries
+      self.cursor = page.next
+      error = nil
+    } catch {
+      if !Task.isCancelled, expanded { self.error = error.localizedDescription }
+    }
   }
 }
 

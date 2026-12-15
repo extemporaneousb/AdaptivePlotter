@@ -74,19 +74,35 @@ package final class PortraitSketchCollection {
     let receipt = try await library.retainUnlessCancelled(drawing, reason: "hand-authored-stroke", intent: intent)
     return try await library.drawing(receipt.reference)
   }
-  /// Explicit membership completion is one admitted operation. Persistence never
-  /// changes selection; its caller owns any guarded visible adoption.
+  package enum StrokeEdit: Sendable {
+    case membership([StrokeID])
+    case artwork(DrawingArtworkEdit, DrawingProgram)
+  }
+
   package func saveStrokeEdit(base: Drawing, keptStrokeIDs: [StrokeID],
+    parentIntentID: UUID, editIntentID: UUID) async throws -> Drawing {
+    try await saveStrokeEdit(base: base, edit: .membership(keptStrokeIDs),
+      parentIntentID: parentIntentID, editIntentID: editIntentID)
+  }
+
+  /// Explicit completion is one admitted operation. Persistence never changes
+  /// selection; its caller owns any guarded visible adoption.
+  package func saveStrokeEdit(base: Drawing, edit: StrokeEdit,
     parentIntentID: UUID, editIntentID: UUID) async throws -> Drawing {
     try admit(); defer { finished() }
     try base.capabilities.require(.edit)
     let started = DispatchTime.now().uptimeNanoseconds
     defer { DrawingLibraryDiagnostics.shared.recordDuration("retainedEdit.save", since: started) }
-    let all = Set(base.program.strokes.map(\.id)), kept = Set(keptStrokeIDs)
-    guard !kept.isEmpty else { throw DrawingExchangeError.allStrokesRemoved }
-    guard kept.count == keptStrokeIDs.count else { throw DrawingExchangeError.duplicateStroke }
-    guard kept.isSubset(of: all) else { throw DrawingExchangeError.unknownStroke }
-    let unchanged = kept == all
+    let unchanged: Bool
+    switch edit {
+    case .membership(let keptStrokeIDs):
+      let all = Set(base.program.strokes.map(\.id)), kept = Set(keptStrokeIDs)
+      guard !kept.isEmpty else { throw DrawingExchangeError.allStrokesRemoved }
+      guard kept.count == keptStrokeIDs.count else { throw DrawingExchangeError.duplicateStroke }
+      unchanged = kept == all
+    case .artwork:
+      unchanged = false
+    }
     let parentBegan = DispatchTime.now().uptimeNanoseconds
     try await library.open()
     let exact: Drawing
@@ -107,7 +123,14 @@ package final class PortraitSketchCollection {
       selected = parent.reference
     } else {
       let childBegan = DispatchTime.now().uptimeNanoseconds
-      let child = try parent.drawing.applying(.membership(keptStrokeIDs), to: parent.reference, programID: ProgramID(editIntentID))
+      let child: Drawing
+      switch edit {
+      case .membership(let keptStrokeIDs):
+        child = try parent.drawing.applying(.membership(keptStrokeIDs), to: parent.reference,
+          programID: ProgramID(editIntentID))
+      case .artwork(let action, let program):
+        child = try parent.drawing.applyingArtwork(action, program: program, to: parent.reference)
+      }
       let prepared = try await library.prepareRetention(child, reason: "committed-stroke-edit", intent: .init(id: editIntentID))
       DrawingLibraryDiagnostics.shared.recordDuration("retainedEdit.child", since: childBegan)
       _ = try await library.commitRetentions([parent, prepared])
@@ -227,6 +250,9 @@ package final class PortraitSketchCollection {
       candidate.matches(intent.context.program) else { throw DrawingExchangeError.mismatchedParent }
     let durable = try await library.drawing(reference)
     guard durable.program == drawing.program else { throw DrawingExchangeError.mismatchedParent }
+    if let width = intent.context.authoredWidth, width.nominalWidthMM != durable.units.nominalPenWidthMM {
+      throw DrawingExchangeError.mismatchedParent
+    }
     let proof = try PortraitEvidenceSource.proveStagedAttempt(intent, archive: archive, url: archiveURL)
     if let existing = try await library.record(.init(kind: PortraitDrawingAttemptBinding.kind, id: intent.runID.rawValue)) {
       let bound = try PortraitDrawingAttemptBinding.decode(existing, for: reference)

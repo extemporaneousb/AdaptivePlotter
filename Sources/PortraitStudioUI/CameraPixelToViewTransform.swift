@@ -49,6 +49,11 @@ package struct CameraPixelToViewTransform: Equatable, Sendable {
     originY = (viewHeight - clippedRect.height * scale) / 2 - clippedRect.minY * scale
   }
 
+  package var visibleViewRect: CGRect {
+    CGRect(x: originX + visibleCameraRect.minX * scale, y: originY + visibleCameraRect.minY * scale,
+      width: visibleCameraRect.width * scale, height: visibleCameraRect.height * scale)
+  }
+
   package var imageRect: CGRect {
     CGRect(
       x: originX,

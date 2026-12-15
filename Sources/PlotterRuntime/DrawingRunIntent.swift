@@ -91,6 +91,28 @@ public struct DrawingRunCandidateReference: Codable, Hashable, Sendable {
 
 /// Captured attempt conditions. Selected material applicability is historical
 /// provenance and may differ from the actual conditions alongside it.
+/// Authored width evidence bound to the exact Drawing admitted for this run.
+/// A present value without a width records that the author declared none.
+public struct DrawingRunAuthoredWidth: Codable, Hashable, Sendable {
+  public let nominalWidthMM: Double?
+
+  public init(nominalWidthMM: Double?) throws {
+    guard nominalWidthMM.map({ $0.isFinite && $0 > 0 }) ?? true else {
+      throw DrawingRunEvidenceError.invalidAttemptContext
+    }
+    self.nominalWidthMM = nominalWidthMM
+  }
+
+  private enum CodingKeys: String, CodingKey { case nominalWidthMM }
+
+  public init(from decoder: Decoder) throws {
+    let widths = try decoder.singleValueContainer().decode([String: Double].self)
+    let key = CodingKeys.nominalWidthMM.rawValue
+    guard widths.keys.allSatisfy({ $0 == key }) else { throw DrawingRunEvidenceError.invalidAttemptContext }
+    try self.init(nominalWidthMM: widths[key])
+  }
+}
+
 public struct DrawingRunAttemptContext: Codable, Hashable, Sendable {
   public let program: DrawingProgram
   public let registration: TipCameraRegistration
@@ -104,13 +126,16 @@ public struct DrawingRunAttemptContext: Codable, Hashable, Sendable {
   /// Nil is a historical attempt whose execution policy was not captured.
   public let motionRecipe: DrawingMotionRecipe?
   public let deviceCapture: DrawingDeviceCapture?
+  /// Nil means a historical attempt did not capture the authorship width state.
+  public let authoredWidth: DrawingRunAuthoredWidth?
 
   public init(program: DrawingProgram, registration: TipCameraRegistration,
     materialProfile: DrawingMaterialProfileRevision? = nil,
     materialApplicability: DrawingMaterialApplicability? = nil,
     paperStock: String? = nil, drawingFeedMMPerMinute: Double, penActuationProfile: PenActuationProfile,
     paper: PaperRevisionContext, candidate: DrawingRunCandidateReference? = nil,
-    motionRecipe: DrawingMotionRecipe? = nil, deviceCapture: DrawingDeviceCapture? = nil) throws {
+    motionRecipe: DrawingMotionRecipe? = nil, deviceCapture: DrawingDeviceCapture? = nil,
+    authoredWidth: DrawingRunAuthoredWidth? = nil) throws {
     self.program = program; self.registration = registration
     self.materialProfile = materialProfile; self.materialApplicability = materialApplicability
     self.paperStock = paperStock
@@ -118,7 +143,30 @@ public struct DrawingRunAttemptContext: Codable, Hashable, Sendable {
     self.penActuationProfile = penActuationProfile; self.paper = paper; self.candidate = candidate
     self.motionRecipe = motionRecipe
     self.deviceCapture = deviceCapture
+    self.authoredWidth = authoredWidth
     try validate()
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case program, registration, materialProfile, materialApplicability, paperStock, drawingFeedMMPerMinute
+    case penActuationProfile, paper, candidate, motionRecipe, deviceCapture, authoredWidth
+  }
+
+  public init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    let width = values.contains(.authoredWidth) ? try values.decode(DrawingRunAuthoredWidth.self, forKey: .authoredWidth) : nil
+    try self.init(program: values.decode(DrawingProgram.self, forKey: .program),
+      registration: values.decode(TipCameraRegistration.self, forKey: .registration),
+      materialProfile: values.decodeIfPresent(DrawingMaterialProfileRevision.self, forKey: .materialProfile),
+      materialApplicability: values.decodeIfPresent(DrawingMaterialApplicability.self, forKey: .materialApplicability),
+      paperStock: values.decodeIfPresent(String.self, forKey: .paperStock),
+      drawingFeedMMPerMinute: values.decode(Double.self, forKey: .drawingFeedMMPerMinute),
+      penActuationProfile: values.decode(PenActuationProfile.self, forKey: .penActuationProfile),
+      paper: values.decode(PaperRevisionContext.self, forKey: .paper),
+      candidate: values.decodeIfPresent(DrawingRunCandidateReference.self, forKey: .candidate),
+      motionRecipe: values.decodeIfPresent(DrawingMotionRecipe.self, forKey: .motionRecipe),
+      deviceCapture: values.decodeIfPresent(DrawingDeviceCapture.self, forKey: .deviceCapture),
+      authoredWidth: width)
   }
 
   /// Resolve the pen-relative targets from the same material conditions stored
@@ -158,14 +206,15 @@ public struct DrawingRunAttemptContext: Codable, Hashable, Sendable {
       encoder.encode(Basis(profile: profile, applicability: applicability)))))
   }
 
-  func validate() throws {
+  private func validate() throws {
     guard drawingFeedMMPerMinute.isFinite, drawingFeedMMPerMinute > 0,
       (0...1000).contains(penActuationProfile.raisedSpindleValue),
       (0...1000).contains(penActuationProfile.loweredSpindleValue),
       penActuationProfile.settleSeconds.isFinite, penActuationProfile.settleSeconds >= 0,
       paper.contactPlane == registration.applicability.paperContactPlane,
       candidate == nil || candidate?.matches(program) == true,
-      materialApplicability == nil || materialProfile != nil else {
+      materialApplicability == nil || materialProfile != nil,
+      authoredWidth == nil || candidate?.authoredDrawing != nil else {
       throw DrawingRunEvidenceError.invalidAttemptContext
     }
     if let recipe = motionRecipe {
@@ -231,7 +280,8 @@ public struct DrawingRunIntentBody: Codable, Hashable, Sendable {
   }
 
   func validate() throws {
-    try context.validate()
+    // The context's typed and decoding initializers enforce its own invariants.
+    // Here the sealed context is checked against the separately supplied plan.
     if let recipe = context.motionRecipe {
       try DrawingMotionPolicyContext.validate(recipe: recipe, plan: plan,
         travelFeedMMPerMinute: recipe.policy.travelFeedMMPerMinute,

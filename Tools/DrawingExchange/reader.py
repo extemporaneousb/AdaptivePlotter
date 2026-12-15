@@ -361,6 +361,9 @@ def _read_drawing(reads, ref, depth):
         field=r["intendedPhysicalFieldMillimeters"]
         require(isinstance(field,dict),"physical field")
         number(field["width"],True);number(field["height"],True)
+    producer=record["producer"]
+    is_membership=producer['id']=='adaptiveplotter.stroke-membership' and producer['version']=='1'
+    is_artwork=producer['id']=='adaptiveplotter.stroke-artwork' and producer['version']=='1'
     if "historicalUnits" in r:
         historical=r["historicalUnits"]
         require(isinstance(historical,dict) and historical.get("state") in ("known","unknown"),"historical units state")
@@ -368,13 +371,9 @@ def _read_drawing(reads, ref, depth):
             require("units" not in historical and "producerReceipt" not in historical,"unknown historical units contradiction")
         else:
             require(type(historical.get("units")) is str and bool(historical["units"]),"historical units claim")
-            # Membership edits retain the validated parent's original unit proof.
-            # Their completed producer validation below checks unchanged units;
-            # recursively admitted ancestors anchor that proof to its producer.
-            membership=record['producer']['id']=='adaptiveplotter.stroke-membership' and record['producer']['version']=='1'
-            if not membership:
-                require(historical.get("producerReceipt")==record["producer"]["record"],"historical unit receipt")
-    producer=record["producer"]
+            # Edit admission below compares the recursively verified parent's units.
+            if not (is_membership or is_artwork):
+                require(historical.get("producerReceipt")==producer["record"],"historical unit receipt")
     require(type(producer["id"]) is str and re.fullmatch(r"[a-z][a-z0-9]*(?:[.-][a-z0-9]+)+(?:[/:][A-Za-z0-9._/-]+)?",producer["id"]) and type(producer["version"]) is str and bool(producer["version"]),"producer")
     maximum = min(root.limits.record_bytes, RECORD_BYTES) if hasattr(root, "limits") else RECORD_BYTES
     receipt,_=json_asset(root,producer["record"],asset_descriptors,maximum,"Drawing producer")
@@ -403,9 +402,13 @@ def _read_drawing(reads, ref, depth):
                 source_supported=False;dependency_reasons.append(name+": unsupported source semantics")
                 dependency_reasons.extend(name+": "+reason for reason in child.get("dependencyReasons",()))
     membership_universe = None
-    if producer['id']=='adaptiveplotter.stroke-membership' and producer['version']=='1':
+    if is_membership:
         membership_universe, universe_depth = validate_membership(
             reads,record,receipt,admitted_program,parent_result,depth)
+        descendant_depth = max(descendant_depth, universe_depth)
+        known=True
+    elif is_artwork:
+        universe_depth = validate_artwork(reads,record,receipt,admitted_program,parent_result,depth)
         descendant_depth = max(descendant_depth, universe_depth)
         known=True
     geometry_supported=not bool(unsupported)
@@ -420,21 +423,16 @@ def _read_drawing(reads, ref, depth):
             "dependencies":dependency_records,"capabilities":capabilities}
     return DrawingRead(record, value, descendant_depth, membership_universe)
 
-def validate_membership(reads, record, claim, admitted_program, parent_result, depth):
-    """Verify the built-in membership producer, independently of Swift admission."""
-    required={'profile','action','strokeIDs','parent','universe','before','after'}
-    require(isinstance(claim,dict) and required<=claim.keys(), 'membership receipt fields')
-    require(claim['profile']=='adaptiveplotter.stroke-membership/1' and
-            record['parent']['state']=='present' and parent_result is not None and
-            not parent_result.value.get('opaque',False), 'membership parent/profile')
+def edit_parent(record, claim, admitted_program, parent_result, profile, fields, label):
+    required={'profile','action','parent','universe','before','after'} | fields
+    require(isinstance(claim,dict) and required<=claim.keys(), label+' receipt fields')
+    require(claim['profile']==profile and record['parent']['state']=='present' and parent_result is not None
+            and not parent_result.value.get('opaque',False), label+' parent/profile')
     parent_ref=record['parent']['ref']
     parent=parent_result.envelope
-    program_reads = reads.program_reads
-    before=program_reads.read(parent['representation'])
     require(claim['parent']==parent_ref and claim['before']==parent_result.value['programHash'] and
-            claim['after']==admitted_program.digest and record['input']==parent['input'],
-            'membership receipt bindings')
-    require(set(parent['requiredFeatures'])<=set(record['requiredFeatures']), 'membership required features')
+            claim['after']==admitted_program.digest and record['input']==parent['input'], label+' receipt bindings')
+    require(set(parent['requiredFeatures'])<=set(record['requiredFeatures']), label+' required features')
 
     def units(owner):
         r=owner['representation']; historical=r.get('historicalUnits',{})
@@ -443,18 +441,30 @@ def validate_membership(reads, record, claim, admitted_program, parent_result, d
                 None if field is None else (field['width'],field['height']),
                 unicodedata.normalize('NFC',historical['units']) if historical.get('state')=='known' else None,
                 historical.get('producerReceipt') if historical.get('state')=='known' else None)
-    require(units(record)==units(parent), 'membership units')
-    expected_universe = parent_result.membership_universe or parent_ref
-    require(claim['universe']==expected_universe, 'membership universe binding')
+    require(units(record)==units(parent), label+' units')
+    expected_universe=parent_result.membership_universe or parent_ref
+    require(claim['universe']==expected_universe, label+' universe binding')
+    return parent_ref, expected_universe
+
+def program_extent(program):
+    return program['fieldExtent']['width'],program['fieldExtent']['height']
+
+def program_source(program):
+    return tuple(unicodedata.normalize('NFC',program['source'][key]) for key in ('kind','sourceIdentifier'))
+
+def validate_membership(reads, record, claim, admitted_program, parent_result, depth):
+    """Verify the built-in membership producer, independently of Swift admission."""
+    parent_ref,expected_universe=edit_parent(record, claim, admitted_program, parent_result,
+        'adaptiveplotter.stroke-membership/1', {'strokeIDs'}, 'membership')
+    program_reads=reads.program_reads
+    before=program_reads.read(parent_result.envelope['representation'])
     universe_result=parent_result if expected_universe==parent_ref else reads.read(expected_universe,depth+1)
     require(not universe_result.value.get('opaque',False), 'membership universe semantics')
-    universe = program_reads.read(universe_result.envelope['representation'])
+    universe=program_reads.read(universe_result.envelope['representation'])
 
-    def extent(p): return (p['fieldExtent']['width'],p['fieldExtent']['height'])
-    def source(p): return tuple(unicodedata.normalize('NFC',p['source'][k]) for k in ('kind','sourceIdentifier'))
     # The parent is either the universe or an already-verified edit of the
     # exact same universe. Its typed stroke facts have already been checked.
-    require(extent(before.value)==extent(universe.value), 'membership parent geometry')
+    require(program_extent(before.value)==program_extent(universe.value), 'membership parent geometry')
     require(isinstance(claim['strokeIDs'],list), 'membership stroke IDs')
     ids=[strong_id(s) for s in claim['strokeIDs']]; selected=set(ids)
     require(len(selected)==len(ids) and selected<=universe.membership_strokes.keys(), 'membership duplicate/unknown stroke')
@@ -474,10 +484,56 @@ def validate_membership(reads, record, claim, admitted_program, parent_result, d
         require(bool(selected) and selected!=current, 'membership empty/no change')
         matches = actual==selected
     program = admitted_program.value
-    require(bool(actual) and matches and extent(program)==extent(before.value) and
-            source(program)==source(before.value), 'membership geometry')
+    require(bool(actual) and matches and program_extent(program)==program_extent(before.value) and
+            program_source(program)==program_source(before.value), 'membership geometry')
     program_reads.check_membership_strokes(admitted_program, universe)
     return expected_universe, 1 + universe_result.descendant_depth
+
+def validate_artwork(reads, record, claim, admitted_program, parent_result, depth):
+    """Verify path correspondence against the existing admitted stroke assets."""
+    parent_ref,expected_universe=edit_parent(record, claim, admitted_program, parent_result,
+        'adaptiveplotter.stroke-artwork/1', {'changedStrokeIDs'}, 'artwork')
+    program_reads=reads.program_reads
+    before=program_reads.read(parent_result.envelope['representation'])
+    program=admitted_program.value
+    require(program_source(program)==program_source(before.value), 'artwork source')
+    require(isinstance(claim['changedStrokeIDs'],list) and
+            len(claim['changedStrokeIDs']) <= MAXIMUM_STROKES, 'artwork stroke IDs')
+    ids=[strong_id(stroke_id) for stroke_id in claim['changedStrokeIDs']]
+    actual=admitted_program.membership_strokes
+    old_extent=program_extent(before.value)
+    new_extent=program_extent(program)
+    if claim['action']=='stretch':
+        require(not ids and old_extent!=new_extent and
+                list(before.membership_strokes)==list(actual), 'stretch correspondence or no change')
+        for stroke_id,old in before.membership_strokes.items():
+            new=actual[stroke_id]
+            require(new[1:]==old[1:] and len(new[0])==len(old[0]), 'stretch stroke metadata')
+            for (x,y), after in zip(old[0],new[0]):
+                w,h=old_extent
+                new_w,new_h=new_extent
+                expected=(x if w==new_w else (x/w)*new_w, y if h==new_h else (y/h)*new_h)
+                require(after==expected, 'stretch geometry')
+        return 1 + parent_result.descendant_depth
+
+    require(claim['action']=='paths' and old_extent==new_extent, 'artwork action or field')
+    universe_result=parent_result if expected_universe==parent_ref else reads.read(expected_universe,depth+1)
+    require(not universe_result.value.get('opaque',False), 'artwork universe semantics')
+    universe=program_reads.read(universe_result.envelope['representation'])
+    require(old_extent==program_extent(universe.value), 'artwork universe geometry')
+    originals=universe.membership_strokes
+    changes=[]
+    for stroke_id,stroke in actual.items():
+        original=originals.get(stroke_id)
+        if original is None:
+            require(stroke[3]==0, 'added artwork role')
+            changes.append(stroke_id)
+        else:
+            require(stroke[1:]==original[1:], 'retained stroke metadata')
+            if stroke[0]!=original[0]:
+                changes.append(stroke_id)
+    require(bool(changes) and changes==ids, 'artwork correspondence or no change')
+    return 1 + universe_result.descendant_depth
 
 def asset_facts(descriptor):
     """Modeled descriptor facts; vendor-only fields remain in original bytes."""

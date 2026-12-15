@@ -114,14 +114,25 @@ Titles are optional. Titles and training annotations belong to the catalog. The 
 date facts and photo identity are immutable.
 Studio restores the selected revision by its exact reference.
 
-Select a retained drawing and choose **Edit**. Click to delete a whole stroke,
-use **Lasso** for a selection, or choose **Restore**; Undo/Redo and **Restore All**
-remain local until **Done**. **Original** shows the opening drawing. Done saves
-an immutable child with the exact parent and surviving stroke IDs/points. Done
-with no membership change retains the base without creating a duplicate child.
-Removing every stroke cannot be saved. Unsupported preview/edit actions remain
-unavailable rather than dropping their requirements. No Photo overlay or pen-width
-entry is required by this editor.
+Select a retained drawing and choose **Edit**. **Click to Delete** removes a
+whole stroke. **Select / Lasso** selects strokes for **Delete Selected**,
+**Move Selected**, or **Reshape Selected**. Select one stroke to draw its
+replacement. **Add Stroke** records a new path drawn inside the page. **Restore**
+opens stroke membership from the current revision's restorable geometry.
+**Undo**, **Redo** and **Restore All** remain local until **Done**.
+
+**Original** shows the opening drawing. **Source Photo** aligns the artwork to
+its verified retained photo and crop when that evidence is available. Both
+comparison views preserve the current edit draft. **Stretch Artwork** changes
+the field dimensions and remaps its points in a separate child revision. Apply
+stretch to a clean draft. Save or undo it before further path editing.
+
+**Done** saves an immutable child with its exact parent reference. Moved,
+reshaped and stretched strokes keep their IDs. Added strokes receive new IDs
+and unchanged strokes preserve their paths. An unchanged draft reuses the
+opening revision. A saved drawing needs at least one stroke. **Parent Drawing**
+and **Child Drawings** open retained related revisions. The editor accepts
+missing nominal pen width.
 
 **Cancel** before saving discards the local draft without writing. During an admitted
 save the button says **Close**: the save can finish, but a closed sheet or changed
@@ -143,8 +154,12 @@ Studio records a Prepare request for the exact revision. It opens the running
 Plotter or the sibling AdaptivePlotter bundle on a cold launch. The destination
 shows the reference drawing and reports any missing tip registration or Drawing
 Boundary. Once placement is available, review the prepared drawing in the
-plotter's Drawing panel. Opening a Drawing Exchange document in Studio selects
-the imported revision in Drawing.
+plotter's Drawing panel. Use **Size** in AdaptivePlotter to change the physical
+placement and prepare the same authored paths again. Studio's **Redraw at
+Size** concerns a new artwork generation from the verified source and requested
+dimensions. It becomes available to an artist that can accept those dimensions.
+Window resizing repaints the current drawing. Opening a Drawing Exchange
+document in Studio selects the imported revision in Drawing.
 
 Prepare and document opening issue no Start/controller commands. Explicit native
 **Draw** uses the existing Run owner and durably binds the exact request, Drawing,

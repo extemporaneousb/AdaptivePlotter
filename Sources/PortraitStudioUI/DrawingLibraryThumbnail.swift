@@ -20,7 +20,7 @@ package struct DrawingLibraryThumbnail: View {
     switch source {
     case .photo(let ref): identity = "photo:" + ref.digest.description
     case .input(let ref): identity = "input:" + ref.digest.description
-    case .drawing(let ref): identity = "drawing:" + ref.digest.description
+    case .drawing(let ref): identity = "drawing:" + PortraitDrawingPreview.rendererRevision + ":" + ref.digest.description
     }
   }
   @State private var pixels: Data?
@@ -47,7 +47,7 @@ package struct DrawingLibraryThumbnail: View {
             case .drawing(let ref):
               let drawing = try await library.drawing(ref)
               try drawing.capabilities.require(.preview)
-              return try PortraitDrawingPreview.png(drawing.program)
+              return try PortraitDrawingPreview.png(drawing)
             }
           }
           guard !Task.isCancelled else { return }

@@ -1432,7 +1432,11 @@ final class PlotterApplicationRuntime:
   @ObservationIgnored private let controllerSessionRuntime: PlotterControllerSessionRuntime
   @ObservationIgnored private let observationRuntime: PlotterObservationConfigurationRuntime?
   let drawingMaterials: DrawingMaterialLibrary
-  var materialPaperStock = ""
+  var materialPaperStock = "" {
+    didSet {
+      if oldValue != materialPaperStock { markSemanticPresentationChanged() }
+    }
+  }
   var materialUsesBorderImages = true
   var materialInspection: DrawingMaterialInspection?
   var materialMeasurementStatus: String?
@@ -2835,6 +2839,16 @@ final class PlotterApplicationRuntime:
       : nil
   }
 
+  private struct DrawingCameraRenderKey: Equatable {
+    let plan: Digest
+    let optics: DrawingCameraGeometry?
+    let material: DrawingTarget.Material?
+    let unknownAuthoredWidth: Bool
+    let frameIDs: Set<StrokeID>
+  }
+  @ObservationIgnored private var drawingCameraRenderCache:
+    (key: DrawingCameraRenderKey, geometry: DrawingRenderGeometry<CameraPixelSpace>)?
+
   var drawingStudioPresentation: DrawingStudioPresentation {
     let draft = drawingDraftSnapshot
     let run = drawingRunSnapshot
@@ -2843,6 +2857,30 @@ final class PlotterApplicationRuntime:
       hasUnresolvedAttempt = true
     } else { hasUnresolvedAttempt = false }
     let runOwnsPlan = run?.ownsWorkflow == true || run?.terminal != nil || hasUnresolvedAttempt
+    let draftMaterial = currentDrawingTargetMaterial
+    let preparation = runOwnsPlan ? run?.preparation ?? .unavailable
+      : currentDrawingPreparation(for: draft, material: draftMaterial)
+    let units = receivedDrawings.projectedDrawing.flatMap { drawing in
+      drawing.program.id == draft.authoredProgram?.id && drawing.program.contentHash == draft.authoredProgram?.contentHash
+        ? drawing.units : nil
+    }
+    let unknownAuthoredWidth = units?.nominalPenWidthMM == nil
+    let drawingPreview = DrawingStudioPreview.resolve(draftProgram: draft.program, draftPlan: draft.plan,
+      retainedPlan: run?.retainedExecutionPlan, runOwnsPlan: runOwnsPlan, preparation: preparation,
+      retainedIntent: run?.retainedIntent, draftMaterial: draftMaterial, unknownAuthoredWidth: unknownAuthoredWidth,
+      referenceHeightMM: units?.intendedPhysicalFieldMM?.height, draftFrameIDs: draft.frameStrokeIDs,
+      retainedWithoutActivePreparation: runOwnsPlan && run?.ownsWorkflow != true,
+      retainedWidthUnknown: run?.terminal?.record.program.source?.kind == StrokeAuthoring.producerID)
+    let frameIDs = drawingPreview?.frameIDs ?? []
+    let overlaySource: PlotterDrawingDraftPreview?
+    if runOwnsPlan {
+      // Only reuse points backed by the retained attempt's actual optics.
+      if let registration = drawingPreview?.cameraRegistration,
+        let optics = draft.preview?.projectionOptics, optics.cameraFromMachine == registration.cameraFromMachine,
+        draft.projection.externalFacts.opticalConfiguration == registration.applicability.opticalConfiguration {
+        overlaySource = draft.preview
+      } else { overlaySource = nil }
+    } else { overlaySource = draft.preview }
     let editingIsEnabled = !runOwnsPlan
       && tipCalibrationRuntime.workingRegionEdit == nil
     let placement = DrawingStudioPlacementPresentation(
@@ -2856,7 +2894,9 @@ final class PlotterApplicationRuntime:
       canvas: DrawingStudioCanvasPresentation(
         draftProjection: draft.projection,
         placement: placement,
-        targetPreview: drawingStudioTargetPreview(from: draft.preview), frame: draft.frame
+        targetPreview: drawingStudioTargetPreview(from: overlaySource, matching: drawingPreview?.plan,
+          material: drawingPreview?.material, unknownAuthoredWidth: drawingPreview?.unknownAuthoredWidth ?? true,
+          frameIDs: frameIDs), frame: draft.frame
       ),
       editingIsEnabled: editingIsEnabled && !drawingRunRequiresNewPlan,
       runProjection: run?.projection,
@@ -2876,7 +2916,7 @@ final class PlotterApplicationRuntime:
       execution: run.flatMap { snapshot in
         guard snapshot.activeRunID != nil || snapshot.terminal != nil else { return nil }
         return DrawingStudioExecutionPresentation(snapshot: snapshot,
-          phaseDetail: drawingRunPhaseDetail(snapshot.phase))
+          phaseDetail: drawingRunPhaseDetail(snapshot.phase), frameIDs: frameIDs)
       },
       coverageExperiment: draft.coverageExperiment,
       coverageAssessment: draft.coverageAssessment,
@@ -2886,9 +2926,7 @@ final class PlotterApplicationRuntime:
       residualAnalysis: draft.residualAnalysis,
       drawBorder: draft.drawBorder,
       paperReplacementStatus: paperReplacementStatus,
-      drawingPreview: DrawingStudioPreview.resolve(draftProgram: draft.program, draftPlan: draft.plan,
-        retainedPlan: run?.retainedExecutionPlan,
-        runOwnsPlan: runOwnsPlan)
+      drawingPreview: drawingPreview
     )
   }
 
@@ -3019,10 +3057,71 @@ final class PlotterApplicationRuntime:
     )
   }
 
-  private func drawingStudioTargetPreview(
-    from preview: PlotterDrawingDraftPreview?
+  private func currentDrawingPreparation(for draft: PlotterDrawingDraftSnapshot,
+    material: DrawingTarget.Material?) -> PlotterDrawingPreparationProjection {
+    if let plot = currentPreparedPlot(for: draft, material: material) { return .prepared(plot) }
+    if let plan = draft.plan, drawingRunSnapshot?.preparationPlanID == plan.revisionID,
+      case .refused(let refusal) = drawingRunSnapshot?.preparation { return .refused(refusal) }
+    return .unavailable
+  }
+
+  var drawingDeviceDetailStatus: String? {
+    let draft = drawingDraftSnapshot
+    guard drawingFrameEditSession == nil, draft.plan != nil else { return nil }
+    switch currentDrawingPreparation(for: draft, material: currentDrawingTargetMaterial) {
+    case .prepared(let plot):
+      let device = plot.preparation
+      return "The schedule has \(device.scheduledMotionCount) moves, \(device.coalescedSourceSegmentCount) coalesced source segments and \(device.capture.belowStepSegmentCount) moves below one step on both axes."
+    case .refused(let refusal): return refusal.localizedDescription
+    case .unavailable: return "Device preparation unavailable."
+    }
+  }
+
+  private func currentPreparedPlot(for draft: PlotterDrawingDraftSnapshot,
+    material: DrawingTarget.Material?) -> PlotterDrawingPreparedPlot? {
+    guard let plot = drawingRunSnapshot?.preparation.preparedPlot,
+      plot.plan.contentHash == draft.plan?.contentHash, plot.placementID == draft.placementID,
+      plot.preparation.capture.target.material == material,
+      plot.registration == tipCameraRegistration,
+      plot.preparation.isCurrent(machineSnapshot?.machine),
+      plot.preparation.capture.target.pen.raisedSpindleValue == currentPenActuationProfile.raisedSpindleValue,
+      plot.preparation.capture.target.pen.loweredSpindleValue == currentPenActuationProfile.loweredSpindleValue,
+      plot.preparation.capture.target.pen.settleSeconds == currentPenActuationProfile.settleSeconds else { return nil }
+    return plot
+  }
+
+  private struct DrawingTargetMaterialKey: Equatable {
+    let registration: TipCameraRegistration
+    let recordKey: String?
+    let paperStock: String?
+    let pen: PenActuationProfile
+  }
+  @ObservationIgnored private var drawingTargetMaterialCache:
+    (key: DrawingTargetMaterialKey, material: DrawingTarget.Material)?
+
+  private var currentDrawingTargetMaterial: DrawingTarget.Material? {
+    guard let registration = tipCameraRegistration else { return nil }
+    let record = drawingMaterials.activeRecord
+    let stock = materialPaperStock.trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = DrawingTargetMaterialKey(registration: registration, recordKey: record?.profile.key,
+      paperStock: stock.isEmpty ? nil : materialPaperStock, pen: currentPenActuationProfile)
+    if let cache = drawingTargetMaterialCache, cache.key == key { return cache.material }
+    let material = DrawingRunAttemptContext.targetMaterial(profile: record?.profile, applicability: record?.applicability,
+      paperStock: key.paperStock, registration: registration,
+      drawingFeed: PlotterMotionThroughput.applicationXYFeedMMPerMinute, pen: key.pen)
+    drawingTargetMaterialCache = (key, material)
+    return material
+  }
+
+  func drawingStudioTargetPreview(
+    from preview: PlotterDrawingDraftPreview?, matching plan: ExecutionPlanRevision?, material: DrawingTarget.Material?,
+    unknownAuthoredWidth: Bool, frameIDs: Set<StrokeID>
   ) -> DrawingStudioTargetPreview? {
     guard let preview else { return nil }
+    if !preview.strokes.isEmpty {
+      guard let plan, plan.revisionID == preview.planRevisionID,
+        plan.sourceProgramContentHash == preview.programContentHash else { return nil }
+    }
     let status: DrawingStudioTargetPreviewStatus = switch preview.status {
     case .unavailable(_, let remedy): .unavailable(reason: remedy)
     case .outsideDrawableRegion(let reason): .outsideDrawableRegion(reason: reason)
@@ -3030,13 +3129,34 @@ final class PlotterApplicationRuntime:
       .diagnosticOnly(reason: tipApplicabilityDiagnosticDetail(limitation))
     case .ready: .ready
     }
+    let geometry: DrawingRenderGeometry<CameraPixelSpace>?
+    if let plan, plan.revisionID == preview.planRevisionID,
+      plan.strokes.count == preview.strokes.count {
+      let optics = preview.projectionOptics
+      let key = DrawingCameraRenderKey(plan: plan.contentHash, optics: optics, material: material,
+        unknownAuthoredWidth: unknownAuthoredWidth, frameIDs: frameIDs)
+      if let cache = drawingCameraRenderCache, cache.key == key {
+        geometry = cache.geometry
+      } else {
+        // Draft already projected these points through accepted tip calibration.
+        let projected = DrawingRenderGeometry(paths: zip(plan.strokes, preview.strokes).map { stroke, pixels in
+          let appearance: DrawingStrokeAppearance = optics == nil ? .unknown
+            : .placed(stroke.style, targetMaterial: material, unknownAuthoredWidth: unknownAuthoredWidth)
+          let width = optics.flatMap { optics in appearance.widthMM.map { $0 * optics.maximumPixelsPerControllerUnit } }
+          return DrawingRenderPath(id: stroke.logicalStrokeID, points: pixels.points, appearance: appearance,
+            width: width, isFrame: frameIDs.contains(stroke.logicalStrokeID))
+        })
+        if optics != nil { drawingCameraRenderCache = (key, projected) }
+        geometry = projected
+      }
+    } else { geometry = nil }
     return DrawingStudioTargetPreview(
       provenance: ExactFrameOverlayProvenance(preview.displayedFrame),
       strokes: preview.strokes,
       bounds: preview.bounds,
       programContentHash: preview.programContentHash.description,
       executionPlanContentHash: preview.planRevisionID?.description,
-      status: status, showsStrokeBounds: false
+      status: status, showsStrokeBounds: false, renderGeometry: geometry
     )
   }
 
@@ -3065,29 +3185,23 @@ final class PlotterApplicationRuntime:
     // Run start/pre-effect admission obtains its own fresh lower snapshot;
     // semantic Learning updates must not poll the controller for this cache.
     let interpreter = environment == .live ? machineSnapshot : nil
-    let runPlan: PlotterDrawingRunPlan?
-    if let program = draft.program,
-      let plan = draft.plan,
-      let paperCoverage = draft.paperCoverageObservation,
-      draft.paperCoverageIsCurrent,
-      let registration = capturedFacts.registration
-    {
-      runPlan = PlotterDrawingRunPlan(
-        draftRevision: draft.projection.draftRevision,
-        program: program,
-        placementID: draft.placementID,
-        plan: plan,
-        evidenceRole: draft.evidenceRole,
-        paperCoverage: paperCoverage,
-        registration: registration,
-        candidate: savedDrawingReference(for: program),
-        materialProfile: drawingMaterials.activeRecord?.profile,
+    let target: PlotterDrawingPreparationTarget?
+    if let program = draft.program, let plan = draft.plan, let registration = capturedFacts.registration {
+      target = PlotterDrawingPreparationTarget(program: program, plan: plan, placementID: draft.placementID,
+        registration: registration, materialProfile: drawingMaterials.activeRecord?.profile,
         materialApplicability: drawingMaterials.activeRecord?.applicability,
-        paperStock: materialPaperStock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : materialPaperStock
-      )
-    } else {
-      runPlan = nil
-    }
+        paperStock: materialPaperStock.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : materialPaperStock,
+        frameStrokeIDs: draft.frameStrokeIDs)
+    } else { target = nil }
+    let runPlan: PlotterDrawingRunPlan?
+    if let target, let paperCoverage = draft.paperCoverageObservation, draft.paperCoverageIsCurrent {
+      runPlan = PlotterDrawingRunPlan(
+        draftRevision: draft.projection.draftRevision, program: target.program, placementID: target.placementID,
+        plan: target.plan, evidenceRole: draft.evidenceRole, paperCoverage: paperCoverage,
+        registration: target.registration, candidate: savedDrawingReference(for: target.program),
+        materialProfile: target.materialProfile, materialApplicability: target.materialApplicability,
+        paperStock: target.paperStock, frameStrokeIDs: target.frameStrokeIDs)
+    } else { runPlan = nil }
     return PlotterDrawingRunExternalFacts(
       environment: environment,
       interactiveLearningIsComplete: interactiveLearningIsComplete,
@@ -3097,7 +3211,8 @@ final class PlotterApplicationRuntime:
       interpreter: interpreter,
       penActuationProfile: currentPenActuationProfile,
       physicalPositionUnavailableReason: retainedPoseApplicabilityRefusal,
-      acceptedMovementBounds: try? SparseTipBatchMarkPlan.boundaryEnvelope(for: acceptedBoundaryAggregates)
+      acceptedMovementBounds: try? SparseTipBatchMarkPlan.boundaryEnvelope(for: acceptedBoundaryAggregates),
+      preparationTarget: target
     )
   }
 

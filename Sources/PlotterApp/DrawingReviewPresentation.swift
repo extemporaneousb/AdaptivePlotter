@@ -9,21 +9,39 @@ import PlotterRuntime
 struct DrawingReviewGeometry {
   let title: String
   let explanation: String
-  let preview: PortraitPlanePreview
+  private let makePreview: () -> PortraitPlanePreview
+  var preview: PortraitPlanePreview { makePreview() }
+  let plotPreview: DrawingStudioPreview?
 
   static let unavailableExplanation = "Geometry unavailable: this historical result retains neither an execution plan nor its source program."
 
-  static func resolve(plan: ExecutionPlanRevision?, sourceProgram: DrawingProgram?, completedStrokeCount: Int? = nil) -> Self? {
+  static func resolve(_ record: DrawingRunEvidenceRecord) -> Self? {
+    let intent = record.attemptEvidence?.intent
+    return resolve(plan: record.plan.executionPlan ?? intent?.plan, sourceProgram: intent?.context.program, intent: intent,
+      retainedWidthUnknown: record.program.source?.kind == StrokeAuthoring.producerID)
+  }
+
+  static func resolve(plan: ExecutionPlanRevision?, sourceProgram: DrawingProgram?, completedStrokeCount: Int? = nil,
+    intent: DrawingRunIntent? = nil, retainedWidthUnknown: Bool = false) -> Self? {
     if let plan {
+      let plotPreview = DrawingStudioPreview.resolve(draftProgram: nil, draftPlan: nil,
+        retainedPlan: plan, runOwnsPlan: true, retainedIntent: intent,
+        retainedWithoutActivePreparation: true, retainedWidthUnknown: retainedWidthUnknown)
       return Self(title: completedStrokeCount == nil ? "Retained execution plan" : "Planned through this stage",
         explanation: "Planned paths and placement retained with this result; not evidence of observed ink.",
-        preview: .planned(plan, completedStrokeCount: completedStrokeCount))
+        makePreview: {
+          if completedStrokeCount == nil, let plotPreview { return plotPreview.plane }
+          return .planned(plan, completedStrokeCount: completedStrokeCount,
+            targetMaterial: intent.map { DrawingStudioPreview.appearanceMaterial($0.context) },
+            unknownAuthoredWidth: DrawingStudioPreview.retainedAuthoredWidthIsUnknown(intent, fallback: retainedWidthUnknown),
+            frameIDs: DrawingStudioPreview.retainedFrameIDs(intent))
+        }, plotPreview: completedStrokeCount == nil ? plotPreview : nil)
     }
     guard let sourceProgram else { return nil }
     return Self(title: "Source reference",
       explanation: "Source program only; historical execution placement and clipping are unavailable.",
-      preview: PortraitPlanePreviewSource().resolve(program: sourceProgram,
-        nominalWidth: sourceProgram.strokes.first?.style.nominalLineWidth ?? 0.4))
+      makePreview: { .reference(sourceProgram, appearance: .unknown) },
+      plotPreview: nil)
   }
 
   static func photographExplanation(referenceCount: Int?, failed: Bool) -> String {

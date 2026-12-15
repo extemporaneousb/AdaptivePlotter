@@ -18,6 +18,7 @@ public struct PlotterDrawingRunPlan: Hashable, Sendable {
   public let materialProfile: DrawingMaterialProfileRevision?
   public let materialApplicability: DrawingMaterialApplicability?
   public let paperStock: String?
+  public let frameStrokeIDs: Set<StrokeID>
 
   public init(
     draftRevision: PlotterDrawingDraftRevision,
@@ -30,7 +31,8 @@ public struct PlotterDrawingRunPlan: Hashable, Sendable {
     candidate: DrawingRunCandidateReference? = nil,
     materialProfile: DrawingMaterialProfileRevision? = nil,
     materialApplicability: DrawingMaterialApplicability? = nil,
-    paperStock: String? = nil
+    paperStock: String? = nil,
+    frameStrokeIDs: Set<StrokeID> = []
   ) {
     precondition(plan.revisionID.rawValue == plan.contentHash)
     self.program = program
@@ -43,6 +45,7 @@ public struct PlotterDrawingRunPlan: Hashable, Sendable {
     self.materialProfile = materialProfile
     self.materialApplicability = materialApplicability
     self.paperStock = paperStock
+    self.frameStrokeIDs = frameStrokeIDs
     identity = PlotterDrawingRunPlanIdentity(
       draftRevision: draftRevision,
       programID: program.id,
@@ -57,10 +60,104 @@ public struct PlotterDrawingRunPlan: Hashable, Sendable {
   }
 }
 
+/// The placed artwork and the captured inputs required for device preparation.
+/// Paper coverage is an independent prerequisite for Run ownership.
+public final class PlotterDrawingPreparationTarget: Hashable, Sendable {
+  public let program: DrawingProgram
+  public let plan: ExecutionPlanRevision
+  public let placementID: UUID
+  public let registration: TipCameraRegistration
+  public let materialProfile: DrawingMaterialProfileRevision?
+  public let materialApplicability: DrawingMaterialApplicability?
+  public let paperStock: String?
+  public let frameStrokeIDs: Set<StrokeID>
+
+  public init(program: DrawingProgram, plan: ExecutionPlanRevision, placementID: UUID,
+    registration: TipCameraRegistration, materialProfile: DrawingMaterialProfileRevision? = nil,
+    materialApplicability: DrawingMaterialApplicability? = nil, paperStock: String? = nil,
+    frameStrokeIDs: Set<StrokeID> = []) {
+    self.program = program; self.plan = plan; self.placementID = placementID
+    self.registration = registration; self.materialProfile = materialProfile
+    self.materialApplicability = materialApplicability; self.paperStock = paperStock
+    self.frameStrokeIDs = frameStrokeIDs
+  }
+
+  convenience init(_ run: PlotterDrawingRunPlan) {
+    self.init(program: run.program, plan: run.plan, placementID: run.placementID,
+      registration: run.registration, materialProfile: run.materialProfile,
+      materialApplicability: run.materialApplicability, paperStock: run.paperStock, frameStrokeIDs: run.frameStrokeIDs)
+  }
+
+  public static func == (lhs: PlotterDrawingPreparationTarget, rhs: PlotterDrawingPreparationTarget) -> Bool {
+    lhs === rhs || (lhs.program.contentHash == rhs.program.contentHash && lhs.plan.contentHash == rhs.plan.contentHash
+      && lhs.placementID == rhs.placementID && lhs.registration == rhs.registration
+      && lhs.materialProfile == rhs.materialProfile && lhs.materialApplicability == rhs.materialApplicability
+      && lhs.paperStock == rhs.paperStock && lhs.frameStrokeIDs == rhs.frameStrokeIDs)
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(program.contentHash)
+    hasher.combine(plan.contentHash)
+    hasher.combine(placementID)
+    hasher.combine(registration)
+    hasher.combine(materialProfile)
+    hasher.combine(materialApplicability)
+    hasher.combine(paperStock)
+    hasher.combine(frameStrokeIDs)
+  }
+}
+
+/// An immutable prepared plot projected by the Run owner and consumed on Start.
+/// Share the immutable binding across Run state, UI and lower requests without
+/// enlarging each copied actor state and SwiftUI snapshot by an entire schedule.
+public final class PlotterDrawingPreparedPlot: Hashable, Sendable {
+  public let program: DrawingProgram
+  public let plan: ExecutionPlanRevision
+  public let placementID: UUID
+  public let registration: TipCameraRegistration
+  public let frameStrokeIDs: Set<StrokeID>
+  public let preparation: DrawingDevicePreparation
+  public let substitutesAuthoredWidth: Bool
+
+  init(program: DrawingProgram, plan: ExecutionPlanRevision, placementID: UUID,
+    registration: TipCameraRegistration, frameStrokeIDs: Set<StrokeID>, preparation: DrawingDevicePreparation) {
+    self.program = program; self.plan = plan; self.placementID = placementID
+    self.registration = registration; self.frameStrokeIDs = frameStrokeIDs; self.preparation = preparation
+    let material = preparation.capture.target.material
+    substitutesAuthoredWidth = material.profileKey != nil && plan.strokes.contains {
+      DrawingStrokeAppearance.placed($0.style, targetMaterial: material, unknownAuthoredWidth: false).source == .substituted
+    }
+  }
+
+  public static func == (lhs: PlotterDrawingPreparedPlot, rhs: PlotterDrawingPreparedPlot) -> Bool {
+    lhs === rhs || (lhs.placementID == rhs.placementID && lhs.frameStrokeIDs == rhs.frameStrokeIDs
+      && lhs.registration == rhs.registration && lhs.preparation == rhs.preparation)
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(placementID)
+    hasher.combine(registration)
+    hasher.combine(frameStrokeIDs)
+    hasher.combine(preparation)
+  }
+}
+
+public enum PlotterDrawingPreparationProjection: Hashable, Sendable {
+  case unavailable
+  case refused(DrawingDevicePreparation.Refusal)
+  case prepared(PlotterDrawingPreparedPlot)
+
+  public var preparedPlot: PlotterDrawingPreparedPlot? {
+    guard case .prepared(let plot) = self else { return nil }
+    return plot
+  }
+}
+
 public struct PlotterDrawingRunExternalFacts: Hashable, Sendable {
   public let environment: PlotterEnvironment
   public let interactiveLearningIsComplete: Bool
   public let plan: PlotterDrawingRunPlan?
+  public let preparationTarget: PlotterDrawingPreparationTarget?
   public let paperCoverageIsCurrent: Bool
   public let displayedFrame: DisplayedFrame?
   public let interpreter: RunInterpreterSnapshot?
@@ -77,11 +174,13 @@ public struct PlotterDrawingRunExternalFacts: Hashable, Sendable {
     interpreter: RunInterpreterSnapshot?,
     penActuationProfile: PenActuationProfile,
     physicalPositionUnavailableReason: String? = nil,
-    acceptedMovementBounds: AxisAlignedBounds<MachineSpace>? = nil
+    acceptedMovementBounds: AxisAlignedBounds<MachineSpace>? = nil,
+    preparationTarget: PlotterDrawingPreparationTarget? = nil
   ) {
     self.environment = environment
     self.interactiveLearningIsComplete = interactiveLearningIsComplete
     self.plan = plan
+    self.preparationTarget = plan.map(PlotterDrawingPreparationTarget.init) ?? preparationTarget
     self.paperCoverageIsCurrent = paperCoverageIsCurrent
     self.displayedFrame = displayedFrame
     self.interpreter = interpreter
@@ -242,6 +341,13 @@ public struct PlotterDrawingRunSnapshot: Hashable, Sendable {
   /// Exact geometry sealed by the active owner, or its retained terminal record.
   /// This never borrows the currently editable draft.
   public let retainedExecutionPlan: ExecutionPlanRevision?
+  public let preparation: PlotterDrawingPreparationProjection
+  public let preparationPlanID: ExecutionPlanRevisionID?
+  fileprivate let retainedStagedIntent: PlotterDrawingRunRuntime.ImmutablePayload<DrawingRunIntent>?
+  public var retainedIntent: DrawingRunIntent? {
+    if let terminal { return terminal.record.attemptEvidence?.intent }
+    return retainedStagedIntent?.value
+  }
   public let progress: DrawingPlanProgressSnapshot?
   public let executionDisposition: DrawingRunExecutionDisposition?
   public let stopCapabilityID: PlotterDrawingRunStopCapabilityID?
@@ -282,7 +388,7 @@ public protocol PlotterDrawingRunIssuancePreparation: Sendable {
 public actor PlotterDrawingRunRuntime {
   /// Share only immutable payloads between value-state copies. Replacing a
   /// payload allocates a new holder; no mutable lifecycle state is aliased.
-  private final class ImmutablePayload<Value: Sendable>: Sendable {
+  fileprivate final class ImmutablePayload<Value: Sendable>: Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
   }
@@ -291,6 +397,7 @@ public actor PlotterDrawingRunRuntime {
     let submission: PlotterDrawingRunSubmission
     let preparation: any PlotterDrawingRunIssuancePreparation
     let stopCapabilityID: PlotterDrawingRunStopCapabilityID
+    let projectedPreparation: PlotterDrawingPreparedPlot?
     var cancellationRequested = false
     var stoppingFromPhase: PlotterDrawingRunPhase?
     private var capturedFacts: ImmutablePayload<PlotterDrawingRunExternalFacts>?
@@ -298,7 +405,7 @@ public actor PlotterDrawingRunRuntime {
       get { capturedFacts?.value }
       set { capturedFacts = newValue.map(ImmutablePayload.init) }
     }
-    var devicePreparation: DrawingDevicePreparation?
+    var preparedPlot: PlotterDrawingPreparedPlot?
     var observationPlan: DrawingRunObservationPlan?
     var binding: DrawingJobIssuance?
     // The neutral service may turn an admission error into a durable reply.
@@ -307,9 +414,10 @@ public actor PlotterDrawingRunRuntime {
     var publication: (any DrawingJobPublication)?
     init(id: UUID, submission: PlotterDrawingRunSubmission,
       preparation: any PlotterDrawingRunIssuancePreparation,
-      stopCapabilityID: PlotterDrawingRunStopCapabilityID) {
+      stopCapabilityID: PlotterDrawingRunStopCapabilityID, projectedPreparation: PlotterDrawingPreparedPlot?) {
       self.id = id; self.submission = submission; self.preparation = preparation
       self.stopCapabilityID = stopCapabilityID
+      self.projectedPreparation = projectedPreparation
     }
   }
   private struct AdmissionLatchState: Sendable {
@@ -326,20 +434,27 @@ public actor PlotterDrawingRunRuntime {
     let requestID: UUID
     let plan: PlotterDrawingRunPlan
     let capturedEffectFacts: CapturedEffectFacts
-    let devicePreparation: DrawingDevicePreparation
+    let preparedPlot: PlotterDrawingPreparedPlot
+    var devicePreparation: DrawingDevicePreparation { preparedPlot.preparation }
     let stopCapabilityID: PlotterDrawingRunStopCapabilityID
     var cancellationRequested = false
   }
 
   private struct DevicePreparationKey: Hashable {
+    let placementID: UUID
     let planHash: Digest
     let configuration: DrawingDeviceCapabilities.Configuration
+    let registration: TipCameraRegistration
+    let frameStrokeIDs: Set<StrokeID>
     let movement: AxisAlignedBounds<MachineSpace>
     let pen: PenActuationProfile
-    let material: DrawingTarget.Material
+    let materialProfile: DrawingMaterialProfileRevision?
+    let materialApplicability: DrawingMaterialApplicability?
+    let paperStock: String?
   }
+  package private(set) var devicePreparationBuildCount = 0
   private var cachedDevicePreparation:
-    (key: DevicePreparationKey, result: Result<DrawingDevicePreparation, DrawingDevicePreparation.Refusal>)?
+    (key: DevicePreparationKey, projection: PlotterDrawingPreparationProjection)?
 
   private struct NominalTravelKey: Equatable {
     let capture: DrawingDeviceCapture
@@ -392,6 +507,8 @@ public actor PlotterDrawingRunRuntime {
   private struct SourceState: Sendable {
     var revision = PlotterDrawingRunRevision(rawValue: 0)
     var phase = PlotterDrawingRunPhase.idle
+    var preparation = PlotterDrawingPreparationProjection.unavailable
+    var preparationPlanID: ExecutionPlanRevisionID?
     var readiness = PlotterDrawingRunReadiness.synchronizing
     var active: ActiveRun?
     var pending: PendingRun?
@@ -425,7 +542,7 @@ public actor PlotterDrawingRunRuntime {
     var evidencePersistence = PlotterDrawingRunEvidencePersistence.none
     var evidenceArchiveAvailability = PlotterDrawingRunEvidenceArchiveAvailability.awaitingLoad
     var pendingRecord: DrawingRunEvidenceRecord?
-    private var retainedStagedIntent: ImmutablePayload<DrawingRunIntent>?
+    var retainedStagedIntent: ImmutablePayload<DrawingRunIntent>?
     var stagedIntent: DrawingRunIntent? {
       get { retainedStagedIntent?.value }
       set { retainedStagedIntent = newValue.map(ImmutablePayload.init) }
@@ -506,6 +623,8 @@ public actor PlotterDrawingRunRuntime {
     let previous = snapshot(state, environment: environment)
     state.currentPlanIdentity = currentFacts.plan?.identity
     indexEquivalentPhysicalPlan(in: &state, facts: currentFacts)
+    state.preparation = preparation(for: currentFacts, machine: currentFacts.interpreter?.machine)
+    state.preparationPlanID = currentFacts.preparationTarget?.plan.revisionID
     state.readiness = readiness(state: state, facts: currentFacts, controller: currentFacts.interpreter)
     if state.active == nil, state.pending == nil, state.terminal == nil { state.phase = .idle }
     guard snapshot(state, environment: environment) != previous else { return previous }
@@ -759,8 +878,14 @@ public actor PlotterDrawingRunRuntime {
         remedy: admissionClosed ? .restartApplication : .useCurrentProjection)
     }
     // No facts/interpreter/retention await precedes this owner and exact Stop.
+    let projectedPlot = state.preparation.preparedPlot.flatMap { plot -> PlotterDrawingPreparedPlot? in
+      guard let identity = submission.projection.planIdentity,
+        plot.plan.revisionID == identity.planRevisionID, plot.plan.contentHash == identity.planContentHash,
+        plot.placementID == identity.placementID else { return nil }
+      return plot
+    }
     let pending = PendingRun(id: UUID(), submission: submission, preparation: preparation,
-      stopCapabilityID: PlotterDrawingRunStopCapabilityID())
+      stopCapabilityID: PlotterDrawingRunStopCapabilityID(), projectedPreparation: projectedPlot)
     state.pending = pending; state.nativeRequestID = submission.requestID
     state.nativeRequestStamp = preparation.requestStamp; state.nativeResult = nil
     state.phase = .validating; state.lastRefusal = nil
@@ -805,7 +930,7 @@ public actor PlotterDrawingRunRuntime {
       states[environment]?.pending?.refusal = failure
       throw PreparationFailure.factRefusal(failure)
     }
-    guard states[environment]?.pending?.devicePreparation?.isCurrent(controller?.machine) == true else {
+    guard states[environment]?.pending?.preparedPlot?.preparation.isCurrent(controller?.machine) == true else {
       let failure = PreEffectRefusal(owner: Authority.interpreter, reason: .drawingDeviceAdmissionRefused,
         remedy: .restoreControllerReadiness)
       states[environment]?.pending?.refusal = failure
@@ -821,18 +946,24 @@ public actor PlotterDrawingRunRuntime {
       let controller = await interpreter.snapshot()
       guard pendingIsCurrent(id, environment: environment) else { throw PreparationFailure.cancelled("Drawing preparation was stopped.") }
       var checking = states[environment] ?? SourceState(); checking.pending = nil
+      checking.preparation = preparation(for: currentFacts, machine: controller?.machine)
       let readiness = readiness(state: checking, facts: currentFacts, controller: controller)
       states[environment]?.readiness = readiness
+      states[environment]?.preparation = checking.preparation
+      states[environment]?.preparationPlanID = currentFacts.preparationTarget?.plan.revisionID
       if case .unavailable(let issue) = readiness { throw PreparationFailure.ownerRefusal(issue) }
-      guard case .ready = readiness, let plan = currentFacts.plan,
-        let bounds = currentFacts.acceptedMovementBounds, let position = controller?.machine.position else {
+      guard case .ready = readiness, let preparedPlot = checking.preparation.preparedPlot,
+        let position = controller?.machine.position else {
         throw PreparationFailure.refused("Drawing readiness is synchronizing.")
       }
-      let prepared = try devicePreparation(plan: plan, movement: bounds,
-        pen: currentFacts.penActuationProfile, machine: controller?.machine)
+      guard pending.projectedPreparation == preparedPlot else {
+        throw PreparationFailure.ownerRefusal(.init(owner: Authority.run, reason: .staleProjection,
+          remedy: .useCurrentProjection, detail: "Plot preparation changed. Check the current schedule before drawing."))
+      }
+      let prepared = preparedPlot.preparation
       let observation: DrawingRunObservationPlan
       do {
-        observation = try nominalTravel(for: prepared, plan: plan.plan, from: position)
+        observation = try nominalTravel(for: prepared, plan: preparedPlot.plan, from: position)
       } catch {
         throw PreparationFailure.ownerRefusal(.init(owner: Authority.run, reason: .drawingDeviceAdmissionRefused,
           remedy: .reviewExactPlan, detail: error.localizedDescription))
@@ -850,7 +981,7 @@ public actor PlotterDrawingRunRuntime {
       admitted.jobPublicationContext = nil; admitted.jobSettlementPublished = false
       admitted.review = .livePreview
       admitted.pending?.initialFacts = currentFacts
-      admitted.pending?.devicePreparation = prepared
+      admitted.pending?.preparedPlot = preparedPlot
       admitted.pending?.observationPlan = observation
       advance(&admitted); states[environment] = admitted; _ = publish(admitted, environment: environment)
       let reply = try await pending.preparation.prepareAndSubmit(pendingID: id, submission: pending.submission,
@@ -902,11 +1033,14 @@ public actor PlotterDrawingRunRuntime {
   /// Re-entry is only continuation of this runtime's exact retained pending
   /// task. The service has released its short transition before invoking it.
   public func continuePreparedIssuance(pendingID: UUID, binding: DrawingJobIssuance,
-    candidate: DrawingRunCandidateReference, publication: any DrawingJobPublication) async throws {
+    candidate: DrawingRunCandidateReference, authoredWidth: DrawingRunAuthoredWidth? = nil,
+    publication: any DrawingJobPublication) async throws {
     let environment = states.first(where: { $0.value.pending?.id == pendingID })?.key ?? .live
     guard let pending = states[environment]?.pending, pending.id == pendingID,
       let initialFacts = pending.initialFacts, let originalPlan = initialFacts.plan,
-      let prepared = pending.devicePreparation, let observation = pending.observationPlan, binding.key.request == pending.submission.requestID.rawValue,
+      let preparedPlot = pending.preparedPlot, let observation = pending.observationPlan,
+      preparedPlot.placementID == originalPlan.placementID, preparedPlot.plan.contentHash == originalPlan.plan.contentHash,
+      binding.key.request == pending.submission.requestID.rawValue,
       candidate.authoredDrawing == binding.drawing, candidate.matches(originalPlan.program) else { throw DrawingRunEvidenceError.invalidAttemptContext }
     states[environment]?.pending?.binding = binding; states[environment]?.pending?.publication = publication
     states[environment]?.jobPublicationContext = .init(binding: binding, publication: publication)
@@ -917,9 +1051,10 @@ public actor PlotterDrawingRunRuntime {
         program: originalPlan.program, placementID: originalPlan.placementID, plan: originalPlan.plan,
         evidenceRole: originalPlan.evidenceRole, paperCoverage: originalPlan.paperCoverage,
         registration: originalPlan.registration, candidate: candidate, materialProfile: originalPlan.materialProfile,
-        materialApplicability: originalPlan.materialApplicability, paperStock: originalPlan.paperStock)
-      let body = try proposalBody(plan: plan, facts: initialFacts, prepared: prepared, observation: observation,
-        requestID: pending.submission.requestID.rawValue)
+        materialApplicability: originalPlan.materialApplicability, paperStock: originalPlan.paperStock,
+        frameStrokeIDs: originalPlan.frameStrokeIDs)
+      let body = try proposalBody(plan: plan, facts: initialFacts, prepared: preparedPlot.preparation, observation: observation,
+        requestID: pending.submission.requestID.rawValue, authoredWidth: authoredWidth)
       guard pendingIsCurrent(pendingID, environment: environment) else { throw PreparationFailure.cancelled("Stop before proposal publication.") }
       try await requireCurrentPendingFacts(pendingID, environment: environment, expected: initialFacts)
       let proposal = try DrawingRunIssuanceProposal(body: body, binding: binding)
@@ -931,7 +1066,7 @@ public actor PlotterDrawingRunRuntime {
       state.stagedIntent = staged.intent; state.phase = .stagingIntent
       if case .newlyStaged = staged.disposition {
         state.active = ActiveRun(runID: staged.intent.runID, requestID: body.requestID, plan: plan,
-          capturedEffectFacts: CapturedEffectFacts(initialFacts), devicePreparation: prepared,
+          capturedEffectFacts: CapturedEffectFacts(initialFacts), preparedPlot: preparedPlot,
           stopCapabilityID: pending.stopCapabilityID,
           cancellationRequested: !pendingIsCurrent(pendingID, environment: environment))
       } else {
@@ -956,12 +1091,13 @@ public actor PlotterDrawingRunRuntime {
     }
   }
   private func proposalBody(plan: PlotterDrawingRunPlan, facts initialFacts: PlotterDrawingRunExternalFacts,
-    prepared: DrawingDevicePreparation, observation: DrawingRunObservationPlan, requestID: UUID) throws -> DrawingRunIntentBody {
+    prepared: DrawingDevicePreparation, observation: DrawingRunObservationPlan, requestID: UUID,
+    authoredWidth: DrawingRunAuthoredWidth?) throws -> DrawingRunIntentBody {
     let context = try DrawingRunAttemptContext(program: plan.program, registration: plan.registration,
       materialProfile: plan.materialProfile, materialApplicability: plan.materialApplicability, paperStock: plan.paperStock,
       drawingFeedMMPerMinute: PlotterMotionThroughput.applicationXYFeedMMPerMinute,
       penActuationProfile: initialFacts.penActuationProfile, paper: plan.paperCoverage.paper, candidate: plan.candidate,
-      motionRecipe: prepared.motionRecipe, deviceCapture: prepared.capture)
+      motionRecipe: prepared.motionRecipe, deviceCapture: prepared.capture, authoredWidth: authoredWidth)
     return try .init(requestID: requestID, plan: plan.plan, placementID: plan.placementID, role: plan.evidenceRole,
       context: context, observationPlan: observation, recordedAt: RuntimeTimestamp(monotonicNanoseconds: clock.nowNanoseconds()),
       devicePreparation: prepared)
@@ -2308,14 +2444,23 @@ public actor PlotterDrawingRunRuntime {
     _ state: SourceState,
     environment: PlotterEnvironment
   ) -> PlotterDrawingRunSnapshot {
-    let unresolvedPlan: ExecutionPlanRevision?
-    if case .intentPublicationIncomplete(let runID, _) = state.evidencePersistence,
-      let intent = state.stagedIntent, intent.runID == runID {
-      unresolvedPlan = intent.plan
+    let stagedIntent: ImmutablePayload<DrawingRunIntent>?
+    if state.terminal == nil, let holder = state.retainedStagedIntent {
+      if state.active?.runID == holder.value.runID || state.pending?.submission.requestID.rawValue == holder.value.requestID {
+        stagedIntent = holder
+      } else if case .intentPublicationIncomplete(let runID, _) = state.evidencePersistence, holder.value.runID == runID {
+        stagedIntent = holder
+      } else { stagedIntent = nil }
+    } else { stagedIntent = nil }
+    let projectedPreparation: PlotterDrawingPreparationProjection
+    if let plot = state.active?.preparedPlot ?? state.pending?.preparedPlot ?? state.pending?.projectedPreparation {
+      projectedPreparation = .prepared(plot)
+    } else if state.terminal != nil || stagedIntent != nil {
+      // History reads its captured intent. Current device changes cannot
+      // repaint the previous attempt from a new preparation.
+      projectedPreparation = .unavailable
     } else {
-      // A completed new-run handoff may leave historical staged evidence in
-      // memory. It must never regain current-preview ownership.
-      unresolvedPlan = nil
+      projectedPreparation = state.preparation
     }
     return PlotterDrawingRunSnapshot(
       projection: projection(state, environment: environment),
@@ -2323,7 +2468,12 @@ public actor PlotterDrawingRunRuntime {
       activeRunID: state.active?.runID,
       pendingRequestID: state.pending?.submission.requestID,
       planIdentity: state.active?.plan.identity ?? state.currentPlanIdentity,
-      retainedExecutionPlan: state.active?.plan.plan ?? state.terminal?.record.plan.executionPlan ?? unresolvedPlan,
+      retainedExecutionPlan: state.active?.plan.plan ?? state.pending?.preparedPlot?.plan
+        ?? state.pending?.projectedPreparation?.plan ?? state.terminal?.record.plan.executionPlan ?? stagedIntent?.value.plan,
+      preparation: projectedPreparation,
+      preparationPlanID: projectedPreparation.preparedPlot?.plan.revisionID
+        ?? (state.terminal == nil && stagedIntent == nil ? state.preparationPlanID : nil),
+      retainedStagedIntent: stagedIntent,
       progress: state.progress,
       executionDisposition: state.terminal?.record.executionDisposition ?? state.pendingRecord?.executionDisposition,
       stopCapabilityID: state.active?.stopCapabilityID ?? state.pending?.stopCapabilityID,
@@ -2581,39 +2731,54 @@ public actor PlotterDrawingRunRuntime {
     return true
   }
 
-  private func devicePreparation(plan: PlotterDrawingRunPlan, movement: AxisAlignedBounds<MachineSpace>,
-    pen: PenActuationProfile, machine: MachineSnapshot?) throws -> DrawingDevicePreparation {
-    guard plan.plan.sourceProgramID == plan.program.id,
-      plan.plan.sourceProgramContentHash == plan.program.contentHash else {
-      throw DrawingDevicePreparation.Refusal.programPlanMismatch
+  private func preparation(for facts: PlotterDrawingRunExternalFacts,
+    machine: MachineSnapshot?) -> PlotterDrawingPreparationProjection {
+    guard facts.environment == .live, let target = facts.preparationTarget,
+      let movement = facts.acceptedMovementBounds else { return .unavailable }
+    guard target.plan.sourceProgramID == target.program.id,
+      target.plan.sourceProgramContentHash == target.program.contentHash,
+      target.frameStrokeIDs.count <= 1,
+      target.frameStrokeIDs.allSatisfy({ frame in target.plan.strokes.contains { $0.logicalStrokeID == frame } }) else {
+      return .refused(.programPlanMismatch)
     }
     guard let configuration = machine?.drawingDeviceCapabilities?.configuration else {
       cachedDevicePreparation = nil
-      throw DrawingDevicePreparation.Refusal.configurationUnavailable
+      return .refused(.configurationUnavailable)
     }
     let feed = PlotterMotionThroughput.applicationXYFeedMMPerMinute
-    let material = DrawingRunAttemptContext.targetMaterial(profile: plan.materialProfile,
-      applicability: plan.materialApplicability, paperStock: plan.paperStock, registration: plan.registration,
-      drawingFeed: feed, pen: pen)
-    let key = DevicePreparationKey(planHash: plan.plan.contentHash, configuration: configuration,
-      movement: movement, pen: pen, material: material)
-    if let cached = cachedDevicePreparation, cached.key == key {
-      switch cached.result {
-      case .success(let device) where device.isCurrent(machine): return device
-      case .failure(let error): throw error
-      default: break
-      }
+    let pen = facts.penActuationProfile
+    let key = DevicePreparationKey(placementID: target.placementID, planHash: target.plan.contentHash,
+      configuration: configuration, registration: target.registration, frameStrokeIDs: target.frameStrokeIDs,
+      movement: movement, pen: pen, materialProfile: target.materialProfile,
+      materialApplicability: target.materialApplicability, paperStock: target.paperStock)
+    if let cached = cachedDevicePreparation, cached.key == key,
+      cached.projection.preparedPlot?.preparation.isCurrent(machine) != false {
+      return cached.projection
     }
+    let projection: PlotterDrawingPreparationProjection
     do {
-      let prepared = try DrawingDevicePreparation(program: plan.program, plan: plan.plan, machine: machine,
+      let materialHash = try target.materialProfile.map {
+        try DrawingRunAttemptContext.materialContextHash(profile: $0, applicability: target.materialApplicability)
+      }
+      let provenance = try PlotterDrawingPlanningAdapter.planningProvenance(for: target.registration,
+        materialContextHash: materialHash)
+      guard provenance == target.plan.provenance else { throw DrawingDevicePreparation.Refusal.programPlanMismatch }
+      let material = DrawingRunAttemptContext.targetMaterial(profile: target.materialProfile,
+        applicability: target.materialApplicability, paperStock: target.paperStock, registration: target.registration,
+        drawingFeed: feed, pen: pen)
+      devicePreparationBuildCount += 1
+      let prepared = try DrawingDevicePreparation(program: target.program, plan: target.plan, machine: machine,
         acceptedMovementBounds: movement, material: material, travelFeedMMPerMinute: feed,
         drawingFeedMMPerMinute: feed, penActuationProfile: pen)
-      cachedDevicePreparation = (key, .success(prepared))
-      return prepared
+      projection = .prepared(.init(program: target.program, plan: target.plan, placementID: target.placementID,
+        registration: target.registration, frameStrokeIDs: target.frameStrokeIDs, preparation: prepared))
     } catch let refusal as DrawingDevicePreparation.Refusal {
-      cachedDevicePreparation = (key, .failure(refusal))
-      throw refusal
+      projection = .refused(refusal)
+    } catch {
+      projection = .refused(.invalidWireGeometry)
     }
+    cachedDevicePreparation = (key, projection)
+    return projection
   }
 
   private func nominalTravel(for prepared: DrawingDevicePreparation, plan: ExecutionPlanRevision,
@@ -2695,17 +2860,16 @@ public actor PlotterDrawingRunRuntime {
     }
     if let detail = Self.controllerReadinessDetail(controller, requiresPenUp: false) {
       block(Authority.interpreter, .controllerUnavailable, .restoreControllerReadiness, detail)
-    } else if let plan = facts.plan, let movement = facts.acceptedMovementBounds,
-      let machine = controller?.machine, let position = machine.position {
-      do {
-        let prepared = try devicePreparation(plan: plan, movement: movement,
-          pen: facts.penActuationProfile, machine: machine)
-        _ = try nominalTravel(for: prepared, plan: plan.plan, from: position)
-      } catch DrawingDevicePreparation.Refusal.configurationUnavailable {
+    } else if facts.plan != nil, facts.acceptedMovementBounds != nil, let position = controller?.machine.position {
+      switch state.preparation {
+      case .prepared(let plot):
+        do { _ = try nominalTravel(for: plot.preparation, plan: plot.plan, from: position) }
+        catch { block(Authority.run, .drawingDeviceAdmissionRefused, .reviewExactPlan, error.localizedDescription) }
+      case .refused(.configurationUnavailable), .unavailable:
         block(Authority.interpreter, .drawingDeviceAdmissionRefused, .restoreControllerReadiness,
           DrawingDevicePreparation.Refusal.configurationUnavailable.localizedDescription)
-      } catch {
-        block(Authority.run, .drawingDeviceAdmissionRefused, .reviewExactPlan, error.localizedDescription)
+      case .refused(let refusal):
+        block(Authority.run, .drawingDeviceAdmissionRefused, .reviewExactPlan, refusal.localizedDescription)
       }
     }
     if let first = issues.first {
@@ -2835,4 +2999,16 @@ public actor PlotterDrawingRunRuntime {
 
 private extension SamePoseFrameSample {
   var drawingRunDisplayedFrame: DisplayedFrame { DisplayedFrame(source: source, frame: frame) }
+}
+
+
+extension PlotterDrawingRunRuntime.ImmutablePayload: Equatable where Value: Equatable {
+  static func == (lhs: PlotterDrawingRunRuntime.ImmutablePayload<Value>,
+                  rhs: PlotterDrawingRunRuntime.ImmutablePayload<Value>) -> Bool {
+    lhs === rhs || lhs.value == rhs.value
+  }
+}
+
+extension PlotterDrawingRunRuntime.ImmutablePayload: Hashable where Value: Hashable {
+  func hash(into hasher: inout Hasher) { hasher.combine(value) }
 }

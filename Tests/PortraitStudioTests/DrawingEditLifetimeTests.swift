@@ -90,15 +90,18 @@ struct DrawingEditLifetimeTests {
     await sketches.shutdown(); await library.closeLibrary()
   }
 
-  @Test("Editor retries the same failed atomic parent-child intent without duplicate revisions", arguments: [LibraryExchangeCatalogBoundary.beforeSQLCommit, .afterSQLCommit])
-  func stableIntentRetry(boundary: LibraryExchangeCatalogBoundary) async throws {
+  @Test("Editor retries the same failed atomic parent-child intent without duplicate revisions",
+    arguments: [LibraryExchangeCatalogBoundary.beforeSQLCommit, .afterSQLCommit], [false, true])
+  func stableIntentRetry(boundary: LibraryExchangeCatalogBoundary, artwork: Bool) async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root); try await library.open()
     let sketches = PortraitSketchCollection(library: library)
     let base = try DrawingEditFixture.value()
     sketches.selectTemporary(base)
     let editor = PortraitLineEditModel(base: base, sketches: sketches)
-    await editor.load(); editor.remove([try #require(base.program.strokes.first).id])
+    await editor.load()
+    editor.remove([try #require(base.program.strokes.first).id])
+    if artwork { editor.addStroke(points: try [.init(x: 7, y: 20), .init(x: 18, y: 27)]) }
     try await library.editFault(boundary)
     #expect(await editor.save() == false)
     #expect(editor.savedDrawing == nil)
@@ -111,7 +114,9 @@ struct DrawingEditLifetimeTests {
     let child = try #require(editor.savedDrawing)
     #expect(recovered.contains(try #require(child.reference)))
     #expect(Set(try await library.drawings().entries.map(\.reference)) == Set(recovered))
-    #expect(child.program.strokes == base.program.strokes.dropFirst().map { $0 })
+    #expect(Array(child.program.strokes.prefix(2)) == Array(base.program.strokes.dropFirst()))
+    #expect(child.program.strokes.count == (artwork ? 3 : 2))
+    #expect(editor.draftCompilationCount == (artwork ? 2 : 0))
     #expect(await editor.save())
     #expect(Set(try await library.drawings().entries.map(\.reference)) == Set(recovered))
     await sketches.shutdown(); await library.closeLibrary()
@@ -146,7 +151,20 @@ struct DrawingEditLifetimeTests {
       #expect(next.savedDrawing?.program.strokes == base.program.strokes.filter { $0.id != ids[1] })
       next.close(); await reopened.shutdown()
     } else {
+      editor.selection = [ids[1]]
+      editor.moveSelected(by: try .init(dx: -1000, dy: 0))
+      await editor.drainSupersededPreparations()
+      let unchanged = await library.pendingEditResources()
+      #expect(editor.error != nil && unchanged.count == 2 && Set(unchanged.roots) == Set(pending.roots))
+
       editor.remove([ids[1]])
+      await editor.drainSupersededPreparations()
+      let remaining = await library.pendingEditResources()
+      let retiredRoots = Set(pending.roots).subtracting(remaining.roots)
+      #expect(remaining.count == 1 && remaining.roots.count == 1 && retiredRoots.count == 1)
+      for url in retiredRoots { #expect(!FileManager.default.fileExists(atPath: url.path)) }
+      #expect(remaining.roots.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+      #expect(editor.savedDrawing == nil)
       #expect(await editor.save())
       #expect(editor.savedDrawing?.program.strokes == [base.program.strokes[2]])
       editor.close(); await sketches.shutdown()
@@ -179,8 +197,9 @@ struct DrawingEditLifetimeTests {
     await sketches.shutdown(); await library.closeLibrary()
   }
 
-  @Test("A held save cannot replace a dismissed or same-geometry switched selection", arguments: ["dismiss", "switch"])
-  func staleSaveCompletion(mode: String) async throws {
+  @Test("A held save cannot replace a dismissed or same-geometry switched selection",
+    arguments: ["dismiss", "switch"], [false, true])
+  func staleSaveCompletion(mode: String, artwork: Bool) async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
     let value = try DrawingEditFixture.value()
@@ -190,7 +209,9 @@ struct DrawingEditLifetimeTests {
     let sketches = PortraitSketchCollection(library: library)
     try sketches.selectLoaded(first)
     let editor = PortraitLineEditModel(base: first, sketches: sketches)
-    await editor.load(); editor.remove([try #require(first.program.strokes.first).id])
+    await editor.load()
+    editor.remove([try #require(first.program.strokes.first).id])
+    if artwork { editor.addStroke(points: try [.init(x: 7, y: 20), .init(x: 18, y: 27)]) }
     let gate = DrawingEditCommitGate(); try await library.editGate(gate)
     let saving = Task { await editor.save() }
     defer { gate.release() }
@@ -208,7 +229,9 @@ struct DrawingEditLifetimeTests {
       if case .present = drawing.parent { children.append(drawing) }
     }
     #expect(children.count == 1 && children.first?.parent == .present(a.reference))
-    #expect(children.first?.program.strokes == first.program.strokes.dropFirst().map { $0 })
+    let child = try #require(children.first)
+    #expect(Array(child.program.strokes.prefix(2)) == Array(first.program.strokes.dropFirst()))
+    #expect(child.program.strokes.count == (artwork ? 3 : 2))
     await sketches.shutdown(); await library.closeLibrary()
   }
 

@@ -110,6 +110,12 @@ explicit errors. Sparse order keys, identities and provenance are held by
 the compiled Drawing and its retained authoring history. A canonical text
 export is independent of the exact user-supplied source bytes.
 
+A consumer can display a source-photo overlay after verifying the original
+asset bytes, encoded header, orientation, crop, raster and coordinate basis.
+The viewer decodes the bounded original explicitly before mapping field
+coordinates back to source pixels. This display capability leaves image
+training and regeneration subject to their full existing semantic checks.
+
 ## Swift API and dependency direction
 
 The following interface sketches specify responsibility and cost. Swift clients can import the `Drawing` package product. The wire format can also be read independently.
@@ -333,6 +339,24 @@ A reader checks version, safe relative paths, unique entries, declared kinds, by
 
 Mount is a library operation, not a mutation of a previously delivered bag. Snapshot key is (archive, run, sequence). The engine allocates sequence per run on content change. Preserve earlier snapshots, deduplicate exact redelivery and refuse divergent content at the same sequence. A closed result export contains sequences 1 through its selected snapshot, all predecessor manifests and their required assets, deduplicated by digest. Sequence 1 has no predecessor. Each later record pins exactly its same-run predecessor. Verify an unbroken chain and consistent job/drawing before mounting. A partial incoming fragment may wait for repair but cannot be advertised as a self-contained result. Emit snapshots at meaningful boundaries such as interrupted recovery and terminal publication, without issuing one per frame. After sealing, further testimony and analysis are independent supplements. Evidence after a sealed result, a new interpretation, a human note, or a no-ink declaration is a separate attributed record pointing at the exact result. Imported assertions cannot clear local possible-ink state. A newly exported bag may include the drawing and any selected attempts together.
 
+## Artwork revision receipts
+
+Membership-only edits use the existing membership receipt and keep the existing
+restoration universe. An explicit path change or stretch uses
+`adaptiveplotter.stroke-artwork/1`, binding its exact parent, restoration
+universe and the program digests. The child program supplies the changed paths.
+Path edits retain existing IDs, style, semantic roles and order where strokes
+survive. Added paths have new IDs. Stretch maps the retained points to new
+field edges while keeping stroke membership and identity. A saved artwork
+revision becomes the restoration universe for subsequent membership edits.
+
+A reader checks both sides of the claimed revision, including immutable source
+and units, known stroke correspondence and the exact stretch transform where
+applicable. The source image retains the original field basis through stretch,
+allowing the viewer to map the revised field to the captured crop. A physical
+placement at a new size goes through device preparation. Regenerating artwork
+at a requested size uses an artist invocation.
+
 ## The printer-like boundary
 
 A refused submission can return a closed result with one drawing and a refused
@@ -352,6 +376,19 @@ execution when reporting counts and computing training eligibility.
 Two separate applications can use local request/receipt files, each written by its owner and atomically published, with an OS document-open event to foreground the destination. Use the same typed call within the combined app. Studio's Plot… pins the explicitly selected drawing and opens Prepare in the destination. Only an explicit Plot in the destination submits the reviewed plan and enters the existing Start admission. A changed plan returns the user to preview. To acknowledge an accepted job, Plotter must already own a durable verified copy of the drawing/input/parent bytes needed for its eventual result. Disconnecting Studio or losing its pathname after acceptance cannot destroy that closure. Delivery order, visible job state and relaunch recovery matter more than transport choice. A drawing file alone is inert.
 
 Keep a durable mapping from (client namespace, request ID) to the request digest, job ID and optional run. Retrying the same request yields the original job. Reusing an ID with a different drawing, destination, prepared plan or options is a conflict. A timeout triggers a status lookup. Before Start persist a unique issuance identity for the job. Bind it to the runtime request and one RunID in durable storage before any physical effect. The execution owner must return or reconcile the same run for that issuance, using its staged intent/request evidence. A crash between acceptance, Start, intent staging and publishing the run link leaves the job reconciling; uncertain issuance never initiates a second Start. The existing raw staging owner chooses the canonical RunID atomically; only its newly-staged acknowledgement to the original live Run continuation can permit dispatch. After an uncertain dispatch the job exposes possible ink and requires the existing recovery process. A deliberate physical retry is a new job with fresh paper/readiness checks. Raw intent and possible-ink persistence complete locally before their respective effects. Portable publication is a retryable export after local recording. If the destination disappears, expose “result waiting to return” and retry publication without dispatch. We guarantee deduplication of admission and never infer exactly-once deposition.
+
+The handoff ticket identifies the reviewed Drawing selection and plan. Inside
+AdaptivePlotter the Drawing Run projection holds the immutable device preparation,
+including the bound placement, material, pen policy and exact wire schedule.
+A later Submit verifies this preparation against current controller facts. The
+retained attempt captures the device configuration and recipe needed to
+inspect its nominal schedule. Native v1 attempts can also include an optional
+`authoredWidth` object. `nominalWidthMM` records the exact retained Drawing's
+declared value, and an empty object records that the Drawing supplies no
+nominal width. An absent object means the attempt did not retain that
+authorship fact. Swift and Python compare a present claim with the Drawing
+representation in the verified closure. The attempt's separately captured
+material evidence describes the selected tool and paper.
 
 The runtime continues through `DrawingPlacement → ExecutionPlanRevision → PlotterDrawingRunPlan → DrawingPlanRequest → RunInterpreter → MachineController`. Use its actual check-before-motion, stage-intent, possible-ink, progress and evidence records. The exchange layer reads them and returns their classifications. A result that opens in Studio carries no live calibration, paper, retry, or actuation authority.
 

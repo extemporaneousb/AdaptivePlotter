@@ -41,16 +41,25 @@ struct ActionSurfaceOverlayContent: Equatable, Sendable {
     if let stagedFrame, let original = presentation.drawingStudioCanvas?.frame, let preview,
       let center = try? original.cameraCenter, let nextCenter = try? stagedFrame.cameraCenter {
       let ratio = stagedFrame.geometry.placement.uniformScale / original.geometry.placement.uniformScale
-      let strokes = try? preview.strokes.map { stroke in
-        try Polyline<CameraPixelSpace>(points: stroke.points.map {
-          try Point2(x: nextCenter.x + ($0.x - center.x) * ratio,
-            y: nextCenter.y + ($0.y - center.y) * ratio)
-        })
+      func stagedPoint(_ point: Point2<CameraPixelSpace>) throws -> Point2<CameraPixelSpace> {
+        try Point2(x: nextCenter.x + (point.x - center.x) * ratio,
+          y: nextCenter.y + (point.y - center.y) * ratio)
       }
-      targetPreview = strokes.map { DrawingStudioTargetPreview(provenance: preview.provenance,
-        strokes: $0, bounds: nil, programContentHash: preview.programContentHash,
-        executionPlanContentHash: nil, status: preview.status,
-        showsStrokeBounds: false) }
+      func stagedPreview(strokes: [Polyline<CameraPixelSpace>],
+        geometry: DrawingRenderGeometry<CameraPixelSpace>?) -> DrawingStudioTargetPreview {
+        DrawingStudioTargetPreview(provenance: preview.provenance, strokes: strokes, bounds: nil,
+          programContentHash: preview.programContentHash, executionPlanContentHash: nil,
+          status: preview.status, showsStrokeBounds: false, renderGeometry: geometry)
+      }
+      if let geometry = preview.renderGeometry {
+        targetPreview = (try? geometry.projected(using: stagedPoint, widthScale: 1))
+          .map { stagedPreview(strokes: [], geometry: $0) }
+      } else {
+        let strokes = try? preview.strokes.map { stroke in
+          try Polyline<CameraPixelSpace>(points: stroke.points.map(stagedPoint))
+        }
+        targetPreview = strokes.map { stagedPreview(strokes: $0, geometry: nil) }
+      }
     } else { targetPreview = preview }
     overlays = presentation.renderedOverlays.filter {
       switch $0.provenance.kind {
@@ -92,7 +101,9 @@ struct ActionSurfaceOverlayContent: Equatable, Sendable {
     switch (lhs, rhs) {
     case (nil, nil): true
     case (.some(let lhs), .some(let rhs)):
-      lhs.strokes == rhs.strokes && lhs.bounds == rhs.bounds && lhs.showsStrokeBounds == rhs.showsStrokeBounds
+      lhs.renderGeometry == rhs.renderGeometry
+        && (lhs.renderGeometry != nil || lhs.strokes == rhs.strokes)
+        && lhs.bounds == rhs.bounds && lhs.showsStrokeBounds == rhs.showsStrokeBounds
         && (lhs.status == .ready) == (rhs.status == .ready)
     default: false
     }

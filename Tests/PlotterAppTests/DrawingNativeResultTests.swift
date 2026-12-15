@@ -59,9 +59,15 @@ import Testing
     await cold.closeLibrary(); await h.destination.close()
   }
 
-  @Test("Actual native Photo/parent closure returns through the same public sink")
-  func nativePhotoReturn() async throws {
-    let f = try await DrawingWorkbenchApplicationFixture.make()
+  enum NativeWidthCase: Sendable, CaseIterable { case unknown, declared, measured }
+
+  @Test("Actual native Photo result preserves exact authored and measured width through cold review",
+    arguments: NativeWidthCase.allCases)
+  func nativePhotoReturn(_ mode: NativeWidthCase) async throws {
+    let materialRoot = FileManager.default.temporaryDirectory.appendingPathComponent("native-width-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: materialRoot) }
+    let materials = DrawingMaterialLibrary(store: .init(directoryURL: materialRoot))
+    let f = try await DrawingWorkbenchApplicationFixture.make(drawingMaterials: materials)
     defer { f.stores.remove() }
     let app = f.application, library = app.receivedDrawings.sketches.library
     let pixels = try DrawingImageAsset.gray8(Data([0, 64, 128, 255]), width: 2, height: 2)
@@ -77,17 +83,49 @@ import Testing
     let parent = try Drawing(program: program, input: .present(input.reference), parent: .none,
       producer: .init(id: "example.result-parent", version: "1", recordJSON: Data("{}".utf8)))
     let parentRef = try await library.retain(parent, reason: "native result parent").reference
+    let nominalWidth = mode == .declared ? program.strokes.first?.style.nominalLineWidth : nil
     let child = try Drawing(program: program, input: .present(input.reference), parent: .present(parentRef),
-      producer: .init(id: "example.result-child", version: "1", recordJSON: Data("{}".utf8)))
+      producer: .init(id: "example.result-child", version: "1", recordJSON: Data("{}".utf8)),
+      units: DrawingUnits(nominalPenWidthMM: nominalWidth))
     let selected = try await app.receivedDrawings.sketches.retain(child, reason: "native result")
     #expect(await app.projectDrawing(selected) == nil)
+    let measured: DrawingMaterialRecord?
+    if mode == .measured {
+      app.materialPaperStock = "Synthetic Stock A"
+      try #require(materials.createNominal(name: "Native result material", widthMM: 0.4) == nil)
+      app.drawingMaterialSelectionDidChange()
+      measured = try await makeStudioCampaignMeasuredMaterial(f)
+    } else { measured = nil }
     try await f.submit(.fitInDrawableRegion); try await f.submit(.assertPaperCoverage)
-    try await waitUntil { app.drawingRunSnapshot?.readiness == .ready }
-    await f.planGate.release(.cancelled)
+    try await waitForExecutorTurns(conditionDescription: "native Photo ready after exact placement and paper") {
+      app.drawingRunSnapshot?.readiness == .ready
+    }
+
     let request = try #require(app.testPlotterUIProjection().semantic.request(matching: .drawingRun(.start)))
-    #expect(await app.submitPlotterUIRequest(request) == .accepted(requestID: request.id))
+    let submission = Task { await app.submitPlotterUIRequest(request) }
+    await f.planGate.waitUntilStarted()
+    #expect(await submission.value == .accepted(requestID: request.id))
+    do {
+      try await waitForExecutorTurns(conditionDescription: "active native Photo Run preview publication") {
+        app.drawingRunSnapshot?.activeRunID != nil
+      }
+      let camera = try #require(app.drawingStudioPresentation.canvas.targetPreview?.renderGeometry?.paths.first)
+      switch mode {
+      case .unknown: #expect(camera.appearance == .unknown && camera.width == nil)
+      case .declared: #expect(camera.appearance.source == .nominal && camera.appearance.widthMM == nominalWidth)
+      case .measured: #expect(camera.appearance.measurementEvidenceID == measured?.profile.measurementEvidenceID)
+      }
+    } catch {
+      await f.planGate.release(.cancelled)
+      await app.shutdown()
+      throw error
+    }
+    await f.planGate.release(.cancelled)
     let terminal = try await issuanceSettled(f.runRuntime)
-    let binding = try #require(terminal.terminal?.record.attemptEvidence?.intent.issuance)
+    let intent = try #require(terminal.terminal?.record.attemptEvidence?.intent)
+    let authoredWidth = try #require(intent.context.authoredWidth)
+    #expect(authoredWidth.nominalWidthMM == nominalWidth)
+    let binding = try #require(intent.issuance)
     let artifact = try result(try await app.drawingDestination.handle(.exportResult(binding.job)))
     let staging = FileManager.default.temporaryDirectory.appendingPathComponent("native-photo-inspection-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: staging) }
@@ -96,8 +134,50 @@ import Testing
     guard case .materialized(let returned)? = admitted.drawings[binding.drawing] else { throw NativeResultTestError.missing }
     #expect(returned.drawing.input == .present(input.reference))
     #expect(returned.drawing.parent == .present(parentRef))
-    try preserve(artifact, name: "native-photo-terminal.zip")
+    #expect(returned.drawing.units.nominalPenWidthMM == nominalWidth)
+    switch mode {
+    case .unknown: try preserve(artifact, name: "native-photo-terminal.zip")
+    case .declared: try preserve(artifact, name: "native-photo-declared-terminal.zip")
+    case .measured: try preserve(artifact, name: "native-photo-measured-terminal.zip")
+    }
+
+    // Reopen raw history in a new store. Review must use its captured material
+    // and units even after the active selection and paper no longer match.
+    app.materialPaperStock = "Synthetic Stock B"
     await app.shutdown()
+    let reopened = DrawingRunEvidenceStore(fileURL: f.stores.directory.appendingPathComponent("drawings.json"))
+    guard case .loaded(let archive) = await reopened.load() else { throw NativeResultTestError.missing }
+    let record = try #require(archive.records.first { $0.runID == intent.runID })
+    let review = try #require(DrawingReviewGeometry.resolve(record)?.plotPreview)
+    let reopenedGeometry = try review.scheduledGeometry()
+    let historyAppearance = try #require(reopenedGeometry?.paths.first?.appearance)
+    switch mode {
+    case .unknown:
+      #expect(historyAppearance == .unknown)
+      #expect(review.materialStatus == DrawingStrokeAppearance.Source.unknown.label)
+    case .declared:
+      #expect(historyAppearance.source == .nominal && historyAppearance.widthMM == nominalWidth)
+    case .measured:
+      let measurement = try #require(measured?.profile.measurementEvidenceID)
+      #expect(historyAppearance.measurementEvidenceID == measurement)
+      #expect(historyAppearance.source == .applicableEstimate)
+      #expect(historyAppearance.widthMM == measured?.profile.conservativeWidthMM)
+    }
+    if mode == .declared {
+      // Existing DX attempts could bind this exact Drawing without retaining its
+      // separate physical width declaration. They keep their paths as hairlines.
+      var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(intent)) as? [String: Any])
+      var context = try #require(legacy["context"] as? [String: Any])
+      context.removeValue(forKey: "authoredWidth")
+      legacy["context"] = context
+      let decoded = try JSONDecoder().decode(DrawingRunIntent.self, from: JSONSerialization.data(withJSONObject: legacy))
+      #expect(decoded.context.authoredWidth == nil)
+      let legacyReview = try #require(DrawingReviewGeometry.resolve(plan: decoded.plan, sourceProgram: nil,
+        intent: decoded)?.plotPreview)
+      let legacyGeometry = try legacyReview.scheduledGeometry()
+      #expect(legacyGeometry?.paths.first?.appearance == .unknown)
+      #expect(legacyGeometry?.paths.first?.points == reopenedGeometry?.paths.first?.points)
+    }
   }
 
   @Test("Known original-frame decoding has a media bound independent of JSON record size", arguments: [9, 65])

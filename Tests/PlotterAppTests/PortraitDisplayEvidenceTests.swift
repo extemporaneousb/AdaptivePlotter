@@ -82,4 +82,101 @@ struct PortraitDisplayEvidenceTests {
       _ = try JSONDecoder().decode(PortraitDisplayEvidence.self, from: tampered)
     }
   }
+  @Test("Shared render evidence rejects inconsistent width, source, material and measurement claims")
+  func sharedAppearanceCrossValidation() throws {
+    let program = try portraitPersistenceCandidate().program
+    func evidence(_ source: PortraitDisplayEvidence.WidthSource) throws -> PortraitDisplayEvidence {
+      try PortraitDisplayEvidence(mode: .reference,
+        programContentHash: program.contentHash.description, widthSource: source)
+    }
+    let material = try evidence(.applicableMaterial)
+    let marker = DrawingStrokeAppearance(source: .applicableMeasured, widthMM: 0.8,
+      materialRevision: "pen-measured", measurementEvidenceID: UUID())
+    let valid = try PortraitPresentationContext(inkWidthMM: 0.8, inkWidthIsMeasured: true,
+      materialRevision: "pen-measured", displayEvidence: material, usesSharedPlane: true, strokeAppearance: marker)
+    let encoded = try PortraitCandidateCoding.encoder().encode(valid)
+    #expect(try JSONDecoder().decode(PortraitPresentationContext.self, from: encoded) == valid)
+
+    for (width, measured, revision, claims) in [
+      (0.7, true, "pen-measured", material),
+      (0.8, false, "pen-measured", material),
+      (0.8, true, "other-pen", material),
+      (0.8, true, "pen-measured", try evidence(.nominalProgram)),
+      (0.8, true, "pen-measured", try evidence(.unknown))
+    ] {
+      #expect(throws: PortraitCandidateError.self) {
+        try PortraitPresentationContext(inkWidthMM: width, inkWidthIsMeasured: measured,
+          materialRevision: revision, displayEvidence: claims, usesSharedPlane: true, strokeAppearance: marker)
+      }
+    }
+    let edits: [(String, Any?)] = [
+      ("inkWidthMM", 0.7), ("inkWidthMM", nil), ("inkWidthIsMeasured", false),
+      ("materialRevision", "other-pen"), ("materialRevision", nil), ("strokeAppearance", nil),
+      ("physicalAttemptID", UUID().uuidString)
+    ]
+    for (key, value) in edits {
+      try rejectsTampering(encoded) { $0[key] = value }
+    }
+    for source in ["nominalProgram", "unknown"] {
+      try rejectsTampering(encoded) { json in
+        var display = try #require(json["displayEvidence"] as? [String: Any])
+        display["widthSource"] = source
+        json["displayEvidence"] = display
+      }
+    }
+    try rejectsTampering(encoded) { json in
+      var appearance = try #require(json["strokeAppearance"] as? [String: Any])
+      appearance.removeValue(forKey: "measurementEvidenceID")
+      json["strokeAppearance"] = appearance
+    }
+
+    let unknown = try PortraitPresentationContext(inkWidthMM: nil, displayEvidence: evidence(.unknown),
+      usesSharedPlane: true, strokeAppearance: .unknown)
+    let unknownBytes = try PortraitCandidateCoding.encoder().encode(unknown)
+    #expect(try JSONDecoder().decode(PortraitPresentationContext.self, from: unknownBytes) == unknown)
+    for (key, value) in [("inkWidthMM", 0.4 as Any), ("inkWidthIsMeasured", true as Any),
+      ("materialRevision", "pen-measured" as Any)] {
+      try rejectsTampering(unknownBytes) { $0[key] = value }
+    }
+    try rejectsTampering(unknownBytes) { json in
+      var appearance = try #require(json["strokeAppearance"] as? [String: Any])
+      appearance["widthMM"] = 0.4
+      json["strokeAppearance"] = appearance
+    }
+
+    let inconsistentSummary = try PortraitPresentationContext(inkWidthMM: 8, displayEvidence: evidence(.nominalProgram),
+      usesSharedPlane: true)
+    #expect(throws: PortraitCandidateError.self) {
+      try inconsistentSummary.validateDisplayEvidence(program: program)
+    }
+  }
+
+  @Test("Legacy physical objectives require the same evidence at construction and decode")
+  func physicalObjectiveCrossValidation() throws {
+    let motion = UUID(), record = UUID(), digest = String(repeating: "a", count: 64)
+    let valid = try PortraitPresentationContext(objective: .physicalRealization,
+      physicalAttemptID: motion, physicalRecordID: record, physicalMediaSHA256s: [digest])
+    let bytes = try PortraitCandidateCoding.encoder().encode(valid)
+    #expect(try JSONDecoder().decode(PortraitPresentationContext.self, from: bytes) == valid)
+    #expect(throws: PortraitCandidateError.self) {
+      try PortraitPresentationContext(objective: .physicalRealization, physicalRecordID: record,
+        physicalMediaSHA256s: [digest])
+    }
+    for key in ["physicalAttemptID", "physicalRecordID", "physicalMediaSHA256s"] {
+      try rejectsTampering(bytes) { $0[key] = nil }
+    }
+    try rejectsTampering(bytes) { $0["physicalMediaSHA256s"] = ["broken"] }
+    try rejectsTampering(bytes) { $0["physicalMediaSHA256s"] = [String]() }
+    try rejectsTampering(bytes) { $0["objective"] = "screenAesthetic" }
+  }
+
+  private func rejectsTampering(_ bytes: Data, change: (inout [String: Any]) throws -> Void) throws {
+    var json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+    try change(&json)
+    let tampered = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+    #expect(throws: (any Error).self) {
+      try JSONDecoder().decode(PortraitPresentationContext.self, from: tampered)
+    }
+  }
+
 }

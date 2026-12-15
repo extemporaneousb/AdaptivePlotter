@@ -65,6 +65,42 @@ struct DrawingDevicePreparationTests {
     }
   }
 
+  @Test("Scheduled paths accumulate exact signed wire deltas and retain coalesced tails")
+  func scheduledGeometry() throws {
+    let fixture = try drawing([[(2, 2), (2.0004, 2.0004), (2.020, 2.0104),
+      (2.020, 2.01049), (2.001, 2.001), (2.0011, 2.0011)]])
+    let anisotropic = machine(["$100=40", "$101=160", "$110=900", "$111=900"])
+    let accepted = try prepare(fixture, machine: anisotropic)
+    let stroke = try #require(accepted.scheduledStrokes.first)
+    #expect(stroke.id == fixture.program.strokes[0].id)
+    #expect(stroke.sourceSegmentRanges == [0...2, 3...4])
+    let expected = try [Point2<MachineSpace>(x: 2, y: 2), Point2(x: 2.020, y: 2.010), Point2(x: 2.001, y: 2.001)]
+    #expect(stroke.points == expected)
+    #expect(accepted.scheduledMotionCount == 2)
+    #expect(accepted.coalescedSourceSegmentCount == 3)
+    #expect(stroke.points.last != fixture.plan.strokes[0].path.end)
+    let commands = accepted.schedule.strokes[0].segments
+    #expect(commands.map(\.delta.dx) == [0.020, -0.019])
+    #expect(commands.map(\.delta.dy) == [0.010, -0.009])
+    #expect(commands.last?.intendedEndpoint == fixture.plan.strokes[0].path.end)
+    let insufficientY = machine(["$100=40", "$101=40", "$110=900", "$111=900"])
+    #expect(throws: DrawingDevicePreparation.Refusal.unrepresentableStroke(stroke.id)) {
+      try prepare(fixture, machine: insufficientY)
+    }
+  }
+
+  @Test("Long schedules accumulate serialized offsets without floating-point drift")
+  func integerAccumulation() throws {
+    let origin = 2.00007
+    let outbound = (0...1_024).map { (origin + Double($0) * 0.001, 2.0) }
+    let fixture = try drawing([outbound + outbound.dropLast().reversed()])
+    let device = try prepare(fixture, machine: machine())
+    let stroke = try #require(device.scheduledStrokes.first)
+    let offsets = Array(0...1_024) + (0..<1_024).reversed()
+    #expect(stroke.points.map(\.x) == offsets.map { origin + Double($0) / 1_000 })
+    #expect(stroke.points.first == stroke.points.last)
+  }
+
   @Test("Missing, invalid, duplicate, stale or unrelated configuration cannot authorize drawing")
   func readback() throws {
     let fixture = try drawing([[(2, 2), (3, 2)]])

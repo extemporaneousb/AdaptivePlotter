@@ -38,6 +38,7 @@ package struct FlowPortfolioFeatureLocator: Codable, Sendable {
 package struct FlowPortfolioPreviewArtifact: Codable, Sendable {
   package let id: UUID
   package let image: FlowPortfolioBlob
+  package let rendererRevision: String?
 }
 
 struct FlowLibraryEntity<Value: Codable>: Codable {
@@ -264,8 +265,11 @@ extension FlowPortfolioStore {
       extractor: .init(id: "adaptiveplotter.flow-features", version: FlowArtistFeatures.revision, record: extractor, nativeVerified: false),
       drawing: FlowArtistFeatures.drawing(recipe: candidate.recipe, program: program, raster: raster, removedIndices: removed),
       strokes: root?.strokes ?? FlowArtistFeatures.strokes(recipe: candidate.recipe, program: program, raster: raster), removedIndices: removedIndices)
-    let png = try PortraitDrawingPreview.png(program, removed: removed)
-    previewArtifacts[id] = .init(id: id, image: try storage.retain(png, mediaType: "image/png"))
+    let png: Data
+    if removed.isEmpty { png = try await candidatePreview(candidateID) }
+    else { png = try PortraitDrawingPreview.png(drawing, removed: removed) }
+    previewArtifacts[id] = .init(id: id, image: try storage.retain(png, mediaType: "image/png"),
+      rendererRevision: removed.isEmpty ? nil : PortraitDrawingPreview.rendererRevision)
     featureCapsules[id] = capsule
     return capsule
   }
@@ -280,8 +284,9 @@ extension FlowPortfolioStore {
       storage.markPublished([value.value.image])
       return try await storage.read(value.value.image)
     }
+    if item.removedIndices.isEmpty { return try await candidatePreview(item.candidateID) }
     let program = try await candidateProgram(item.candidateID)
-    return try PortraitDrawingPreview.png(program, removed: Set(item.removedIndices))
+    return try PortraitDrawingPreview.historicalPNG(program, removed: Set(item.removedIndices))
   }
 
 }

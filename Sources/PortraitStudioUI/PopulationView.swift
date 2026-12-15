@@ -1,4 +1,5 @@
 import SwiftUI
+import PlotterModel
 import PortraitArtists
 import PortraitCore
 import PortraitLibrary
@@ -29,6 +30,7 @@ struct PopulationView: View {
             Label("Crop", systemImage: "crop")
           }.disabled(model.isBusy).accessibilityIdentifier("population.crop")
           Text(sheet.record.summary.title).font(.title2.bold()).lineLimit(1)
+          Text(sheet.appearance.source.label).font(.caption).foregroundStyle(.secondary)
           if sheet.isReviewOnly {
             Text(sheet.record.pool.isHistorical ? "Archive · view only" : "Review only").foregroundStyle(.secondary)
           } else {
@@ -83,6 +85,10 @@ struct PopulationView: View {
             }.disabled(model.isBusy).accessibilityIdentifier("population.regenerateRetained")
           }.font(.callout)
         }
+        Text(sheet.isReviewOnly && sheet.appearance.source == .nominal
+          ? "Retained nominal width" : sheet.appearance.source.label)
+          .font(.caption).foregroundStyle(.secondary)
+          .accessibilityIdentifier("population.inkAppearance")
         gallery(sheet)
       } else if model.currentPhotoRef != nil {
         setup.disabled(model.isBusy)
@@ -390,18 +396,14 @@ struct PopulationView: View {
   }
 
   private func printView(_ sheet: PopulationSheet, member: PopulationMember) -> some View {
-    let raster = sheet.record.pool.raster
-    let ratio = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
-    let width = (sheet.record.pool.fieldWidth ?? model.strokeStyle.nominalLineWidth) / 100
+    let geometry = sheet.geometry(for: member)
     return Canvas { context, size in
-      guard let geometry = sheet.path(for: member) else { return }
-      let height = min(size.height - 16, (size.width - 16) / ratio)
-      guard height > 0 else { return }
-      let scale = CGSize(width: height * ratio, height: height)
-      context.translateBy(x: (size.width - scale.width) / 2, y: (size.height - height) / 2)
-      let path = Path(geometry).applying(.init(scaleX: scale.width, y: height))
-      context.stroke(path, with: .color(.black), style: .init(lineWidth: height * width, lineCap: .round, lineJoin: .round))
+      let area = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8)
+      guard let geometry, let transform = DrawingViewportTransform(source: sheet.field, in: area,
+        verticalAxis: .up) else { return }
+      DrawingViewportPaint(transform.project(geometry)).draw(in: context)
     }.background(.white).clipShape(RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
+      .accessibilityValue(sheet.appearance.source.label)
   }
 
   // Navigation can run between a button press and its MainActor task.

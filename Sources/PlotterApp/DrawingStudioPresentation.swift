@@ -59,6 +59,7 @@ struct DrawingStudioTargetPreview: Hashable, Sendable {
   let executionPlanContentHash: String?
   let status: DrawingStudioTargetPreviewStatus
   var showsStrokeBounds: Bool = true
+  var renderGeometry: DrawingRenderGeometry<CameraPixelSpace>? = nil
 
   func matches(_ displayedFrame: DisplayedFrame) -> Bool {
     // Predicted artwork is independent of the observation frame's pixels.
@@ -152,6 +153,7 @@ struct DrawingStudioControl: Hashable, Identifiable, Sendable {
 struct DrawingStudioExecutionPresentation: Hashable, Sendable {
   let completedStrokes: Int
   let plannedStrokes: Int
+  let frameSettlement: String?
   let drawingIsDone: Bool
   let finalPhotoIsSaved: Bool
   let detail: String
@@ -160,12 +162,20 @@ struct DrawingStudioExecutionPresentation: Hashable, Sendable {
     plannedStrokes > 0 ? min(1, Double(completedStrokes) / Double(plannedStrokes)) : 0
   }
 
-  init(snapshot: PlotterDrawingRunSnapshot, phaseDetail: String) {
+  static func frameSettlement(_ frameIDs: Set<StrokeID>, completedStrokeIDs: [StrokeID]?) -> String? {
+    guard let frame = frameIDs.first else { return nil }
+    guard let completedStrokeIDs else { return "Drawing frame controller settlement unavailable" }
+    return completedStrokeIDs.contains(frame) ? "Drawing frame completed by controller" : "Drawing frame completion unconfirmed"
+  }
+
+  init(snapshot: PlotterDrawingRunSnapshot, phaseDetail: String, frameIDs: Set<StrokeID> = []) {
     completedStrokes = snapshot.progress?.controllerCompletedStrokeCount
       ?? snapshot.terminal.map { Int($0.record.executionFrontiers.controllerCompletedStrokeCount) } ?? 0
     plannedStrokes = snapshot.progress?.plannedStrokeCount
       ?? snapshot.terminal.map { Int($0.record.executionFrontiers.plannedStrokeCount) }
       ?? snapshot.retainedExecutionPlan?.strokes.count ?? 0
+    frameSettlement = Self.frameSettlement(frameIDs, completedStrokeIDs: snapshot.progress?.completedStrokeIDs
+      ?? snapshot.terminal?.record.attemptEvidence?.executionProgress?.completedStrokeIDs)
     if let disposition = snapshot.executionDisposition {
       drawingIsDone = disposition == .completed
     } else {
@@ -752,6 +762,9 @@ struct DrawingStudioView<BeforeRun: View>: View {
             .accessibilityIdentifier("drawing.progress")
           Text("\(execution.completedStrokes) / \(execution.plannedStrokes) strokes completed")
             .font(.caption.monospacedDigit())
+        }
+        if let frameSettlement = execution.frameSettlement {
+          Text(frameSettlement).font(.caption).foregroundStyle(.secondary)
         }
         Text(execution.detail).font(.caption).foregroundStyle(.secondary)
           .accessibilityIdentifier("drawing.completionStatus")

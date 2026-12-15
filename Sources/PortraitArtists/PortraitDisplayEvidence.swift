@@ -5,7 +5,7 @@ import PlotterModel
 /// preserve a rendering normalization without asserting a physical placement.
 package struct PortraitDisplayEvidence: Codable, Hashable, Sendable {
   package enum Mode: String, Codable, Hashable, Sendable { case reference, planned }
-  package enum WidthSource: String, Codable, Hashable, Sendable { case applicableMaterial, nominalProgram }
+  package enum WidthSource: String, Codable, Hashable, Sendable { case applicableMaterial, nominalProgram, unknown }
 
   package let mode: Mode
   package let programContentHash: String

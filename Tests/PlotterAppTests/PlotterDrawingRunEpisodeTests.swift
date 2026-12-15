@@ -146,10 +146,26 @@ struct PlotterDrawingRunEpisodeTests {
     let ready = await harness.runtime.synchronize(environment: .live)
     let completed = await harness.submit(.init(projection: ready.projection, intent: .start))
     let intent = try #require(completed.snapshot.terminal?.record.attemptEvidence?.intent)
-    let encoded = try JSONEncoder().encode(intent)
-    #expect(try JSONDecoder().decode(DrawingRunIntent.self, from: encoded) == intent)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let encoded = try encoder.encode(intent)
+    let decoded = try JSONDecoder().decode(DrawingRunIntent.self, from: encoded)
+    #expect(decoded == intent)
+    #expect(try encoder.encode(decoded) == encoded)
     let original = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
     let originalContext = try #require(original["context"] as? [String: Any])
+    var invalidContext = originalContext
+    invalidContext["drawingFeedMMPerMinute"] = -1.0
+    let invalidContextBytes = try JSONSerialization.data(withJSONObject: invalidContext)
+    #expect(throws: DrawingRunEvidenceError.invalidAttemptContext) {
+      try JSONDecoder().decode(DrawingRunAttemptContext.self, from: invalidContextBytes)
+    }
+    var invalidEnvelope = original
+    invalidEnvelope["context"] = invalidContext
+    let invalidEnvelopeBytes = try JSONSerialization.data(withJSONObject: invalidEnvelope)
+    #expect(throws: DrawingRunEvidenceError.invalidAttemptContext) {
+      try JSONDecoder().decode(DrawingRunIntent.self, from: invalidEnvelopeBytes)
+    }
     let originalCapture = try #require(originalContext["deviceCapture"] as? [String: Any])
     for changed in ["material", "wireIncrementMM", "budget", "belowStepSegmentCount"] {
       var envelope = original

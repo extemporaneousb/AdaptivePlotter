@@ -39,7 +39,8 @@ struct DrawingReviewPresentationTests {
     #expect(reference.title == "Source reference")
     #expect(reference.preview.evidence?.mode == .reference)
     #expect(reference.preview.plannedStrokes == nil)
-    #expect(reference.preview.geometry(in: CGSize(width: 400, height: 300)) != nil)
+    let sourceGeometry = try #require(reference.preview.geometry(in: CGSize(width: 400, height: 300)))
+    #expect(sourceGeometry.viewport.lines.allSatisfy { $0.appearance == .unknown })
     #expect(DrawingReviewGeometry.resolve(plan: nil, sourceProgram: nil) == nil)
     #expect(DrawingReviewGeometry.unavailableExplanation.contains("neither an execution plan nor its source program"))
   }

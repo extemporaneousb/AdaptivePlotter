@@ -86,6 +86,10 @@ public struct Drawing: Sendable {
   public let cachedSummary: DrawingSummary
   public let capabilities: DrawingCapabilities
   public let requiredFeatures: [String]
+  /// Field basis of the admitted source crop, before any explicit artwork stretch.
+  package let sourceFieldExtent: Size2<FieldSpace>
+  package let membershipBasis: DrawingMembershipBasis?
+  package var membershipUniverse: DrawingRef? { membershipBasis?.reference }
 
   public init(program: DrawingProgram, input: SourceLink<ImageInputRef>,
     parent: SourceLink<DrawingRef>, producer: DrawingProducerReceipt,
@@ -95,7 +99,8 @@ public struct Drawing: Sendable {
   }
   init(program: DrawingProgram, input: SourceLink<ImageInputRef>, parent: SourceLink<DrawingRef>,
     producer: DrawingProducerReceipt, units: DrawingUnits, reference: DrawingRef?, capabilities: DrawingCapabilities,
-    requiredFeatures: [String] = []) throws {
+    requiredFeatures: [String] = [], sourceFieldExtent: Size2<FieldSpace>? = nil,
+    membershipBasis: DrawingMembershipBasis? = nil) throws {
     try input.validate(); try parent.validate()
     guard program.strokes.count <= DrawingExchangeLimits.maximumStrokes else { throw DrawingExchangeError.limit("Strokes") }
     var count = 0
@@ -107,6 +112,8 @@ public struct Drawing: Sendable {
     }
     self.program = program; self.input = input; self.parent = parent; self.producer = producer
     self.units = units; self.reference = reference; self.requiredFeatures = requiredFeatures; programDigest = program.contentHash
+    self.sourceFieldExtent = sourceFieldExtent ?? program.fieldExtent
+    self.membershipBasis = membershipBasis
     var sourceDependencies = capabilities.unsupportedSourceDependencies
     if case .unavailable(let reason, _) = input { sourceDependencies.append("Input unavailable: " + reason) }
     if case .unavailable(let reason, _) = parent { sourceDependencies.append("Parent unavailable: " + reason) }
@@ -118,6 +125,7 @@ public struct Drawing: Sendable {
   private init(copying other: Drawing, reference: DrawingRef?, capabilities: DrawingCapabilities) {
     program = other.program; input = other.input; parent = other.parent; producer = other.producer
     units = other.units; programDigest = other.programDigest; cachedSummary = other.cachedSummary
+    sourceFieldExtent = other.sourceFieldExtent; membershipBasis = other.membershipBasis
     self.reference = reference; self.capabilities = capabilities; requiredFeatures = other.requiredFeatures
   }
   func binding(reference: DrawingRef?, capabilities: DrawingCapabilities) -> Drawing {
@@ -128,21 +136,10 @@ public struct Drawing: Sendable {
     programID: ProgramID) throws -> Drawing {
     try capabilities.require(.edit)
     guard reference == parent else { throw DrawingExchangeError.mismatchedParent }
-    let currentIDs = Set(program.strokes.map(\.id))
-    let priorEdit = producer.id == "adaptiveplotter.stroke-membership" && producer.version == "1"
-      ? try JSONDecoder().decode(DrawingMembershipReceipt.self, from: producer.originalJSON) : nil
-    let universeRef = priorEdit?.universe ?? parent
-    let needsRestoration: Bool
-    switch edit {
-    case .restore: needsRestoration = true
-    case .membership(let ids): needsRestoration = !Set(ids).isSubset(of: currentIDs)
-    case .remove: needsRestoration = false
-    }
-    if needsRestoration {
-      guard universe?.reference == universeRef else { throw DrawingExchangeError.mismatchedParent }
-    }
-    if let supplied = universe, supplied.reference != universeRef { throw DrawingExchangeError.mismatchedParent }
-    let strokes = try DrawingStrokeMembership.apply(edit, to: program, universe: universe?.program ?? program)
+    let universeRef = membershipUniverse ?? parent
+    if let universe, universe.reference != universeRef { throw DrawingExchangeError.mismatchedParent }
+    let basis = membershipBasis ?? DrawingMembershipBasis(reference: universeRef, program: universe?.program ?? program)
+    let strokes = try DrawingStrokeMembership.apply(edit, to: program, universe: basis.program)
     let child = try DrawingProgram(id: programID, fieldExtent: program.fieldExtent, strokes: strokes, source: program.source)
     let action: String, ids: [StrokeID]
     switch edit {
@@ -156,9 +153,22 @@ public struct Drawing: Sendable {
     return try Drawing(program: child, input: input, parent: .present(parent), producer: receipt, units: units,
       reference: nil, capabilities: .init(supported: [.preview, .plot, .edit], unsupportedRequiredFeatures: [],
         producerVerified: true, unsupportedSourceDependencies: capabilities.unsupportedSourceDependencies),
-      requiredFeatures: requiredFeatures)
+      requiredFeatures: requiredFeatures, sourceFieldExtent: sourceFieldExtent, membershipBasis: basis)
   }
 }
+/// The retained child already admits this exact predecessor geometry as a
+/// dependency. Its independent Library listing can be hidden without changing
+/// the child’s immutable proof.
+package final class DrawingMembershipBasis: Sendable {
+  package let reference: DrawingRef
+  package let program: DrawingProgram
+
+  init(reference: DrawingRef, program: DrawingProgram) {
+    self.reference = reference
+    self.program = program
+  }
+}
+
 public enum DrawingStrokeEdit: Sendable {
   case remove([StrokeID])
   case restore([StrokeID])

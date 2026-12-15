@@ -211,6 +211,13 @@ def inspect_attempt(store, snapshot, receipt, descriptors, coverage, program_rea
     reader.require(ref_equal(candidate['authoredDrawing'], receipt['drawing']) and candidate['sourceProgram'] == source_program and
                    digest(candidate['programContentHash']) == source_hash, 'native exact authored program')
     reader.require(candidate['candidateID'] == receipt['drawing']['digest'] and digest(candidate['contentHash']) == receipt['drawing']['digest'], 'native candidate authored Drawing identity')
+    if 'authoredWidth' in context:
+        width = context['authoredWidth']
+        reader.require(type(width) is dict and width.keys() <= {'nominalWidthMM'}, 'native authored width evidence shape')
+        if 'nominalWidthMM' in width:
+            reader.number(width['nominalWidthMM'], True)
+        reader.require(width.get('nominalWidthMM') == representation.get('nominalPenWidthMillimeters'),
+                       'native authored width differs from Drawing')
     reader.validate_program(context['program'])
     reader.require(reader.program_digest(context['program']) == digest(context['program']['contentHash']) == digest(plan['sourceProgramContentHash']) and
                    identity(context['program']['id']) == identity(plan['sourceProgramID']), 'native execution program binding')

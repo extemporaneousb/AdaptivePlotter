@@ -98,11 +98,10 @@ struct PortraitPlanePreviewTests {
     let camera = try DrawingCameraGeometry(cameraFromMachine: .init(
       m11: -1.7, m12: 0.2, m21: 0.04, m22: -1.34, tx: 1600, ty: 280))
     let fixture = try PlanePreviewFixture(rotation: rotation, cameraGeometry: camera)
-    let preview = fixture.source.resolve(program: fixture.program, nominalWidth: 0.4)
+    let preview = PortraitPlanePreview.planned(fixture.plan)
     let size = CGSize(width: 600, height: 600)
     let rendered = try #require(preview.geometry(in: size))
     #expect(rendered.regionOutline?.count == 4)
-    #expect(preview.statusText.contains("Camera-proportioned"))
     let scale = fixture.plan.placement.uniformScale * camera.referencePixelsPerUnit * rendered.screenScale
     for (source, screen) in zip(fixture.program.strokes, rendered.paths) {
       for index in screen.indices.dropFirst() {
@@ -111,19 +110,18 @@ struct PortraitPlanePreviewTests {
           screen[index].y - screen[index - 1].y) - expected) < 1e-9)
       }
     }
-    let context = try #require(preview.presentationContext)
-    #expect(context.rendererRevision == "portrait-camera-preview-v3")
+    let context = try fixture.plannedContext()
+    #expect(context.rendererRevision == PortraitPresentationContext.sharedPlaneRendererRevision)
     try context.validateDisplayEvidence(program: fixture.program)
     let saved = try JSONDecoder().decode(PortraitPresentationContext.self, from: JSONEncoder().encode(context))
     let replay = try #require(PortraitPlanePreview.historical(program: fixture.program, presentation: saved).geometry(in: size))
     #expect(replay.paths == rendered.paths)
     #expect(replay.regionOutline == rendered.regionOutline)
     #expect(replay.lineWidth == rendered.lineWidth)
-    #expect(preview.materialReferenceHeight == fixture.program.fieldExtent.height * fixture.plan.placement.minimumScale)
     let sourcePoints: [Point2<FieldSpace>] = try [Point2(x: 0, y: 0), Point2(x: 40, y: 0),
       Point2(x: 0, y: 40), Point2(x: 30, y: 20)]
     let origin = try fixture.plan.placement.applying(to: sourcePoints[0])
-    let expectedHeight = try #require(preview.actualDrawingHeightMM)
+    let expectedHeight = context.drawingHeightMM
     for point in sourcePoints.dropFirst() {
       let target = try fixture.plan.placement.applying(to: point)
       let recoveredHeight = try cameraArtworkControllerHeight(sourceDelta: sourcePoints[0].vector(to: point),
@@ -136,17 +134,13 @@ struct PortraitPlanePreviewTests {
     arguments: [0.0, 90.0, 37.0])
   func plannedGeometry(rotation: Double) throws {
     let fixture = try PlanePreviewFixture(rotation: rotation)
-    let preview = fixture.source.resolve(program: fixture.program, nominalWidth: 9)
+    let preview = PortraitPlanePreview.planned(fixture.plan)
     let geometry = try #require(preview.geometry(in: CGSize(width: 600, height: 600)))
     #expect(geometry.regionRect == CGRect(x: 0, y: 120, width: 600, height: 360))
-    #expect(abs(preview.aspectRatio - 200.0 / 120) < 1e-12)
     #expect(geometry.screenScale == 3)
-    #expect(preview.actualDrawingWidthMM == fixture.program.fieldExtent.width * 0.5)
-    #expect(preview.actualDrawingHeightMM == fixture.program.fieldExtent.height * 0.5)
     #expect(abs(geometry.lineWidth - 0.4 * geometry.screenScale) < 1e-12)
     #expect(preview.evidence?.mode == .planned)
     #expect(preview.evidence?.planContentHash == fixture.plan.contentHash.description)
-    #expect(preview.statusText.contains("physical dimensions unverified"))
     let bounds = fixture.region.effectiveBounds
     for (rendered, stroke) in zip(geometry.paths, fixture.plan.strokes) {
       #expect(rendered.count == stroke.path.points.count)
@@ -165,41 +159,20 @@ struct PortraitPlanePreviewTests {
     let anchor = fixture.plan.placement.machineAnchor
     #expect(anchor.x != (bounds.minX + bounds.maxX) / 2)
     #expect(anchor.y != (bounds.minY + bounds.maxY) / 2)
-    let presentation = try #require(preview.presentationContext)
-    try presentation.validateDisplayEvidence(program: fixture.program)
-    #expect(presentation.displayEvidence?.placement == fixture.plan.placement)
   }
 
-  @Test("Mismatched program or region and missing plan use explicit reference geometry without actual dimensions")
-  func unmatchedAndMissingInputs() throws {
+  @Test("Reference previews use the authored field and reject invalid viewport dimensions")
+  func referenceViewport() throws {
     let fixture = try PlanePreviewFixture()
-    let other = try DrawingProgramCatalog.program(for: .square, style: fixture.program.strokes[0].style)
-    let otherRegion = try DrawableMachineRegion(bounds: AxisAlignedBounds(minX: -300, minY: -200, maxX: -80, maxY: -80))
-    let inputs: [(PortraitPlanePreviewSource, DrawingProgram)] = [
-      (fixture.source, other),
-      (.init(region: otherRegion, artworkPlan: fixture.plan), fixture.program),
-      (.init(region: fixture.region), fixture.program),
-      (.init(artworkPlan: fixture.plan), fixture.program),
-      (.init(), fixture.program),
-    ]
-    for (source, program) in inputs {
-      let preview = source.resolve(program: program, nominalWidth: 8)
-      #expect(preview.evidence?.mode == .reference)
-      #expect(preview.plannedStrokes == nil)
-      #expect(preview.actualDrawingWidthMM == nil && preview.actualDrawingHeightMM == nil)
-      #expect(preview.geometry(in: CGSize(width: 500, height: 350)) != nil)
-      #expect(preview.statusText.contains("reference preview"))
-      let context = try #require(preview.presentationContext)
-      #expect(context.displayEvidence?.placement == nil)
-      #expect(context.displayEvidence?.planContentHash == nil)
-      #expect(context.drawingHeightMM == 100) // v2 reference normalization, not physical size.
-      try context.validateDisplayEvidence(program: program)
-    }
-    let absent = fixture.source.resolve(program: nil, nominalWidth: 0.7)
-    #expect(absent.evidence == nil && absent.presentationContext == nil)
-    #expect(absent.geometry(in: CGSize(width: 500, height: 350)) == nil)
-    #expect(absent.actualDrawingHeightMM == nil)
-    let valid = fixture.source.resolve(program: fixture.program, nominalWidth: 0.7)
+    let valid = PortraitPlanePreview.reference(fixture.program)
+    #expect(valid.evidence?.mode == .reference)
+    #expect(valid.plannedStrokes == nil && valid.actualDrawingHeightMM == nil)
+    #expect(valid.geometry(in: CGSize(width: 500, height: 350)) != nil)
+    let context = try #require(valid.presentationContext)
+    #expect(context.displayEvidence?.placement == nil)
+    #expect(context.displayEvidence?.planContentHash == nil)
+    #expect(context.drawingHeightMM == 100)
+    try context.validateDisplayEvidence(program: fixture.program)
     for size in [CGSize.zero, CGSize(width: -1, height: 10), CGSize(width: CGFloat.infinity, height: 10)] {
       #expect(valid.geometry(in: size) == nil)
     }
@@ -208,12 +181,12 @@ struct PortraitPlanePreviewTests {
   @Test("Reference preview retains the display context without inventing a placed drawing height")
   func referenceContext() throws {
     let candidate = try portraitPersistenceCandidate()
-    let preview = PortraitPlanePreviewSource().resolve(program: candidate.program, nominalWidth: 0.4)
+    let preview = PortraitPlanePreview.reference(candidate.program)
     let presentation = try #require(preview.presentationContext)
     try presentation.validateDisplayEvidence(program: candidate.program)
     #expect(preview.actualDrawingHeightMM == nil)
     #expect(presentation.displayEvidence?.mode == .reference)
-    #expect(presentation.rendererRevision == "portrait-plane-preview-v2")
+    #expect(presentation.rendererRevision == PortraitPresentationContext.sharedPlaneRendererRevision)
     #expect(try JSONDecoder().decode(PortraitPresentationContext.self,
       from: PortraitCandidateCoding.encoder().encode(presentation)) == presentation)
   }
@@ -221,56 +194,34 @@ struct PortraitPlanePreviewTests {
   @Test("Saved geometry and material width remain immutable when live placement and active material change")
   func historicalPresentation() throws {
     let first = try PlanePreviewFixture(rotation: 37)
-    let profile = try DrawingMaterialProfileRevision(name: "Saved nominal marker", nominalWidthMM: 1.25)
-    let original = PortraitPlanePreviewSource(region: first.region, artworkPlan: first.plan, material: profile)
-      .resolve(program: first.program, nominalWidth: 0.4)
-    let presentation = try #require(original.presentationContext)
+    let appearance = DrawingStrokeAppearance(source: .nominal, widthMM: 1.25, materialRevision: "saved-marker")
+    let original = PortraitPlanePreview.planned(first.plan, appearance: appearance)
+    let presentation = try first.plannedContext(appearance: appearance)
     let encoded = try PortraitCandidateCoding.encoder().encode(presentation)
     let restored = try JSONDecoder().decode(PortraitPresentationContext.self, from: encoded)
     let saved = PortraitPlanePreview.historical(program: first.program, presentation: restored)
-    let before = try #require(original.geometry(in: CGSize(width: 600, height: 600)))
-    let historical = try #require(saved.geometry(in: CGSize(width: 600, height: 600)))
+    let size = CGSize(width: 600, height: 600)
+    let before = try #require(original.geometry(in: size))
+    let historical = try #require(saved.geometry(in: size))
     #expect(historical.paths == before.paths)
     #expect(historical.regionRect == before.regionRect)
     #expect(historical.lineWidth == before.lineWidth)
+    #expect(historical.viewport.lines.allSatisfy { $0.appearance == appearance })
     #expect(saved.presentationContext == presentation)
-    #expect(saved.materialRevision == profile.key)
-    #expect(saved.inkDescription.contains("Saved material width"))
     let second = try PlanePreviewFixture(rotation: 90, program: first.program)
-    let changed = try PortraitPlanePreviewSource(region: second.region, artworkPlan: second.plan,
-      material: DrawingMaterialProfileRevision(name: "New nominal marker", nominalWidthMM: 3))
-      .resolve(program: first.program, nominalWidth: 0.4)
+    let newAppearance = DrawingStrokeAppearance(source: .nominal, widthMM: 3, materialRevision: "new-marker")
+    let changed = PortraitPlanePreview.planned(second.plan, appearance: newAppearance)
+    let changedGeometry = try #require(changed.geometry(in: size))
     #expect(changed.evidence?.planContentHash != saved.evidence?.planContentHash)
-    #expect(changed.materialRevision != saved.materialRevision)
-    #expect(changed.inkWidthMM != saved.inkWidthMM)
-    #expect(saved.geometry(in: CGSize(width: 600, height: 600)).map { $0.paths } == historical.paths)
+    #expect(changedGeometry.viewport.lines.allSatisfy { $0.appearance == newAppearance })
+    #expect(changedGeometry.lineWidth != historical.lineWidth)
+    #expect(saved.geometry(in: size)?.paths == historical.paths)
     #expect(saved.presentationContext == presentation)
     #expect(try PortraitCandidateCoding.encoder().encode(restored) == encoded)
     let unrelated = try DrawingProgramCatalog.program(for: .triangle, style: first.program.strokes[0].style)
     let mismatched = PortraitPlanePreview.historical(program: unrelated, presentation: presentation)
-    #expect(mismatched.geometry(in: CGSize(width: 600, height: 600)) == nil)
-    #expect(mismatched.statusText == "Saved preview context unavailable")
-  }
-
-  @Test("Applicable material sets one physical line width and unavailable material falls back to the program nominal width")
-  func widthSources() throws {
-    let fixture = try PlanePreviewFixture()
-    let distribution = try DepositedWidthDistribution(medianMM: 1, lowerBoundMM: 0.8,
-      upperBoundMM: 1.2, uncertaintyMM: 0.1, sampleCount: 10)
-    let measured = try DrawingMaterialProfileRevision(name: "Synthetic measured width", nominalWidthMM: 0.6,
-      qualification: .controllerCoordinateEstimate, depositedWidth: distribution, measurementEvidenceID: UUID())
-    let preview = PortraitPlanePreviewSource(region: fixture.region, artworkPlan: fixture.plan, material: measured)
-      .resolve(program: fixture.program, nominalWidth: 9)
-    #expect(abs(preview.inkWidthMM - 1.3) < 1e-12)
-    #expect(!preview.inkWidthIsMeasured) // A controller-coordinate estimate is not independent physical measurement.
-    #expect(preview.evidence?.widthSource == .applicableMaterial)
-    #expect(abs(try #require(preview.geometry(in: CGSize(width: 600, height: 600))).lineWidth - 3.9) < 1e-12)
-    let unavailable = try DrawingMaterialProfileRevision(name: "Unavailable", nominalWidthMM: 5, qualification: .unavailable)
-    let fallback = PortraitPlanePreviewSource(region: fixture.region, artworkPlan: fixture.plan, material: unavailable,
-      materialUnavailableReason: "Current geometry differs").resolve(program: fixture.program, nominalWidth: 9)
-    #expect(fallback.inkWidthMM == fixture.program.strokes[0].style.nominalLineWidth)
-    #expect(fallback.evidence?.widthSource == .nominalProgram)
-    #expect(fallback.inkDescription.contains("Current geometry differs"))
+    #expect(mismatched.geometry(in: size) == nil)
+    #expect(mismatched.presentationContext == nil)
   }
 
   @Test("Production Draft retains the source artwork plan through border composition, rotation and scale; stale material and missing geometry cannot masquerade as current")
@@ -302,27 +253,33 @@ struct PortraitPlanePreviewTests {
       #expect(artwork == plain)
       #expect(execution.sourceProgramContentHash != program.contentHash)
       #expect(execution.strokes.count == artwork.strokes.count + 1)
-      let preview = app.portraitPlanePreviewSource.resolve(program: program, nominalWidth: 0.4)
-      #expect(preview.evidence?.planContentHash == artwork.contentHash.description)
-      #expect(preview.plannedStrokes == artwork.strokes)
-      #expect(preview.materialProfile == materials.activeRecord?.profile)
+      let viewport = CGSize(width: 600, height: 480)
+      let preview = try #require(app.drawingStudioPresentation.drawingPreview)
+      let projected = try #require(preview.plane.geometry(in: viewport))
+      #expect(preview.plane.evidence?.planContentHash == execution.contentHash.description)
+      #expect(preview.plane.plannedStrokes == execution.strokes)
+      #expect(projected.viewport.lines.filter(\.isFrame).count == 1)
+      #expect(projected.viewport.lines.allSatisfy { $0.appearance.materialRevision == materials.activeRecord?.profile.key })
       app.materialPaperStock = "Preview fixture paper"
       app.drawingMaterialSelectionDidChange()
       let measured = try await makeStudioCampaignMeasuredMaterial(fixture)
-      let eligible = app.portraitPlanePreviewSource.resolve(program: program, nominalWidth: 0.4)
-      #expect(eligible.materialRevision == measured.profile.key)
-      #expect(eligible.inkWidthMM == measured.profile.conservativeWidthMM)
+      let eligible = try #require(app.drawingStudioPresentation.drawingPreview?.plane.geometry(in: viewport))
+      let ink = eligible.viewport.lines.first?.appearance
+      #expect(ink?.materialRevision == measured.profile.key)
+      #expect(ink?.widthMM == measured.profile.conservativeWidthMM)
+      #expect(ink?.measurementEvidenceID == measured.profile.measurementEvidenceID)
       app.materialPaperStock = "Different preview fixture paper"
       app.drawingMaterialSelectionDidChange()
-      let stale = app.portraitPlanePreviewSource.resolve(program: program, nominalWidth: 0.4)
-      #expect(stale.materialProfile == nil)
-      #expect(stale.inkWidthMM == program.strokes[0].style.nominalLineWidth)
-      #expect(stale.materialUnavailableReason != nil)
+      let stale = try #require(app.drawingStudioPresentation.drawingPreview)
+      let fallback = try #require(stale.plane.geometry(in: viewport)?.viewport.lines.first?.appearance)
+      #expect(fallback.measurementEvidenceID == nil)
+      #expect(fallback.widthMM == measured.profile.nominalWidthMM)
+      #expect(stale.materialStatus?.contains("inapplicable") == true)
       await submitObservationConfigurationForTest(app, .selectSource(.simulated, nil))
       await app.drawingDraftSynchronizationTask?.value
       #expect(app.drawingDraftSnapshot.plan == nil)
       #expect(app.drawingDraftSnapshot.artworkPlan == nil)
-      #expect(app.portraitPlanePreviewSource.resolve(program: program, nominalWidth: 0.4).actualDrawingHeightMM == nil)
+      #expect(app.drawingStudioPresentation.drawingPreview?.plane.actualDrawingHeightMM == nil)
       await app.shutdown()
     } catch { await app.shutdown(); throw error }
   }
@@ -332,7 +289,17 @@ private struct PlanePreviewFixture {
   let program: DrawingProgram
   let region: DrawableMachineRegion
   let plan: ExecutionPlanRevision
-  var source: PortraitPlanePreviewSource { .init(region: region, artworkPlan: plan) }
+  func plannedContext(appearance: DrawingStrokeAppearance? = nil) throws -> PortraitPresentationContext {
+    let evidence = try PortraitDisplayEvidence(mode: .planned, programContentHash: program.contentHash.description,
+      region: region, placement: plan.placement, planContentHash: plan.contentHash.description,
+      widthSource: appearance == nil ? .nominalProgram : .applicableMaterial)
+    let height = try plan.placement.controllerEdgeLengths(for: program.fieldExtent).height
+    return try PortraitPresentationContext(drawingHeightMM: height,
+      inkWidthMM: appearance?.widthMM ?? program.strokes.first?.style.nominalLineWidth,
+      inkWidthIsMeasured: appearance?.source == .applicableMeasured, materialRevision: appearance?.materialRevision,
+      displayEvidence: evidence, usesSharedPlane: true, strokeAppearance: appearance)
+  }
+
   init(rotation: Double = 0, program: DrawingProgram? = nil, cameraGeometry: DrawingCameraGeometry? = nil) throws {
     self.program = try program ?? DrawingProgramCatalog.program(for: .rectangle,
       style: StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID()))

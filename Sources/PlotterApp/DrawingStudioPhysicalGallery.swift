@@ -342,12 +342,20 @@ struct DrawingRunHistoryDetail: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Run " + record.runID.rawValue.uuidString).font(.headline).textSelection(.enabled)
       Text(String(describing: record.executionDisposition)).font(.caption)
-      if let attempt = record.attemptEvidence {
-        if let geometry = DrawingReviewGeometry.resolve(plan: attempt.intent.plan, sourceProgram: attempt.intent.context.program) {
+      if let geometry = DrawingReviewGeometry.resolve(record) {
+        if let preview = geometry.plotPreview {
+          DrawingStudioPlanPreviewView(preview: preview, imageHeight: 220)
+          if let frameSettlement = DrawingStudioExecutionPresentation.frameSettlement(preview.frameIDs,
+            completedStrokeIDs: record.attemptEvidence?.executionProgress?.completedStrokeIDs) {
+            Text(frameSettlement).font(.caption).foregroundStyle(.secondary)
+          }
+        } else {
           Text(geometry.title).font(.headline)
           PortraitPlaneProgramPreview(preview: geometry.preview).frame(minHeight: 220)
-          Text(geometry.explanation).font(.caption).foregroundStyle(.secondary)
         }
+        Text(geometry.explanation).font(.caption).foregroundStyle(.secondary)
+      } else { Text(DrawingReviewGeometry.unavailableExplanation).foregroundStyle(.secondary) }
+      if let attempt = record.attemptEvidence {
         ForEach(Array((attempt.baselines + attempt.progressFrames.map(\.media) + attempt.terminalFrames).enumerated()), id: \.offset) { _, reference in
           DrawingReviewRetainedPhoto(application: application, reference: reference, runID: record.runID,
             originalPixels: originalPixels).frame(height: 240)
@@ -359,7 +367,7 @@ struct DrawingRunHistoryDetail: View {
           Text("This historical run has no native result delivery receipt. Its raw evidence remains available here.")
             .font(.caption).foregroundStyle(.secondary)
         }
-      } else { Text(DrawingReviewGeometry.unavailableExplanation).foregroundStyle(.secondary) }
+      }
       Toggle("Original image pixels", isOn: $originalPixels)
       DrawingReviewNotes(application: application, scope: .run(record.runID))
       if exporting { ProgressView("Preparing result export") }

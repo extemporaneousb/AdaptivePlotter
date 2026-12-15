@@ -14,35 +14,37 @@ struct PortraitPlanePreviewCacheTests {
     let fixture = try PreviewCacheFixture()
     let cache = PortraitPlanePreviewCache()
     let size = CGSize(width: 600, height: 500)
-    let reference = PortraitPlanePreviewSource().resolve(program: fixture.program, nominalWidth: 0.4)
+    let reference = PortraitPlanePreview.reference(fixture.program)
     let first = try #require(cache.resolve(reference, size: size))
-    for index in 0..<10 {
-      let metadataOnly = PortraitPlanePreviewSource(materialUnavailableReason: "Status \(index)")
-        .resolve(program: fixture.program, nominalWidth: 0.4)
-      let reused = try #require(cache.resolve(metadataOnly, size: size))
+    for _ in 0..<10 {
+      let recreated = PortraitPlanePreview.reference(fixture.program)
+      let reused = try #require(cache.resolve(recreated, size: size))
       #expect(reused.paths == first.paths)
     }
     #expect(cache.buildCount == 1)
     #expect(cache.hitCount == 10)
 
     let differentProgram = try previewCacheProgram(strokes: 3, points: 6)
-    let material = try DrawingMaterialProfileRevision(name: "Wide pen", nominalWidthMM: 1.2)
+    let material = DrawingStrokeAppearance(source: .nominal, widthMM: 1.2, materialRevision: "wide-pen")
     let camera = try DrawingCameraGeometry(cameraFromMachine: .init(
       m11: -1.7, m12: 0.2, m21: 0.04, m22: -1.34, tx: 1600, ty: 280))
     let rotated = try PreviewCacheFixture(program: fixture.program, rotation: 37)
     let cameraFixture = try PreviewCacheFixture(program: fixture.program, camera: camera)
+    let historicalContext = try #require(reference.presentationContext)
+    let scheduled = DrawingRenderGeometry<MachineSpace>.planned(fixture.plan)
+    let changed = DrawingRenderGeometry<MachineSpace>(paths: Array(scheduled.paths.reversed()))
     let cases: [(PortraitPlanePreview, CGSize)] = [
       (reference, CGSize(width: 800, height: 500)),
-      (PortraitPlanePreviewSource().resolve(program: differentProgram, nominalWidth: 0.4), size),
-      (PortraitPlanePreviewSource(material: material).resolve(program: fixture.program, nominalWidth: 0.4), size),
+      (.reference(differentProgram), size),
+      (.reference(fixture.program, appearance: material), size),
       (.planned(fixture.plan), size),
       (.planned(fixture.plan, completedStrokeCount: 1), size),
       (.planned(fixture.plan, completedStrokeCount: 2), size),
       (.planned(rotated.plan), size),
       (.planned(cameraFixture.plan), size),
-      (.historical(program: fixture.program, presentation: try #require(
-        cameraFixture.source.resolve(program: fixture.program, nominalWidth: 0.4).presentationContext)), size),
-      (PortraitPlanePreviewSource(region: fixture.region).resolve(program: fixture.program, nominalWidth: 0.4), size)
+      (.historical(program: fixture.program, presentation: historicalContext), size),
+      (.planned(fixture.plan, renderGeometry: scheduled, scheduleIdentity: "fixture"), size),
+      (.planned(fixture.plan, renderGeometry: changed, scheduleIdentity: "fixture"), size)
     ]
     for (preview, viewport) in cases {
       let before = cache.buildCount
@@ -57,7 +59,8 @@ struct PortraitPlanePreviewCacheTests {
     }
     #expect(cache.resolve(reference, size: .zero) == nil)
     #expect(cache.retainedPointCount == 0)
-    #expect(cache.resolve(PortraitPlanePreviewSource().resolve(program: nil, nominalWidth: 0.4), size: size) == nil)
+    let unavailable = PortraitPlanePreview.historical(program: differentProgram, presentation: historicalContext)
+    #expect(cache.resolve(unavailable, size: size) == nil)
   }
 
   @Test("oversized previews paint every point without retaining their paths")
@@ -65,7 +68,7 @@ struct PortraitPlanePreviewCacheTests {
     for (strokes, points) in [(2, PortraitPlanePreviewCache.maximumPoints / 2 + 1),
       (PortraitPlanePreviewCache.maximumStrokes + 1, 2)] {
       let program = try previewCacheProgram(strokes: strokes, points: points)
-      let preview = PortraitPlanePreviewSource().resolve(program: program, nominalWidth: 0.4)
+      let preview = PortraitPlanePreview.reference(program)
       let cache = PortraitPlanePreviewCache()
       let size = CGSize(width: 600, height: 500)
       let drawing = try #require(cache.resolve(preview, size: size))
@@ -74,6 +77,17 @@ struct PortraitPlanePreviewCacheTests {
       #expect(cache.retainedPointCount == 0)
       _ = cache.resolve(preview, size: size)
       #expect(cache.buildCount == 2)
+      let renderer = ImageRenderer(content: PortraitPlaneProgramPreview(preview: preview, cache: cache)
+        .frame(width: size.width, height: size.height))
+      let image = try #require(renderer.cgImage)
+      let point = points / 2
+      let x = 75 + 4.5 * (5 + 90 * Double(point) / Double(points - 1))
+      let y = 475 - 4.5 * (5 + 88 * Double(strokes - 1) / Double(strokes) + sin(Double(point) * 0.3))
+      let patch = try #require(image.cropping(to: CGRect(x: floor(x), y: floor(y), width: 1, height: 1)))
+      let pixel = try #require(NSBitmapImageRep(cgImage: patch).colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
+      #expect(pixel.redComponent < 0.55)
+      #expect(cache.retainedPointCount == 0)
+      print("PORTRAIT_OVERSIZE strokes=\(strokes) points=\(drawing.pointCount) retained=\(cache.retainedPointCount) lastStrokeSample=\(pixel.redComponent)")
     }
   }
 
@@ -102,18 +116,19 @@ struct PortraitPlanePreviewCacheTests {
     var samples: [String: [Double]] = ["uncached": [], "cached": []]
     var updateSamples: [String: [Double]] = ["uncached": [], "cached": []]
     var synchronousBaselineBuilds = 0
+    var coldSamples: [String: Double] = [:]
     var pixels: [String: Data] = [:]
     // Alternate paths so background load and window warmup do not favor one.
     for index in 0..<26 {
       for cached in index.isMultiple(of: 2) ? [false, true] : [true, false] {
         let (window, host) = cached ? cachedHost : uncachedHost
-        let preview = PortraitPlanePreviewSource(materialUnavailableReason: "Paint \(index)")
-          .resolve(program: program, nominalWidth: 0.4)
+        let preview = PortraitPlanePreview.reference(program)
         let started = ContinuousClock.now
         let baselineBuildsBefore = baseline.buildCount
         host.rootView = cached
-          ? AnyView(PortraitPlaneProgramPreview(preview: preview, cache: cache))
-          : AnyView(UncachedPreview(preview: preview, counter: baseline))
+          ? AnyView(PortraitPlaneProgramPreview(preview: preview, cache: cache)
+            .accessibilityValue("Update \(index)"))
+          : AnyView(UncachedPreview(preview: preview, counter: baseline, update: index))
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
         CATransaction.flush()
@@ -127,6 +142,7 @@ struct PortraitPlanePreviewCacheTests {
         let elapsed = started.duration(to: .now)
         let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
         let name = cached ? "cached" : "uncached"
+        if index == 0 { coldSamples[name] = ms }
         if index >= 2 {
           samples[name, default: []].append(ms)
           updateSamples[name, default: []].append(updateMS)
@@ -154,11 +170,11 @@ struct PortraitPlanePreviewCacheTests {
     #else
     let configuration = "release"
     #endif
-    let report: [String: Any] = [
+    var report: [String: Any] = [
       "workload": "800 strokes, 64000 points, 800x650 native NSHostingView repaint",
       "uncachedMedianMS": median(samples["uncached"]!),
       "cachedMedianMS": median(samples["cached"]!),
-      "samplesMS": samples,
+      "samplesMS": samples, "coldMS": coldSamples,
       "uncachedUpdateMedianMS": median(updateSamples["uncached"]!),
       "cachedUpdateMedianMS": median(updateSamples["cached"]!),
       "updateSamplesMS": updateSamples,
@@ -169,12 +185,12 @@ struct PortraitPlanePreviewCacheTests {
       "buildConfiguration": configuration,
       "liveUserSession": false, "physicalEvidence": false
     ]
-    let bytes = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
-    print("PORTRAIT_NATIVE_PREVIEW " + String(decoding: bytes, as: UTF8.self))
     // Equality must not suppress layout-driven invalidation inside the child.
     let buildsBeforeResize = cache.buildCount
     var resizedPixels: [Data] = []
+    var resizeSamples: [Double] = []
     for (window, host) in [cachedHost, uncachedHost] {
+      let started = ContinuousClock.now
       window.setContentSize(CGSize(width: 640, height: 480))
       host.layoutSubtreeIfNeeded()
       window.displayIfNeeded()
@@ -182,9 +198,16 @@ struct PortraitPlanePreviewCacheTests {
       host.cacheDisplay(in: host.bounds, to: bitmap)
       let data = try #require(bitmap.bitmapData)
       resizedPixels.append(Data(bytes: data, count: bitmap.bytesPerRow * bitmap.pixelsHigh))
+      let elapsed = started.duration(to: .now)
+      resizeSamples.append(Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
     }
-    #expect(cache.buildCount > buildsBeforeResize)
+    #expect(cache.buildCount == buildsBeforeResize + 1)
     #expect(resizedPixels[0] == resizedPixels[1])
+    report["cachedResizeBuilds"] = cache.buildCount - buildsBeforeResize
+    report["resizeMS"] = ["cached": resizeSamples[0], "uncached": resizeSamples[1]]
+    report["resizePixelsEqual"] = resizedPixels[0] == resizedPixels[1]
+    let bytes = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+    print("PORTRAIT_NATIVE_PREVIEW " + String(decoding: bytes, as: UTF8.self))
     if let path = ProcessInfo.processInfo.environment["PORTRAIT_PREVIEW_BENCHMARK_OUTPUT"] {
       try bytes.write(to: URL(fileURLWithPath: path), options: .atomic)
     }
@@ -199,11 +222,12 @@ private final class PreviewBaselineCounter {
 private struct UncachedPreview: View {
   let preview: PortraitPlanePreview
   let counter: PreviewBaselineCounter
+  let update: Int
   var body: some View {
     Canvas { context, size in
       counter.buildCount += 1
       PortraitPlaneDrawing(preview: preview, size: size)?.draw(in: &context)
-    }.background(.white)
+    }.background(.white).accessibilityValue("Update \(update)")
   }
 }
 
@@ -211,7 +235,6 @@ private struct PreviewCacheFixture {
   let program: DrawingProgram
   let region: DrawableMachineRegion
   let plan: ExecutionPlanRevision
-  var source: PortraitPlanePreviewSource { .init(region: region, artworkPlan: plan) }
   init(program: DrawingProgram? = nil, rotation: Double = 0, camera: DrawingCameraGeometry? = nil) throws {
     self.program = try program ?? previewCacheProgram(strokes: 4, points: 8)
     region = try .init(bounds: AxisAlignedBounds(minX: -310, minY: -210, maxX: -90, maxY: -70), edgeClearance: 10)

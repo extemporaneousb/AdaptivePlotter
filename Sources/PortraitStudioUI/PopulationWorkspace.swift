@@ -7,65 +7,61 @@ import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 
-/// An immutable vector preview. Fresh candidates are checked before display.
-/// Reopening uses the stored ordered paths, even after the authoring policy changes.
-struct PopulationSheet: @unchecked Sendable {
+/// The sheet shares each admitted pool mark across its visible and reserve
+/// members. The canvas reads ordered membership and only applies a viewport.
+struct PopulationSheet: Sendable {
   let record: PopulationRecord
-  let paths: [UUID: CGPath]
+  let field: AxisAlignedBounds<FieldSpace>
+  private let paths: [Int: DrawingRenderPath<FieldSpace>]
+  private let membership: [UUID: [Int]]
+  let appearance: DrawingStrokeAppearance
   let requiresRegeneration: Bool
   var isReviewOnly: Bool { record.pool.isHistorical || requiresRegeneration }
-  private let useRetainedGeometry: Bool
 
-  func path(for member: PopulationMember) -> CGPath? {
-    if let cached = paths[member.id] { return cached }
-    guard let lines = try? Self.lines(for: member, in: record, useRetainedGeometry: useRetainedGeometry)
-    else { return nil }
-    return Self.path(lines)
-  }
-
-  private static func lines(for member: PopulationMember, in record: PopulationRecord,
-    useRetainedGeometry: Bool) throws -> [[CGPoint]] {
-    if useRetainedGeometry { return try record.index.paths(for: member) }
-    return try record.index.checkedPaths(for: member)
-  }
-
-  private static func path(_ lines: [[CGPoint]]) -> CGPath? {
-    let path = CGMutablePath()
-    for line in lines {
-      path.move(to: line[0])
-      for point in line.dropFirst() { path.addLine(to: point) }
-    }
-    return path.copy()
+  func geometry(for member: PopulationMember) -> DrawingRenderGeometry<FieldSpace>? {
+    guard let indices = membership[member.id], indices == member.lines else { return nil }
+    return DrawingRenderGeometry(paths: indices.compactMap { paths[$0] })
   }
 
   init(_ record: PopulationRecord, useRetainedGeometry: Bool = false) throws {
     self.record = record
-    self.useRetainedGeometry = useRetainedGeometry || record.pool.isHistorical
-    var previews = [UUID: CGPath]()
-    for member in record.search.members {
+    let raster = record.pool.raster
+    let ratio = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
+    let extent = try Size2<FieldSpace>(width: 100 * ratio, height: 100)
+    field = try AxisAlignedBounds(minX: 0, minY: 0, maxX: extent.width, maxY: extent.height)
+    let ink = DrawingStrokeAppearance(source: .nominal, widthMM: record.pool.fieldWidth)
+    appearance = ink
+    var shared = [Int: DrawingRenderPath<FieldSpace>]()
+    var members = [UUID: [Int]]()
+    var unproven = false
+    for member in record.search.reviewable where members[member.id] == nil {
       try Task.checkCancellation()
-      let lines = try Self.lines(for: member, in: record, useRetainedGeometry: self.useRetainedGeometry)
-      previews[member.id] = Self.path(lines)
-    }
-    paths = previews
-    if useRetainedGeometry && !record.pool.isHistorical {
-      requiresRegeneration = try Self.hasUnprovenMember(record)
-    } else {
-      requiresRegeneration = false
-    }
-  }
-
-  // Include reserve breeders and ancestry roots, not just the visible cards.
-  // Resolve this once on the restoration worker. Rendering never runs a proof.
-  private static func hasUnprovenMember(_ record: PopulationRecord) throws -> Bool {
-    for member in record.search.reviewable {
-      try Task.checkCancellation()
-      if (try? record.index.checkedPaths(for: member)) == nil {
-        try Task.checkCancellation()
-        return true
+      let lines: [[CGPoint]]
+      if record.pool.isHistorical {
+        lines = try record.index.paths(for: member)
+      } else if useRetainedGeometry {
+        if let checked = try? record.index.checkedPaths(for: member) {
+          lines = checked
+        } else {
+          try Task.checkCancellation()
+          lines = try record.index.paths(for: member)
+          unproven = true
+        }
+      } else {
+        lines = try record.index.checkedPaths(for: member)
+      }
+      members[member.id] = member.lines
+      for (index, line) in zip(member.lines, lines) where shared[index] == nil {
+        let points: [Point2<FieldSpace>] = try line.map {
+          try Point2(x: $0.x * extent.width, y: (1 - $0.y) * extent.height)
+        }
+        let id = StrokeID(PortraitVectorizer.stableID("population|\(record.poolDigest)|mark=\(index)"))
+        shared[index] = DrawingRenderPath(id: id, points: points, appearance: ink, width: ink.widthMM)
       }
     }
-    return false
+    paths = shared
+    membership = members
+    requiresRegeneration = unproven
   }
 }
 

@@ -19,6 +19,7 @@ public struct ExchangePhotoRecord: Sendable {
   public let original: ExchangeAsset
   public let width: Int
   public let height: Int
+  public let supportsSourceProjection: Bool
   public let supportedSemantics: Bool
 }
 public struct ExchangeImageInputRecord: Sendable {
@@ -29,6 +30,8 @@ public struct ExchangeImageInputRecord: Sendable {
   public let mask: ExchangeAsset?
   public let sourceToInput: ExchangeTransform
   public let inputToField: ExchangeTransform
+  public let preparedSize: ExchangeDimensions
+  public let supportsSourceProjection: Bool
   public let supportedSemantics: Bool
 }
 public enum DrawingImageAdmission {
@@ -58,7 +61,8 @@ public enum DrawingImageAdmission {
     return (width, height)
   }
   /// Unknown encodings remain preservable. Recognized raw encodings require complete checked layout.
-  static func validateImageAsset(_ raw: Any?, objects: ExchangeObjectResolver, descriptors: [ExchangeDigest: ExchangeAssetDescriptor], dimensions expected: (Int, Int)? = nil) throws -> (ExchangeAsset, Bool) {
+  static func validateImageAsset(_ raw: Any?, objects: ExchangeObjectResolver, descriptors: [ExchangeDigest: ExchangeAssetDescriptor], dimensions expected: (Int, Int)? = nil) throws
+    -> (asset: ExchangeAsset, supported: Bool, encodedHeaderVerified: Bool) {
     let descriptor = try decode(raw, as: ExchangeAsset.self)
     try objects.validate(descriptor)
     if let object = raw as? [String: Any] {
@@ -93,7 +97,8 @@ public enum DrawingImageAdmission {
         if let d = merged.dimensions, d.width != expected.0 || d.height != expected.1 { throw DrawingExchangeError.malformed("Image dimensions") }
         if let l = pixelLayout, l.width != expected.0 || l.height != expected.1 { throw DrawingExchangeError.malformed("Raw dimensions") }
       }
-      return (descriptor, try files.validateAsset(merged).isSupported)
+      let proof = try files.assetAdmission(merged)
+      return (descriptor, proof.support.isSupported, proof.encodedHeaderVerified)
     }
     let data = try objects.bytes(descriptor.object, maximum: DrawingArtifactLimits.sourceBytes)
     // Recognized aliases specify interleaved unsigned 8-bit components in this exact order.
@@ -110,14 +115,14 @@ public enum DrawingImageAdmission {
         guard layout.pixelFormat == known.format, layout.channelOrder == known.channels,
           layout.componentType == "uint8", layout.bitDepth == 8 else { throw DrawingExchangeError.malformed("Raw encoding/layout disagreement") }
       }
-      return (descriptor, knownRaw[descriptor.encoding] != nil && layout.supportedSemantics)
+      return (descriptor, knownRaw[descriptor.encoding] != nil && layout.supportedSemantics, false)
     }
     if descriptor.encoding.hasPrefix("array-") {
       guard let arrayLayout else { throw DrawingExchangeError.malformed("Array asset lacks arrayLayout") }
-      return (descriptor, try arrayLayout.validate(data))
+      return (descriptor, try arrayLayout.validate(data), false)
     }
     // Encoded image header/decode/expansion proof belongs to the carrier/import owner (DX-03).
-    return (descriptor, false)
+    return (descriptor, false, false)
   }
   static func features(_ object: [String: Any]) throws -> [String] {
     guard let features = object["requiredFeatures"] as? [String], Set(features).count == features.count,
@@ -132,7 +137,7 @@ public enum DrawingImageAdmission {
     guard identity == expected.identity else { throw DrawingExchangeError.digestMismatch("Photo identity") }
     let declaredFeatures = try features(json)
     let (width, height) = try dimensions(json["dimensions"])
-    let (asset, encodingSupported) = try validateImageAsset(json["original"], objects: objects, descriptors: assetDescriptors, dimensions: (width, height))
+    let image = try validateImageAsset(json["original"], objects: objects, descriptors: assetDescriptors, dimensions: (width, height))
     for key in ["acquired", "imported"] {
       guard let date = json[key] as? [String: Any], let state = date["state"] as? String,
         let provenance = date["provenance"] as? String, !provenance.isEmpty else { throw DrawingExchangeError.malformed("Dated fact") }
@@ -146,8 +151,10 @@ public enum DrawingImageAdmission {
     if let capture = json["captureFacts"] {
       let descriptor = try decode(capture, as: ExchangeAsset.self); try objects.validate(descriptor)
     }
-    return .init(originalJSON: data, reference: expected, original: asset, width: width, height: height,
-      supportedSemantics: declaredFeatures.allSatisfy(supportedFeatures.subtracting(ExchangeRankingCapsule.localFeatures).contains) && encodingSupported)
+    let knownFeatures = declaredFeatures.allSatisfy(supportedFeatures.subtracting(ExchangeRankingCapsule.localFeatures).contains)
+    return .init(originalJSON: data, reference: expected, original: image.asset, width: width, height: height,
+      supportsSourceProjection: knownFeatures && image.encodedHeaderVerified,
+      supportedSemantics: knownFeatures && image.supported)
   }
   static func input(_ expected: ImageInputRef, objects: ExchangeObjectResolver, supportedFeatures: Set<String>, assetDescriptors: [ExchangeDigest: ExchangeAssetDescriptor], proofCache: ExchangeJSONProofCache? = nil) throws -> ExchangeImageInputRecord {
     let data = try bytes(expected.digest, in: objects), json = try ExchangeJSON.validate(data)
@@ -156,13 +163,16 @@ public enum DrawingImageAdmission {
     let identity = try decode(json["ref"], as: ExchangeIdentity.self)
     guard identity == expected.identity else { throw DrawingExchangeError.digestMismatch("Input identity") }
     var supported = try features(json).allSatisfy(supportedFeatures.subtracting(ExchangeRankingCapsule.localFeatures).contains)
+    var projectionSupported = supported
     let photoRef = try decode(json["photo"], as: PhotoRef.self)
     do {
       let source = try photo(photoRef, objects: objects, supportedFeatures: supportedFeatures, assetDescriptors: assetDescriptors)
       supported = supported && source.supportedSemantics
+      projectionSupported = projectionSupported && source.supportsSourceProjection
     } catch DrawingExchangeError.unsupportedProfile {
       // The Photo is opaque, but every known claim in this ImageInput must still close.
       supported = false
+      projectionSupported = false
     }
     guard let basis = json["pixelBasis"] as? [String: Any], let orientation = basis["orientation"] as? String,
       !orientation.isEmpty, basis["origin"] as? String == "top-left", basis["xAxis"] as? String == "right",
@@ -172,23 +182,30 @@ public enum DrawingImageAdmission {
     if !["up", "up-mirrored", "down", "down-mirrored", "left", "left-mirrored", "right", "right-mirrored"].contains(orientation) { supported = false }
     let sourceToInput = try decode(json["sourceToInput"], as: ExchangeTransform.self)
     let inputToField = try decode(json["inputToField"], as: ExchangeTransform.self)
-    let (raster, rasterSupported) = try validateImageAsset(json["raster"], objects: objects, descriptors: assetDescriptors, dimensions: basisDimensions)
+    let (raster, rasterSupported, _) = try validateImageAsset(json["raster"], objects: objects, descriptors: assetDescriptors, dimensions: basisDimensions)
     supported = supported && rasterSupported
+    projectionSupported = projectionSupported && rasterSupported && orientation == "up"
     guard let declaration = json["mask"] as? [String: Any], let state = declaration["state"] as? String else { throw DrawingExchangeError.malformed("Mask declaration") }
     let mask: ExchangeAsset?
     switch state {
     case "none": guard Set(declaration.keys) == ["state"] else { throw DrawingExchangeError.malformed("Mask none declaration") }; mask = nil
     case "present":
       guard Set(declaration.keys) == ["state", "asset"] else { throw DrawingExchangeError.malformed("Mask present declaration") }
-      let (descriptor, maskSupported) = try validateImageAsset(declaration["asset"], objects: objects, descriptors: assetDescriptors, dimensions: basisDimensions)
+      let (descriptor, maskSupported, _) = try validateImageAsset(declaration["asset"], objects: objects, descriptors: assetDescriptors, dimensions: basisDimensions)
       mask = descriptor; supported = supported && maskSupported
+      projectionSupported = projectionSupported && maskSupported
     default: throw DrawingExchangeError.malformed("Mask state")
     }
     guard let operations = json["operations"] as? [[String: Any]], !operations.isEmpty, operations.count <= 1024 else { throw DrawingExchangeError.limit("Preparation operations") }
     var needsMask = false
+    var hasContrast = false
     for operation in operations {
       guard let kind = operation["kind"] as? String else { throw DrawingExchangeError.malformed("Operation kind") }
-      if !["identity", "crop", "rotate", "scale", "mask"].contains(kind) { supported = false }
+      if !["identity", "crop", "rotate", "scale", "mask"].contains(kind) {
+        supported = false
+        if kind == "contrast" { hasContrast = true }
+        else { projectionSupported = false }
+      }
       if kind == "mask" { needsMask = true }
       let parameters = try decode(operation["parameters"], as: ExchangeAsset.self)
       try objects.validate(parameters)
@@ -201,7 +218,16 @@ public enum DrawingImageAdmission {
     let receiptBytes = try bytes(receipt, in: objects)
     if let proofCache { try proofCache.validate(digest: receipt, bytes: receiptBytes) }
     else { _ = try ExchangeJSON.validate(receiptBytes) }
+    // The native portrait producer records contrast as a luminance-only step.
+    // Preserve existing generic input capabilities, while admitting its known
+    // geometric projection from the independently verified transform records.
+    if hasContrast, producerID != "adaptiveplotter.portrait-preparation"
+      || !["portrait-analysis-v1", "portrait-analysis-v2"].contains(version) {
+      projectionSupported = false
+    }
     return .init(originalJSON: data, reference: expected, photo: photoRef, raster: raster, mask: mask,
-      sourceToInput: sourceToInput, inputToField: inputToField, supportedSemantics: supported)
+      sourceToInput: sourceToInput, inputToField: inputToField,
+      preparedSize: .init(width: basisDimensions.0, height: basisDimensions.1),
+      supportsSourceProjection: projectionSupported, supportedSemantics: supported)
   }
 }

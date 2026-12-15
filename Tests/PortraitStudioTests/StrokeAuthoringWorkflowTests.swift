@@ -56,7 +56,8 @@ struct StrokeAuthoringWorkflowTests {
     #expect(firstID == diagnostic.strokeID)
     #expect(try StrokeCompiler.compile(typed.document()) == original.program)
 
-    let preview = PortraitPlanePreviewSource().resolve(program: original.program, nominalWidth: style.nominalLineWidth)
+    let preview = PortraitPlanePreview.reference(original.program, physicalHeightMM: original.units.intendedPhysicalFieldMM?.height,
+      appearance: original.units.nominalPenWidthMM == nil ? .unknown : nil)
     let size = CGSize(width: 200, height: 200)
     let geometry = try #require(preview.geometry(in: size))
     #expect(geometry.paths == [[CGPoint(x: 28, y: 172), CGPoint(x: 100, y: 37), CGPoint(x: 172, y: 172)],
@@ -136,7 +137,8 @@ struct StrokeAuthoringWorkflowTests {
     let drawing = try await StrokeAuthoring.compile(text: source, exactBytes: nil, id: ProgramID())
     let stroke = try #require(drawing.program.strokes.first)
     let size = CGSize(width: 800, height: 520)
-    let preview = PortraitPlanePreviewSource().resolve(program: drawing.program, nominalWidth: stroke.style.nominalLineWidth)
+    let preview = PortraitPlanePreview.reference(drawing.program, physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height,
+      appearance: drawing.units.nominalPenWidthMM == nil ? .unknown : nil)
     let geometry = try #require(preview.geometry(in: size))
     let displayed = try #require(geometry.paths.first)
     #expect(geometry.regionRect.width > 0 && geometry.regionRect.height > 0)
@@ -145,15 +147,15 @@ struct StrokeAuthoringWorkflowTests {
     let editor = PortraitLineSelectionGeometry(program: drawing.program, size: size)
     let editable = try #require(editor.lines.first)
     #expect(editor.page.width.isFinite && editor.page.height.isFinite)
-    #expect(editable.width.isFinite && editable.width > 0 && editable.id == stroke.id)
+    #expect(editable.paintWidth().isFinite && editable.paintWidth() > 0 && editable.id == stroke.id)
     #expect(editable.points.allSatisfy { $0.x.isFinite && $0.y.isFinite })
     for path in [displayed, editable.points] {
       #expect(path.count == 3)
       let (start, end) = (try #require(path.first), try #require(path.last))
       #expect(portrait ? start.y > end.y : start.x < end.x)
     }
-    // The legacy editor's scale floor can extend the artwork offscreen.
-    // Its transformed center must still pick the displayed stroke.
+    // The long axis remains visible when the short axis collapses below
+    // viewport-coordinate precision. The centerline is still pickable.
     #expect(editor.hit(CGPoint(x: size.width / 2, y: size.height / 2), excluding: []) == stroke.id)
   }
 

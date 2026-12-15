@@ -2338,6 +2338,7 @@ actor LowerMachineSessionFixture {
   private var transportIsAvailable = true
   private var controllerSessionID = UUID()
   private var lastProbe: PassiveProbeResult?
+  private var drawingStepsPerMM: Double? = 80
   private var cancelPending = false
   private var pendingCancelIntent: JogCancelIntent?
   private var continuation: CheckedContinuation<MotionOutcome, Never>?
@@ -2478,12 +2479,17 @@ actor LowerMachineSessionFixture {
     )
   }
 
+  func setDrawingStepsPerMM(_ resolution: Double?) {
+    drawingStepsPerMM = resolution
+  }
+
   func passiveProbeResult() -> PassiveProbeResult {
     passiveProbeCallCount += 1
     let parserState =
       hasActuatedPen
       ? "[GC:G0 G54 G17 G21 G90 G94 M3 M9 T0 F0 S40]"
       : "[GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]"
+    let steps = drawingStepsPerMM.map { ["$100=\($0)", "$101=\($0)"] } ?? []
     let reports: [(PassiveQuery, [String])] = [
       (.buildInfo, ["[VER:1.1h.20200101:workspace-fixture]"]),
       (.parserState, [parserState]),
@@ -2491,7 +2497,7 @@ actor LowerMachineSessionFixture {
         .status,
         [String(format: "<Idle|MPos:%.3f,%.3f,0.000>", position.point.x, position.point.y)]
       ),
-      (.configuration, ["$100=80.000", "$101=80.000", "$110=900.000", "$111=900.000"]),
+      (.configuration, steps + ["$110=900.000", "$111=900.000"]),
       (.coordinateOffsets, ["[G54:0.000,0.000,0.000]", "[G92:0.000,0.000,0.000]"]),
     ]
     let result = PassiveProbeResult(

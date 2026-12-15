@@ -167,6 +167,8 @@ public enum DrawingExchangeCodec {
     let receipt = try DrawingProducerReceipt(id: wire.producer.id, version: wire.producer.version, recordJSON: receiptBytes)
     guard receipt.record == wire.producer.record else { throw DrawingExchangeError.digestMismatch("Producer record") }
     let validator = validators.validators[.init(id: receipt.id, version: receipt.version)] ?? builtinValidator(receipt.id, version: receipt.version)
+    let isMembership = receipt.id == "adaptiveplotter.stroke-membership" && receipt.version == "1"
+    let isArtwork = receipt.id == DrawingArtworkReceipt.producerID && receipt.version == "1"
     let historical = wire.representation.historicalUnits
     if let historical {
       guard ["known", "unknown"].contains(historical.state),
@@ -174,10 +176,10 @@ public enum DrawingExchangeCodec {
         throw DrawingExchangeError.malformed("Historical units")
       }
       if let proof = historical.producerReceipt, proof != receipt.record,
-        !(receipt.id == "adaptiveplotter.stroke-membership" && receipt.version == "1") {
+        !isMembership, !isArtwork {
         throw DrawingExchangeError.invalidProducer("Unit receipt is not the admitted producer")
       }
-      // A recognized membership edit inherits units from its recursively admitted
+      // A recognized edit inherits units from its recursively admitted
       // exact parent; the completed validator below requires full unit equality.
       // Other producers must bind historical units to their own frozen receipt.
     }
@@ -229,45 +231,69 @@ public enum DrawingExchangeCodec {
         if !value.drawing.capabilities.sourceSemanticsSupported || !value.drawing.capabilities.unsupportedRequiredFeatures.isEmpty { sourceDependencies.append("adaptiveplotter.parent-semantics") }
       }
     }
-    var editVerified = false
-    if receipt.id == "adaptiveplotter.stroke-membership", receipt.version == "1" {
-      let claim = try JSONDecoder().decode(DrawingMembershipReceipt.self, from: receipt.originalJSON)
-      guard receipt.version == "1", claim.profile == "adaptiveplotter.stroke-membership/1",
-        case .present(let parentRef) = wire.parent, claim.parent == parentRef,
-        let parentDrawing, claim.before == ExchangeDigest(parentDrawing.programDigest),
-        claim.after == ExchangeDigest(program.contentHash), wire.input == parentDrawing.input,
-        units == parentDrawing.units else { throw DrawingExchangeError.invalidProducer("Membership receipt bindings") }
+    var sourceFieldExtent: Size2<FieldSpace>?
+    var membershipBasis: DrawingMembershipBasis?
+    if isMembership || isArtwork {
+      guard case .present(let parentRef) = wire.parent, let parentDrawing,
+        wire.input == parentDrawing.input, units == parentDrawing.units else {
+        throw DrawingExchangeError.invalidProducer("Edit parent, input or units")
+      }
       guard Set(parentDrawing.requiredFeatures).isSubset(of: Set(wire.requiredFeatures)) else {
-        throw DrawingExchangeError.invalidProducer("Membership child drops parent requirements")
+        throw DrawingExchangeError.invalidProducer("Edit child drops parent requirements")
       }
-      let expectedUniverse: DrawingRef
-      if parentDrawing.producer.id == "adaptiveplotter.stroke-membership", parentDrawing.producer.version == "1" {
-        expectedUniverse = try JSONDecoder().decode(DrawingMembershipReceipt.self, from: parentDrawing.producer.originalJSON).universe
-      } else { expectedUniverse = parentRef }
-      guard claim.universe == expectedUniverse else { throw DrawingExchangeError.mismatchedParent }
-      let universeBytes = try DrawingImageAdmission.bytes(claim.universe.digest, in: objects)
-      let admitted = try context.decode(universeBytes, expected: claim.universe, depth: depth + 1)
-      guard case .materialized(let universe) = admitted else { throw DrawingExchangeError.unsupportedProfile("Edit universe") }
-      let edit: DrawingStrokeEdit
-      switch claim.action {
-      case "remove": edit = .remove(claim.strokeIDs)
-      case "restore": edit = .restore(claim.strokeIDs)
-      case "membership": edit = .membership(claim.strokeIDs)
-      default: throw DrawingExchangeError.invalidProducer("Membership action")
+      let expectedUniverse = parentDrawing.membershipUniverse ?? parentRef
+      sourceFieldExtent = parentDrawing.sourceFieldExtent
+
+      if isMembership {
+        let claim = try JSONDecoder().decode(DrawingMembershipReceipt.self, from: receipt.originalJSON)
+        guard claim.profile == "adaptiveplotter.stroke-membership/1", claim.parent == parentRef,
+          claim.before == ExchangeDigest(parentDrawing.programDigest), claim.after == ExchangeDigest(program.contentHash)
+        else { throw DrawingExchangeError.invalidProducer("Membership receipt bindings") }
+        guard claim.universe == expectedUniverse else { throw DrawingExchangeError.mismatchedParent }
+        let universe = try editUniverse(expectedUniverse, parent: parentDrawing, context: context, depth: depth)
+        let edit: DrawingStrokeEdit
+        switch claim.action {
+        case "remove": edit = .remove(claim.strokeIDs)
+        case "restore": edit = .restore(claim.strokeIDs)
+        case "membership": edit = .membership(claim.strokeIDs)
+        default: throw DrawingExchangeError.invalidProducer("Membership action")
+        }
+        let expectedStrokes = try DrawingStrokeMembership.apply(edit, to: parentDrawing.program, universe: universe)
+        guard program.strokes == expectedStrokes, program.fieldExtent == parentDrawing.program.fieldExtent,
+          program.source == parentDrawing.program.source else { throw DrawingExchangeError.invalidProducer("Membership geometry") }
+        membershipBasis = parentDrawing.membershipBasis
+          ?? DrawingMembershipBasis(reference: expectedUniverse, program: universe)
+      } else {
+        let claim = try JSONDecoder().decode(DrawingArtworkReceipt.self, from: receipt.originalJSON)
+        guard claim.profile == DrawingArtworkReceipt.profile, claim.parent == parentRef,
+          claim.before == ExchangeDigest(parentDrawing.programDigest), claim.after == ExchangeDigest(program.contentHash)
+        else { throw DrawingExchangeError.invalidProducer("Artwork receipt bindings") }
+        guard claim.universe == expectedUniverse else { throw DrawingExchangeError.mismatchedParent }
+        let universe = claim.action == .stretch ? parentDrawing.program
+          : try editUniverse(expectedUniverse, parent: parentDrawing, context: context, depth: depth)
+        let changes = try DrawingArtworkRevision.changes(claim.action, from: parentDrawing.program,
+          to: program, universe: universe)
+        guard claim.changedStrokeIDs == changes else { throw DrawingExchangeError.invalidProducer("Artwork correspondence") }
       }
-      let expectedStrokes = try DrawingStrokeMembership.apply(edit, to: parentDrawing.program, universe: universe.drawing.program)
-      guard program.strokes == expectedStrokes, program.fieldExtent == parentDrawing.program.fieldExtent,
-        program.source == parentDrawing.program.source else { throw DrawingExchangeError.invalidProducer("Membership geometry") }
-      editVerified = true
     }
     // Features without an operation registry conservatively block all semantic operations, while preserving bytes.
     let caps = DrawingCapabilities(supported: unknown.isEmpty ? [.preview, .plot, .edit] : [],
-      unsupportedRequiredFeatures: unknown, producerVerified: validator != nil || editVerified,
+      unsupportedRequiredFeatures: unknown, producerVerified: validator != nil || isMembership || isArtwork,
       unsupportedSourceDependencies: sourceDependencies)
     let drawing = try Drawing(program: program, input: wire.input, parent: wire.parent, producer: receipt,
-      units: units, reference: ref, capabilities: caps, requiredFeatures: wire.requiredFeatures)
+      units: units, reference: ref, capabilities: caps, requiredFeatures: wire.requiredFeatures,
+      sourceFieldExtent: sourceFieldExtent, membershipBasis: membershipBasis)
     return .materialized(.init(originalJSON: record, originalProgramJSON: programBytes, drawing: drawing))
   }
+  private static func editUniverse(_ reference: DrawingRef, parent: Drawing,
+    context: DrawingRecordAdmissionContext, depth: Int) throws -> DrawingProgram {
+    if reference == parent.reference { return parent.program }
+    let bytes = try DrawingImageAdmission.bytes(reference.digest, in: context.objects)
+    let admission = try context.decode(bytes, expected: reference, depth: depth + 1)
+    guard case .materialized(let universe) = admission else { throw DrawingExchangeError.unsupportedProfile("Edit universe") }
+    return universe.drawing.program
+  }
+
   private static func jsonAsset(_ descriptor: ExchangeAssetDescriptor?, digest: ExchangeDigest, role: String,
     encoding: String? = nil) throws -> ExchangeAsset? {
     // Direct record reads may not have an index. Exchange closure admission

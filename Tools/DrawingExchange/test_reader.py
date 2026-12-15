@@ -70,6 +70,108 @@ class SemanticTests(unittest.TestCase):
         record['representation'].update(object=self.put(program),programHash=digest)
         claim['after']=digest;record['producer']['record']=self.put(claim)
         return self.save(ref,record)
+    def artwork_child(self, parent_ref, parent, action='paths', universe=None):
+        import uuid
+        universe_ref,universe_record=universe or (parent_ref,parent)
+        program=parse((self.root/'objects'/parent['representation']['object']).read_bytes())
+        program['id']['rawValue']=str(uuid.uuid4())
+        changed=[]
+        if action=='paths':
+            basis=parse((self.root/'objects'/universe_record['representation']['object']).read_bytes())
+            program['strokes']=basis['strokes']
+            modified=program['strokes'][0]
+            modified['path']['points'][0]['x'] /= 2
+            new=copy.deepcopy(program['strokes'][-1])
+            new['id']['rawValue']=str(uuid.uuid4())
+            new['ordering']=max(stroke['ordering'] for stroke in program['strokes'])+1
+            program['strokes'].append(new)
+            changed=copy.deepcopy([modified['id'],new['id']])
+        elif action=='stretch':
+            extent=program['fieldExtent']
+            for stroke in program['strokes']:
+                for point in stroke['path']['points']:
+                    point['x']=(point['x']/extent['width'])*(extent['width']*1.5)
+                    point['y']=(point['y']/extent['height'])*(extent['height']*0.5)
+            program['fieldExtent']={'width':extent['width']*1.5,'height':extent['height']*0.5}
+        ref,record=self.record('pruned-child')
+        ref['revision']=record['ref']['revision']=str(uuid.uuid4())
+        record['parent']={'state':'present','ref':copy.deepcopy(parent_ref)}
+        record['input']=copy.deepcopy(parent['input'])
+        record['requiredFeatures']=parent['requiredFeatures'].copy()
+        record['representation']=copy.deepcopy(parent['representation'])
+        claim={'profile':'adaptiveplotter.stroke-artwork/1','action':action,
+               'changedStrokeIDs':changed,'parent':copy.deepcopy(parent_ref),
+               'universe':copy.deepcopy(universe_ref),'before':parent['representation']['programHash']}
+        record['producer']={'id':'adaptiveplotter.stroke-artwork','version':'1'}
+        return self.save_membership(ref,record,claim,program),record,claim,program
+
+    def test_artwork_restores_and_replaces_from_exact_universe_then_starts_a_new_universe(self):
+        parent_ref,parent=self.record('parent')
+        pruned_ref,pruned,_,_=self.membership_child(parent_ref,parent)
+        art_ref,art,_,program=self.artwork_child(pruned_ref,pruned,universe=(parent_ref,parent))
+        self.assertTrue(drawing(self.root,art_ref)['producerVerified'])
+        self.assertEqual(len(drawing(self.root,art_ref)['points']),6)
+        sliced,slice_record,_,_=self.membership_child(art_ref,art)
+        self.assertTrue(drawing(self.root,sliced)['producerVerified'])
+        new_stroke=program['strokes'][-1]['id']['rawValue']
+        restored,_,_,_=self.membership_child(sliced,slice_record,'restore',[new_stroke],(art_ref,art))
+        self.assertEqual(len(drawing(self.root,restored)['points']),6)
+
+    def test_artwork_refuses_unclaimed_or_misattributed_geometry(self):
+        edits={
+            'missing ID':lambda r,c,p:c['changedStrokeIDs'].pop(),
+            'duplicate ID':lambda r,c,p:c['changedStrokeIDs'].append(c['changedStrokeIDs'][0]),
+            'reverse IDs':lambda r,c,p:c['changedStrokeIDs'].reverse(),
+            'wrong universe':lambda r,c,p:c.update(universe=c['parent']),
+            'bad parent':lambda r,c,p:c['parent'].update(digest='0'*64),
+            'bad before':lambda r,c,p:c.update(before='0'*64),
+            'new role':lambda r,c,p:p['strokes'][-1].update(semanticRole=1),
+            'reused removed ID':lambda r,c,p:p['strokes'][-1].update(id=p['strokes'].pop(1)['id']),
+            'changed order':lambda r,c,p:p['strokes'][0].update(ordering=88),
+            'changed style':lambda r,c,p:p['strokes'][1]['style'].update(nominalLineWidth=0.6),
+            'changed field':lambda r,c,p:p['fieldExtent'].update(width=250),
+            'changed source':lambda r,c,p:p['source'].update(kind='foreign'),
+            'changed units':lambda r,c,p:r['representation'].update(nominalPenWidthMillimeters=0.7),
+            'changed input':lambda r,c,p:r.update(input={'state':'none'}),
+            'drop requirement':lambda r,c,p:r.update(requiredFeatures=[]),
+        }
+        parent_ref,parent=self.record('parent')
+        parent['requiredFeatures']=['example.parent']
+        parent['input']={'state':'unavailable','reason':'test source'}
+        parent_ref=self.save(parent_ref,parent)
+        pruned_ref,pruned,_,_=self.membership_child(parent_ref,parent)
+        for label,mutate in edits.items():
+            with self.subTest(label=label):
+                ref,record,claim,program=self.artwork_child(pruned_ref,pruned,universe=(parent_ref,parent))
+                mutate(record,claim,program)
+                with self.assertRaises(ValueError): drawing(self.root,self.save_membership(ref,record,claim,program),
+                    supported_features={'example.parent'})
+        ref,record,claim,program=self.artwork_child(pruned_ref,pruned,universe=(parent_ref,parent))
+        # A geometry revision with no actual path change must use the old membership format.
+        basis=parse((self.root/'objects'/parent['representation']['object']).read_bytes())
+        program['strokes']=basis['strokes']
+        claim['changedStrokeIDs']=[]
+        with self.assertRaisesRegex(ValueError,'artwork correspondence or no change'):
+            drawing(self.root,self.save_membership(ref,record,claim,program))
+
+    def test_artwork_stretch_verifies_the_exact_mapping_and_original_membership(self):
+        parent_ref,parent=self.record('parent')
+        ref,record,claim,program=self.artwork_child(parent_ref,parent,'stretch')
+        self.assertTrue(drawing(self.root,ref)['producerVerified'])
+        self.assertEqual(len(drawing(self.root,ref)['points']),4)
+        for label,mutate in {
+            'point':lambda c,p:p['strokes'][0]['path']['points'][0].update(x=11),
+            'membership':lambda c,p:p['strokes'].pop(),
+            'shape':lambda c,p:p['strokes'][0]['path']['points'].append({'x':1,'y':1}),
+            'order':lambda c,p:p['strokes'][0].update(ordering=77),
+            'claim':lambda c,p:c['changedStrokeIDs'].append(p['strokes'][0]['id']),
+        }.items():
+            with self.subTest(label=label):
+                ref,record,claim,program=self.artwork_child(parent_ref,parent,'stretch')
+                mutate(claim,program)
+                with self.assertRaisesRegex(ValueError,'stretch'):
+                    drawing(self.root,self.save_membership(ref,record,claim,program))
+
     def test_membership_remove_restore_and_replace(self):
         parent_ref,parent=self.record('parent')
         ref,record,_,_=self.membership_child(parent_ref,parent)
@@ -116,6 +218,13 @@ class SemanticTests(unittest.TestCase):
             [program['strokes'][-1]['id']['rawValue']],(pref,parent))
         self.assertTrue(drawing(self.root,restored)['producerVerified'])
         self.assertEqual(len(drawing(self.root,restored)['points']),7)
+        stretched,stretch_record,stretch_claim,stretch_program=self.artwork_child(child,child_record,
+            'stretch',universe=(pref,parent))
+        self.assertTrue(drawing(self.root,stretched)['producerVerified'])
+        self.assertEqual(stretch_record['representation']['historicalUnits']['producerReceipt'],proof)
+        stretch_record['representation']['historicalUnits']['producerReceipt']=self.put({'forged':'proof'})
+        with self.assertRaisesRegex(ValueError,'artwork units'):
+            drawing(self.root,self.save_membership(stretched,stretch_record,stretch_claim,stretch_program))
         descendant_record['representation']['historicalUnits']['producerReceipt']=self.put({'forged':'proof'})
         forged=self.save_membership(descendant,descendant_record,claim,descendant_program)
         with self.assertRaisesRegex(ValueError,'membership units'):drawing(self.root,forged)

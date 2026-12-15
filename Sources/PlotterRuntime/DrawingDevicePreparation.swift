@@ -18,7 +18,7 @@ public struct DrawingDeviceCapture: Codable, Hashable, Sendable {
 }
 
 public struct DrawingDevicePreparation: Hashable, Sendable {
-  public enum Refusal: Error, LocalizedError, Equatable, Sendable {
+  public enum Refusal: Error, LocalizedError, Hashable, Sendable {
     case configurationUnavailable
     case programPlanMismatch
     case programBudgetExceeded
@@ -63,9 +63,76 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
   private static let v1Budget = DrawingTarget.Budget(maximumStrokes: 100_000, maximumPoints: 2_000_000)
   private static let v1WireIncrementMM = 0.001
 
+  public struct ScheduledStroke: Hashable, Sendable {
+    public let id: StrokeID
+    /// Starts at the nominal anchor and accumulates the serialized XY deltas.
+    /// A controller can report a different settled anchor at execution time.
+    public let points: [Point2<MachineSpace>]
+    public let sourceSegmentRanges: [ClosedRange<Int>]
+  }
+
   public let capture: DrawingDeviceCapture
   public let motionRecipe: DrawingMotionRecipe
+  public let scheduledMotionCount: Int
+  public let coalescedSourceSegmentCount: Int
   let schedule: DrawingWireSchedule
+
+  /// Materialize paths for inspection only. Dispatch uses this same schedule.
+  public var scheduledStrokes: [ScheduledStroke] {
+    schedule.strokes.map { stroke in
+      ScheduledStroke(id: stroke.strokeID, points: Self.nominalPoints(for: stroke, check: {}),
+        sourceSegmentRanges: stroke.segments.map(\.sourceSegmentRange))
+    }
+  }
+
+  /// Display only needs points. The admitted schedule still owns source ranges
+  /// for inspection and commands for dispatch.
+  package func scheduledRenderGeometry(plan: ExecutionPlanRevision, unknownAuthoredWidth: Bool,
+    frameIDs: Set<StrokeID>) throws -> DrawingRenderGeometry<MachineSpace> {
+    guard capture.planHash == plan.contentHash else { throw Refusal.programPlanMismatch }
+    return try DrawingRenderGeometry(paths: zip(plan.strokes, schedule.strokes).map { nominal, wire in
+      let appearance = DrawingStrokeAppearance.placed(nominal.style, targetMaterial: capture.target.material,
+        unknownAuthoredWidth: unknownAuthoredWidth)
+      let points = try Self.nominalPoints(for: wire, check: Task.checkCancellation)
+      return DrawingRenderPath(id: wire.strokeID, points: points, appearance: appearance,
+        width: appearance.widthMM, isFrame: frameIDs.contains(wire.strokeID))
+    })
+  }
+
+  private static func nominalPoints(for stroke: DrawingWireStroke, check: () throws -> Void) rethrows
+    -> [Point2<MachineSpace>] {
+    var points = [stroke.origin]
+    points.reserveCapacity(stroke.segments.count + 1)
+    var x: Int64 = 0, y: Int64 = 0
+    for (index, move) in stroke.segments.enumerated() {
+      if index.isMultiple(of: 512) { try check() }
+      // Schedule construction checked containment and the serialized units.
+      // Accumulate the integer wire deltas without floating-point drift.
+      x += MachineWirePrecision.units(move.delta.dx)!
+      y += MachineWirePrecision.units(move.delta.dy)!
+      points.append(try! Point2(x: stroke.origin.x + Double(x) / MachineWirePrecision.unitsPerMillimetre,
+        y: stroke.origin.y + Double(y) / MachineWirePrecision.unitsPerMillimetre))
+    }
+    return points
+  }
+
+  // The recipe and capture bind the schedule deterministically. Avoid walking
+  // the segment buffers on every unchanged Run snapshot comparison.
+  public static func == (lhs: Self, rhs: Self) -> Bool {
+    lhs.capture == rhs.capture && lhs.motionRecipe == rhs.motionRecipe
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(capture)
+    hasher.combine(motionRecipe)
+  }
+
+  public init(retained intent: DrawingRunIntent) throws {
+    guard let recipe = intent.context.motionRecipe, let capture = intent.context.deviceCapture else {
+      throw Refusal.configurationUnavailable
+    }
+    try self.init(plan: intent.plan, recipe: recipe, capture: capture, requiresCurrentPolicy: false)
+  }
 
   public init(program: DrawingProgram, plan: ExecutionPlanRevision, machine: MachineSnapshot?,
     acceptedMovementBounds: AxisAlignedBounds<MachineSpace>, material: DrawingTarget.Material,
@@ -86,6 +153,8 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
       material: material, budget: Self.budget)
     let (schedule, belowStepSegmentCount) = try Self.checkedSchedule(plan: plan, target: target, recipe: recipe)
     self.schedule = schedule
+    scheduledMotionCount = schedule.segmentCount
+    coalescedSourceSegmentCount = plan.strokes.reduce(0) { $0 + $1.path.points.count - 1 } - scheduledMotionCount
     motionRecipe = recipe
     capture = DrawingDeviceCapture(revision: DrawingDeviceCapture.policyRevision, planHash: plan.contentHash,
       capability: capability, target: target, belowStepSegmentCount: belowStepSegmentCount)
@@ -111,6 +180,8 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
     let (schedule, belowStepSegmentCount) = try Self.checkedSchedule(plan: plan, target: capture.target, recipe: recipe)
     guard capture.belowStepSegmentCount == belowStepSegmentCount else { throw Refusal.invalidWireGeometry }
     self.schedule = schedule
+    scheduledMotionCount = schedule.segmentCount
+    coalescedSourceSegmentCount = plan.strokes.reduce(0) { $0 + $1.path.points.count - 1 } - scheduledMotionCount
     self.motionRecipe = recipe
     self.capture = capture
   }

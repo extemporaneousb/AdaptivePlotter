@@ -2090,6 +2090,34 @@ program, placement, registration, Drawing Boundary, or optics. Measured ink and
 exact-frame point selections keep their exact identity requirements. The displayed
 target and executed plan share one program, placement, and plan identity.
 
+The Drawing panel shows **Planned drawing** while its exact placement is
+available. **Prepared plot** appears when the Drawing Run owner has the current
+accepted configuration and can prepare that plan for the selected tool and
+material. **Intended** shows the planned vertices. **Scheduled** shows controller
+wire moves accumulated at each nominal stroke start, including the optional
+ink frame. The preparation detail reports scheduled moves and coalesced source
+segments along with the target size in controller millimetres. **Check Detail
+at This Size** combines the existing bounded material feasibility check with
+live device diagnostics for the current plan. Schedule counts and device refusals
+are available even without a selected material profile. Width labels distinguish unknown, nominal,
+applicable material evidence and substituted material. An inapplicable width
+measurement falls back to the selected material's nominal width. A catalog
+Drawing with no width declaration or selected material uses the unknown-width
+hairline throughout preparation, execution preview and review. An exact
+Drawing's declared width remains available while Start validates, including
+when its program comes from Stroke authoring.
+
+Draw verifies the preparation against the current configuration and captured
+placement before issuing a job. The current sheet, learning prerequisites and
+fresh settled controller position still govern execution and Stop remains
+available. A prepared schedule describes nominal commands. Run progress and
+observed ink each require their own evidence. The frame's controller completion
+follows its stroke ID in reported checkpoints. History uses retained geometry,
+material and recipe as available. An attempt can retain the exact Drawing's
+nominal-width declaration or its absence. Captured material supplies appearance
+when available. A retained execution plan can still be viewed with its stored
+styles when its attempt metadata is missing.
+
 Draw availability and the refusal/remedy presented beside it derive from the
 existing Drawing Run owner. A second UI implementation of run admission must
 not claim readiness when that owner will refuse. Accepted Guided Learning remains

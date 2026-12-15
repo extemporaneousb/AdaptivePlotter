@@ -328,6 +328,8 @@ public struct PlotterDrawingDraftPreview: Hashable, Sendable {
   public let programContentHash: PlotterModel.Digest
   public let planRevisionID: ExecutionPlanRevisionID?
   public let status: PlotterDrawingDraftPreviewStatus
+  /// Optics that actually produced these camera points.
+  public package(set) var projectionOptics: DrawingCameraGeometry? = nil
 }
 
 /// Paper polygons are presentation-safe only on the exact frame whose bytes
@@ -357,6 +359,8 @@ public struct PlotterDrawingDraftSnapshot: Hashable, Sendable {
   /// The existing planner's artwork result before optional border composition.
   /// Presentation consumers must still match its source program and region.
   public let artworkPlan: ExecutionPlanRevision?
+  /// The exact membership returned by the ordinary frame compositor.
+  public let frameStrokeIDs: Set<StrokeID>
   public let planningRefusal: PlotterDrawingDraftRefusal?
   public let preview: PlotterDrawingDraftPreview?
   public let sheetPlacementAssertion: PlotterDrawingDraftSheetPlacementAssertion?
@@ -412,6 +416,7 @@ public struct PlotterDrawingDraftSnapshot: Hashable, Sendable {
       program: nil,
       plan: nil,
       artworkPlan: nil,
+      frameStrokeIDs: [],
       planningRefusal: nil,
       preview: nil,
       sheetPlacementAssertion: nil,
@@ -441,6 +446,7 @@ public struct PlotterDrawingDraftPlanBuild: Hashable, Sendable {
   public let allowedScale: ClosedRange<Double>
   public let plan: ExecutionPlanRevision?
   public let artworkPlan: ExecutionPlanRevision?
+  public let frameStrokeID: StrokeID?
   public let failure: String?
 }
 
@@ -493,10 +499,12 @@ public enum PlotterDrawingPlanningAdapter {
       )
       var executionProgram = program
       let artworkPlan = plan
+      var frameStrokeID: StrokeID?
       if drawBorder {
         let composed = try includingBorder(program: program, artworkPlan: plan,
           region: drawableRegion)
         executionProgram = composed.program
+        frameStrokeID = composed.strokeID
         plan = try DrawingPlanner.plan(program: composed.program, placement: composed.placement,
           drawableRegion: drawableRegion, provenance: planningProvenance(for: registration, materialContextHash: materialContextHash),
           boundaryPolicy: .rejectOutside)
@@ -507,6 +515,7 @@ public enum PlotterDrawingPlanningAdapter {
         allowedScale: allowedScale,
         plan: plan,
         artworkPlan: artworkPlan,
+        frameStrokeID: frameStrokeID,
         failure: nil
       )
     } catch {
@@ -516,6 +525,7 @@ public enum PlotterDrawingPlanningAdapter {
         allowedScale: allowedScale,
         plan: nil,
         artworkPlan: nil,
+        frameStrokeID: nil,
         failure: String(describing: error)
       )
     }
@@ -525,7 +535,7 @@ public enum PlotterDrawingPlanningAdapter {
   /// Learning's retained calibration Border never participates in this composition.
   private static func includingBorder(
     program: DrawingProgram, artworkPlan: ExecutionPlanRevision, region: DrawableMachineRegion
-  ) throws -> (program: DrawingProgram, placement: DrawingPlacement) {
+  ) throws -> (program: DrawingProgram, placement: DrawingPlacement, strokeID: StrokeID) {
     let frame = DrawingFrameGeometry(extent: program.fieldExtent, placement: artworkPlan.placement)
     guard frame.isContained(in: region) else {
       throw PlotterModelError.invalidValue("The drawing frame is outside the accepted Boundary.")
@@ -549,7 +559,7 @@ public enum PlotterDrawingPlanningAdapter {
     return (try DrawingProgram(id: ProgramID(id), fieldExtent: program.fieldExtent,
       strokes: strokes, source: DrawingSourceProvenance(kind: program.source.kind,
         sourceIdentifier: "\(program.source.sourceIdentifier)\(cameraMarker)|draw-border-v1|artwork=\(program.contentHash)")),
-      artworkPlan.placement)
+      artworkPlan.placement, StrokeID(id))
   }
 
   /// Center the authored frame independently of sparse/asymmetric ink.
@@ -646,6 +656,7 @@ public actor PlotterDrawingDraftRuntime {
     var program: DrawingProgram?
     var plan: ExecutionPlanRevision?
     var artworkPlan: ExecutionPlanRevision?
+    var frameStrokeID: StrokeID?
     var artworkExecutionPlanHash: PlotterModel.Digest?
     var planningRefusal: PlotterDrawingDraftRefusal?
     var preview: PlotterDrawingDraftPreview?
@@ -1285,7 +1296,7 @@ public actor PlotterDrawingDraftRuntime {
         state.preview = PlotterDrawingDraftPreview(displayedFrame: frame,
           strokes: previous.strokes, bounds: previous.bounds,
           programContentHash: previous.programContentHash,
-          planRevisionID: previous.planRevisionID, status: previous.status)
+          planRevisionID: previous.planRevisionID, status: previous.status, projectionOptics: previous.projectionOptics)
       } else {
         state.preview = facts.registration.flatMap {
           makePreview(state: state, facts: facts, registration: $0)
@@ -1394,6 +1405,7 @@ public actor PlotterDrawingDraftRuntime {
     state.program = built.program
     state.plan = built.plan
     state.artworkPlan = built.artworkPlan
+    state.frameStrokeID = built.frameStrokeID
     state.artworkExecutionPlanHash = built.plan?.contentHash
     if let failure = built.failure {
       state.planningRefusal = issue(
@@ -1480,7 +1492,8 @@ public actor PlotterDrawingDraftRuntime {
         planRevisionID: plan.revisionID,
         status: evidenceProjection.diagnosticLimitation.map {
           .diagnosticOnly($0)
-        } ?? .ready
+        } ?? .ready,
+        projectionOptics: try? DrawingCameraGeometry(cameraFromMachine: registration.cameraFromMachine)
       )
     } catch {
       return PlotterDrawingDraftPreview(
@@ -1565,6 +1578,9 @@ public actor PlotterDrawingDraftRuntime {
       artworkPlan: state.plan.flatMap {
         $0.contentHash == state.artworkExecutionPlanHash ? state.artworkPlan : nil
       },
+      frameStrokeIDs: Set([state.plan.flatMap {
+        $0.contentHash == state.artworkExecutionPlanHash ? state.frameStrokeID : nil
+      }].compactMap { $0 }),
       planningRefusal: state.planningRefusal,
       preview: state.preview,
       sheetPlacementAssertion: state.sheetPlacementAssertion,

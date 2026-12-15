@@ -104,6 +104,140 @@ struct PortraitLineEditTests {
     try png.write(to: directory.appendingPathComponent("canvas.png"))
   }
 
+  @Test("Native add and reshape use the current field transform and cancel on resize or letterbox entry")
+  func artworkGestures() async throws {
+    _ = NSApplication.shared
+    let library = DrawingLibrary(directoryURL: DrawingEditFixture.root())
+    let base = try DrawingEditFixture.value()
+    let editor = PortraitLineEditModel(base: base, sketches: PortraitSketchCollection(library: library))
+    await editor.load()
+    let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 640, height: 480),
+      styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let canvas = PortraitLineEditorNSView(frame: .init(x: 0, y: 0, width: 560, height: 360))
+    window.contentView?.addSubview(canvas)
+    canvas.model = editor
+    canvas.program = base.program
+    canvas.editingEnabled = true
+    canvas.tool = .add
+    func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
+      try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil), modifierFlags: [],
+        timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+    let geometry = PortraitLineSelectionGeometry(program: base.program, size: canvas.bounds.size)
+    let transform = try #require(geometry.transform)
+    let start = CGPoint(x: transform.rect.midX - 10, y: transform.rect.midY - 10)
+    let end = CGPoint(x: transform.rect.midX + 10, y: transform.rect.midY + 20)
+    canvas.mouseDown(with: try event(.leftMouseDown, at: start))
+    canvas.mouseDragged(with: try event(.leftMouseDragged, at: CGPoint(x: 1, y: 1)))
+    canvas.mouseUp(with: try event(.leftMouseUp, at: end))
+    #expect(editor.draftCompilationCount == 0)
+    canvas.mouseDown(with: try event(.leftMouseDown, at: start))
+    canvas.setFrameSize(.init(width: 600, height: 400))
+    canvas.mouseUp(with: try event(.leftMouseUp, at: end))
+    #expect(editor.draftCompilationCount == 0)
+    #expect(canvas.geometryBuildCount == 2)
+
+    let resized = try #require(PortraitLineSelectionGeometry(program: base.program, size: canvas.bounds.size).transform)
+    canvas.mouseDown(with: try event(.leftMouseDown, at: start))
+    canvas.mouseUp(with: try event(.leftMouseUp, at: end))
+    #expect(editor.draftCompilationCount == 1)
+    let added = try #require(editor.displayProgram?.strokes.last)
+    #expect(added.path.points == [resized.inverse(start), resized.inverse(end)].compactMap { $0 })
+    #expect(canvas.geometryBuildCount == 2)
+
+    editor.selection = [added.id]; canvas.selected = editor.selection
+    canvas.program = editor.displayProgram
+    canvas.tool = .reshape; canvas.canReshape = true
+    let replacement = CGPoint(x: end.x, y: start.y)
+    canvas.mouseDown(with: try event(.leftMouseDown, at: start))
+    canvas.mouseDragged(with: try event(.leftMouseDragged, at: end))
+    canvas.mouseUp(with: try event(.leftMouseUp, at: replacement))
+    #expect(editor.draftCompilationCount == 2 && canvas.geometryBuildCount == 3)
+    let changed = try #require(editor.displayProgram?.strokes.last)
+    #expect(changed.id == added.id && changed.style == added.style && changed.ordering == added.ordering)
+    #expect(changed.path.points == [start, end, replacement].compactMap { resized.inverse($0) })
+    editor.undo(); #expect(editor.displayProgram?.strokes.last == added)
+    editor.redo(); #expect(editor.displayProgram?.strokes.last == changed)
+    #expect(try await library.drawings().entries.isEmpty)
+    await library.closeLibrary()
+  }
+
+  @Test("Artwork revisions compose membership, stable replacements and additions through cold DX reopen")
+  func artworkLineage() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root.appendingPathComponent("library"))
+    let base = try DrawingEditFixture.value()
+    let saved = try await library.retain(base, reason: "artwork revision fixture")
+    let original = try await library.drawing(saved.reference)
+    let sketches = PortraitSketchCollection(library: library)
+    let ids = base.program.strokes.map(\.id)
+    let pruning = PortraitLineEditModel(base: original, sketches: sketches)
+    await pruning.load(); pruning.remove([ids[1]])
+    #expect(await pruning.save())
+    let savedPruned = try #require(pruning.savedDrawing?.reference)
+    try await library.delete(saved.reference)
+    do {
+      _ = try await library.drawing(saved.reference)
+      Issue.record("A tombstoned Drawing reopened as an independent Library selection")
+    } catch DrawingLibraryError.deleted(let reference) {
+      #expect(reference == saved.reference)
+    }
+    let pruned = try await library.drawing(savedPruned)
+    let edit = PortraitLineEditModel(base: pruned, sketches: sketches)
+    await edit.load()
+    #expect(edit.removed.isEmpty && edit.restorable == [ids[1]])
+    edit.restore([ids[1]])
+    let points = try [Point2<FieldSpace>(x: 10, y: 10), .init(x: 25, y: 15), .init(x: 18, y: 30)]
+    edit.selection = [ids[0]]; edit.reshapeSelected(points: points)
+    edit.addStroke(points: Array(points.reversed()))
+    edit.remove([ids[2]])
+    let compilationCount = edit.draftCompilationCount
+    #expect(compilationCount == 2)
+    #expect(await edit.save())
+    #expect(edit.draftCompilationCount == compilationCount + 1)
+    let child = try #require(edit.savedDrawing)
+    let reference = try #require(child.reference)
+    #expect(await edit.save())
+    #expect(edit.savedDrawing?.reference == reference)
+    #expect(edit.draftCompilationCount == compilationCount + 1)
+    #expect(child.parent == .present(try #require(pruned.reference)))
+    #expect(child.program.strokes[0].id == ids[0] && child.program.strokes[0].path.points == points)
+    #expect(child.program.strokes[0].style == base.program.strokes[0].style)
+    #expect(child.program.strokes[1] == base.program.strokes[1])
+    #expect(!ids.contains(child.program.strokes[2].id))
+    #expect(child.membershipUniverse == nil && child.units == base.units)
+    #expect(child.capabilities.producerVerified)
+    let proof = try ExchangeJSON.validate(child.producer.originalJSON)
+    #expect(proof["profile"] as? String == "adaptiveplotter.stroke-artwork/1")
+    #expect((proof["changedStrokeIDs"] as? [[String: String]])?.count == 2)
+    #expect(proof["points"] == nil && proof["strokes"] == nil)
+    let reopened = PortraitLineEditModel(base: child, sketches: sketches)
+    await reopened.load()
+    #expect(reopened.restorable.isEmpty)
+    reopened.remove([ids[0]])
+    #expect(await reopened.save())
+    let grandchild = try #require(reopened.savedDrawing)
+    let descendantRef = try #require(grandchild.reference)
+    #expect(grandchild.membershipUniverse == reference)
+    #expect(try await library.drawings(in: .children(reference)).entries.map(\.reference) == [descendantRef])
+    let zip = root.appendingPathComponent("artwork.zip")
+    try await library.exportDrawing(descendantRef, to: zip)
+    if let output = ProcessInfo.processInfo.environment["DRAWING_ARTWORK_GATE_OUTPUT"] {
+      try await library.exportDrawing(descendantRef, to: URL(fileURLWithPath: output, isDirectory: true)
+        .appendingPathComponent("artwork-lineage.zip"))
+    }
+    await sketches.shutdown(); await library.closeLibrary()
+    let offline = DrawingLibrary(directoryURL: root.appendingPathComponent("offline"))
+    #expect(try await offline.importDrawings(from: zip) == [descendantRef])
+    #expect(try await offline.drawing(descendantRef).program == grandchild.program)
+    #expect(try await offline.drawing(reference).producer.originalJSON == child.producer.originalJSON)
+    #expect(try await offline.drawing(saved.reference).program == base.program)
+    await offline.closeLibrary()
+  }
+
   @Test("Opening does not retain; remove restore undo redo save a child with exact surviving points")
   func immutableEdit() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

@@ -79,12 +79,24 @@ public enum ExchangeEncodedImageProof {
     }
     guard sawHeader, sawData, ended else { throw DrawingExchangeError.malformed("Incomplete PNG container") }
   }
-  static func validate(_ descriptor: ExchangeAssetDescriptor, files: VerifiedExchangeFiles) throws -> ExchangeAssetSupport {
+  static func validate(_ descriptor: ExchangeAssetDescriptor, files: VerifiedExchangeFiles) throws
+    -> (support: ExchangeAssetSupport, encodedHeaderVerified: Bool) {
+    let image: Header
     do {
-      guard try header(descriptor, files: files) != nil else { return .unsupported(reason: "Unsupported asset encoding: " + descriptor.asset.encoding) }
-    } catch DrawingExchangeError.unsupportedFeature(let reason) { return .unsupported(reason: reason) }
-    if let digest = descriptor.decodedDigest { return .unsupported(reason: "Decoded digest algorithm is unverified: " + digest.algorithm) }
-    return .unsupported(reason: "Encoded header verified; pixels require explicit bounded decode")
+      guard let value = try header(descriptor, files: files)
+      else { return (.unsupported(reason: "Unsupported asset encoding: " + descriptor.asset.encoding), false) }
+      image = value
+    } catch DrawingExchangeError.unsupportedFeature(let reason) {
+      return (.unsupported(reason: reason), false)
+    }
+    if let digest = descriptor.decodedDigest {
+      return (.unsupported(reason: "Decoded digest algorithm is unverified: " + digest.algorithm), false)
+    }
+    let orientations = ["up", "up-mirrored", "down", "down-mirrored", "left-mirrored", "right", "right-mirrored", "left"]
+    let orientation = image.orientation ?? 1
+    let verified = (1...orientations.count).contains(orientation)
+      && (descriptor.orientation.map { $0 == orientations[orientation - 1] } ?? true)
+    return (.unsupported(reason: "Encoded header verified; pixels require explicit bounded decode"), verified)
   }
   /// Returns pixels only on explicit request. The receipt does not grant physical or source-history authority.
   public static func decode(_ descriptor: ExchangeAssetDescriptor, files: VerifiedExchangeFiles) throws -> ExchangeDecodedImage {

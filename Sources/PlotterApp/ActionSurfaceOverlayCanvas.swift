@@ -53,13 +53,19 @@ struct ActionSurfaceOverlayCanvas: View, Equatable {
     transform: CameraPixelToViewTransform
   ) {
     let color: Color = target.status == .ready ? .cyan : .orange
-    for stroke in target.strokes {
-      var path = Path()
-      path.move(to: transform.point(stroke.start))
-      for point in stroke.points.dropFirst() {
-        path.addLine(to: transform.point(point))
+    if let geometry = target.renderGeometry {
+      let viewport = DrawingViewportGeometry(geometry, point: transform.point, widthScale: transform.scale,
+        clipRect: transform.visibleViewRect)
+      DrawingViewportPaint(viewport).draw(in: context, color: color)
+    } else {
+      var artwork = context
+      artwork.clip(to: Path(transform.visibleViewRect))
+      // Diagnostic overlays can show a camera path without an admitted artwork style.
+      for stroke in target.strokes {
+        var path = Path()
+        path.addLines(stroke.points.map(transform.point))
+        artwork.stroke(path, with: .color(color), lineWidth: 2)
       }
-      context.stroke(path, with: .color(color), lineWidth: 2)
     }
     if target.showsStrokeBounds, let bounds = target.bounds,
       let minimum = try? Point2<CameraPixelSpace>(x: bounds.minX, y: bounds.minY),

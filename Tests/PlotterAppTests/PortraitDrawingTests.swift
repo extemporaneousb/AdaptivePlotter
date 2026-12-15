@@ -34,7 +34,7 @@ struct PortraitDrawingTests {
       ForEach(Array(programs.enumerated()), id: \.offset) { index, program in
         VStack {
           Text(PortraitStyle.allCases[index].rawValue).font(.headline)
-          PortraitPlaneProgramPreview(preview: PortraitPlanePreviewSource().resolve(program: program, nominalWidth: 0.4)).frame(width: 300, height: 420)
+          PortraitPlaneProgramPreview(preview: PortraitPlanePreview.reference(program)).frame(width: 300, height: 420)
         }
       }
     }.padding().background(.background)
@@ -56,7 +56,7 @@ struct PortraitDrawingTests {
           ForEach(PortraitStyle.allCases.indices, id: \.self) { column in
             VStack {
               Text(PortraitStyle.allCases[column].rawValue).font(.caption)
-              PortraitPlaneProgramPreview(preview: PortraitPlanePreviewSource().resolve(program: variants[row][column], nominalWidth: 1.5))
+              PortraitPlaneProgramPreview(preview: PortraitPlanePreview.reference(variants[row][column]))
                 .frame(width: 180, height: 230)
               Text("\(variants[row][column].strokes.count) strokes").font(.caption2)
             }
@@ -86,7 +86,7 @@ struct PortraitDrawingTests {
         ForEach(recipes.indices, id: \.self) { index in
           VStack {
             Text(recipes[index].title).font(.headline)
-            PortraitPlaneProgramPreview(preview: PortraitPlanePreviewSource().resolve(program: results[index].program, nominalWidth: 1.2))
+            PortraitPlaneProgramPreview(preview: PortraitPlanePreview.reference(results[index].program))
               .frame(width: 220, height: 300)
             Text("\(results[index].program.strokes.count) strokes").font(.caption)
             Text(results[index].transformationSummary ?? "Original proportions").font(.caption2)

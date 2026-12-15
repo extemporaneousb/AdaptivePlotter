@@ -124,6 +124,12 @@ public enum DrawingNativeResultCodec {
       candidate.matches(proposal.body.context.program) else {
       throw DrawingExchangeError.malformed("Native authored source differs from Drawing")
     }
+    if let width = proposal.body.context.authoredWidth {
+      let exactWidth: Double? = try representation["nominalPenWidthMillimeters"].map { try decode($0) }
+      guard width.nominalWidthMM == exactWidth else {
+        throw DrawingExchangeError.malformed("Native authored width differs from Drawing")
+      }
+    }
     return .init(job: b.job, drawing: b.drawing, clientRequestDigest: b.requestDigest,
       clientNamespace: b.key.namespace, clientRequest: b.key.request, issuance: b.issuance,
       programSemanticHash: try ExchangeDigest(hash), programObjectDigest: programObject,

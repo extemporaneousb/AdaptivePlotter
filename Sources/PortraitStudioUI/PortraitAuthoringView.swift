@@ -155,7 +155,7 @@ package struct PortraitAuthoringView: View {
         Text((model.candidate.map(model.drawingName) ?? "Drawing") + " · " + model.currentBranch)
           .font(.callout).foregroundStyle(.secondary).lineLimit(1)
         HStack {
-          Picker("Tool", selection: $model.tool) { ForEach(PortraitLineEditModel.Tool.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
+          Picker("Tool", selection: $model.tool) { ForEach(PortraitLineEditModel.Tool.pruningTools, id: \.self) { Text($0.rawValue).tag($0) } }
             .pickerStyle(.segmented).frame(width: 320)
           Button("Delete Selected") { Task { await model.edit(.remove, ids: model.selection) } }.disabled(model.selection.isEmpty)
           Button("Undo") { Task { await model.edit(.undo) } }.disabled(model.prune?.undoOperationIDs.isEmpty != false)

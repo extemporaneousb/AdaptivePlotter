@@ -1,5 +1,6 @@
 import Foundation
 import PlotterEpisodeModel
+import PlotterEpisodeRuntime
 import PlotterModel
 import PlotterRuntime
 import Testing
@@ -8,6 +9,54 @@ import Testing
 @Suite("Drawing Check Detail material binding", .serialized)
 @MainActor
 struct DrawingMaterialDetailTests {
+  @Test("Same-plan device refusals stay live with or without a cached material assessment")
+  func deviceDetailsFollowReadback() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("check-wire-detail-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let materials = DrawingMaterialLibrary(store: .init(directoryURL: directory))
+    let fixture = try await DrawingWorkbenchApplicationFixture.make(drawingMaterials: materials)
+    defer { fixture.stores.remove() }
+    let app = fixture.application
+    do {
+      try await fixture.submit(.selectCatalogItem(.metricSquare40))
+      if !app.drawingTargetIsVisible { try await fixture.submit(.showTarget) }
+      try await waitUntil { app.drawingDeviceDetailStatus?.contains("The schedule has") == true }
+      #expect(materials.activeRecord == nil)
+      #expect(app.materialAssessmentUnavailableReason != nil)
+      #expect(app.drawingDeviceDetailStatus?.contains("coalesced") == true)
+
+      try #require(materials.createNominal(name: "Wire detail fixture", widthMM: 0.4) == nil)
+      app.drawingMaterialSelectionDidChange()
+      await app.drawingDraftSynchronizationTask?.value
+      let plan = try #require(app.drawingDraftSnapshot.plan)
+      let feeds = await fixture.machine.requestedFeeds, pens = await fixture.machine.requestedPenCommands
+
+      await fixture.machine.setDrawingStepsPerMM(nil)
+      await submitControllerSession(app, .requestPassiveProbe)
+      try await waitUntil { app.drawingRunSnapshot?.preparation == .refused(.configurationUnavailable) }
+      #expect(app.drawingDeviceDetailStatus == DrawingDevicePreparation.Refusal.configurationUnavailable.localizedDescription)
+      #expect(await app.assessCurrentMaterial() == nil)
+      let assessed = try #require(app.materialFeasibilityStatus)
+
+      await fixture.machine.setDrawingStepsPerMM(0.001)
+      await submitControllerSession(app, .requestPassiveProbe)
+      try await waitUntil {
+        if case .refused(.unrepresentableStroke) = app.drawingRunSnapshot?.preparation { return true }
+        return false
+      }
+      #expect(app.drawingDraftSnapshot.plan?.revisionID == plan.revisionID)
+      #expect(app.materialFeasibilityStatus == assessed)
+      #expect(app.drawingDeviceDetailStatus?.contains("less than one configured controller step") == true)
+      #expect(await fixture.machine.requestedFeeds == feeds)
+      #expect(await fixture.machine.requestedPenCommands == pens)
+      #expect(await fixture.planGate.request == nil)
+      await app.shutdown()
+    } catch {
+      await app.shutdown()
+      throw error
+    }
+  }
+
   @Test("A paper change expires applicable width at the same plan and profile")
   func expiresWhenPaperChanges() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("check-detail-\(UUID())")

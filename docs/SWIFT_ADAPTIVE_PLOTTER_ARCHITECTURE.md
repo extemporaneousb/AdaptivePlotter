@@ -1630,17 +1630,49 @@ same observed reset epoch. Ordinary motion and initial Pen Up fence status
 reception at the host and inspect the complete receipt for invalidating
 responses before dispatch. The realtime status protocol supplies no
 per-request controller timestamp or sequence. `DrawingDevicePreparation`
-binds the final schedule,
-capability, target, material context and motion recipe before ordinary Start
-can issue a job. `DrawingTarget` exposes placed dimensions, geometry and fidelity
-requirements without granting motion authority. The ordinary run owner reuses
-the cached schedule, retains the target, readback and recipe as attempt
-evidence, and supplies the same schedule to the lower request. The controller
-checks for configuration changes at dispatch. A retained v1 device capture
-is checked against reconstructed wire and material evidence and the nominal
-observation travel route. Historical records without a device capture retain
-unknown device evidence. Requests without a
-recipe retain isolated execution.
+binds the final schedule, capability, target, material context and motion recipe
+before ordinary Start can issue a job. The Run projection exposes a
+`PlotterDrawingPreparedPlot` tied to the exact placement and plan. Preparing
+the program can precede paper coverage. The ordinary run owner reuses that
+preparation, independently verifies current readiness and nominal travel,
+retains the target, readback and recipe as attempt evidence, and supplies the
+same `DrawingDevicePreparation` to the lower request. Position, paper or view
+changes can advance their own checks without rebuilding an unchanged device
+schedule. A configuration, placement, pen policy or material change invalidates
+the preparation as applicable. Dispatch still checks fresh configuration and
+settled positions. `DrawingTarget` exposes placed dimensions, geometry and
+fidelity requirements without granting motion authority. Run state and view
+snapshots share an immutable prepared object and reuse the existing staged
+intent holder. An unchanged configuration and binding reuse the same device
+schedule across fresh controller probes.
+
+`DrawingRenderGeometry` carries ordered stroke IDs, appearance and points in
+explicit field, machine or pixel space. `DrawingViewportTransform` applies the
+same bounded aspect-fit and inverse for native paint and selection. Studio's
+editor, thumbnails, Population and comparison views, and bitmap training
+outputs consume these projections. The source-photo and camera surfaces map
+through their captured input or registration transforms. Borders, hit regions
+and selection decoration belong to the UI. Viewport changes repaint geometry,
+while changes to placement and target inputs go through Draw preparation.
+
+The Draw preview uses `DrawingRenderGeometry` for intended and nominally
+scheduled paths. Each scheduled point is an accumulated serialized offset from
+the nominal origin. Each command retains its exact inclusive source segment range.
+The optional drawing frame is marked by the compositor's stroke membership.
+A retained v1 device capture is checked against reconstructed wire and material
+evidence and the nominal observation travel route. History can render the
+retained execution plan without attempt metadata. A missing capture leaves
+device preparation unknown. While Start revalidates the lower controller
+snapshot, Preview retains the previously projected plot for the exact submitted
+plan and placement. Effect admission still requires fresh matching inputs.
+Scheduled display builds points directly from the verified wire moves. It cancels
+and joins superseded work before starting a new projection, with cancellation
+checks during point accumulation. Draft camera projections retain the optics
+that produced the points through compatible frame updates. Draw binds camera
+paint to those optics and to the retained attempt's plan and registration.
+The attempt context validates its own fields on construction and decode. The
+intent separately checks the bindings to the plan, recipe, device and
+observation route. Requests without a recipe retain isolated execution.
 
 For continuous recipes, `RunInterpreter` caches the existing wire schedule and
 source ranges once per plan and delegates each admitted stroke as one

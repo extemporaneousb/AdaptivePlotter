@@ -993,6 +993,7 @@ func drawingRunCheckpointProgress(_ request: DrawingPlanRequest, completed count
   weak var runtime: PlotterDrawingRunRuntime?
   var preparationGate: DrawingRunHoldGate?
   var lastTicket: DrawingPreparedTicket?
+  var nominalAuthoredWidth: Double?
   var lastKey: DrawingRequestKey?
   var lastReply: DrawingDestinationReply?
   let publicationProbe = DrawingRunPublicationProbe()
@@ -1031,7 +1032,8 @@ func drawingRunCheckpointProgress(_ request: DrawingPlanRequest, completed count
     // Retain this explicit call's exact authored source and reviewed plan; a
     // later fixture plan change must not reuse the first Drawing or ticket.
     let authored = try Drawing(program: plan.program, input: .none, parent: .none,
-      producer: .init(id: "example.issuance-fixture", version: "1", recordJSON: Data("{}".utf8)))
+      producer: .init(id: "example.issuance-fixture", version: "1", recordJSON: Data("{}".utf8)),
+      units: DrawingUnits(nominalPenWidthMM: nominalAuthoredWidth))
     let reference = try await library.retain(authored, reason: "drawing-run-fixture").reference
     let drawing = try await library.drawing(reference)
     let identity = try await service.nativeIdentity()
@@ -1085,8 +1087,9 @@ func drawingRunCheckpointProgress(_ request: DrawingPlanRequest, completed count
   func admit(_ binding: DrawingJobIssuance, publication: any DrawingJobPublication) async throws {
     guard let program = expected.plan?.program, let candidate = drawing.executionReference(for: program) else { throw DrawingDestinationRefusal.preparationUnavailable }
     publicationProbe.target = publication
+    let width = try drawing.units.nominalPenWidthMM.map { try DrawingRunAuthoredWidth(nominalWidthMM: $0) }
     try await runtime.continuePreparedIssuance(pendingID: pendingID, binding: binding,
-      candidate: candidate, publication: publicationProbe)
+      candidate: candidate, authoredWidth: width, publication: publicationProbe)
   }
 }
 

@@ -8,6 +8,75 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Shared drawing rendering and prepared plots, 2026-12-15
+
+The initial clean integration passed 220 rendering, editing and Run tests.
+One standalone accessibility-host test was skipped. In the shared sample,
+Studio displayed mixed stroke widths at 50 and 100 mm declared heights.
+AdaptivePlotter displayed the corresponding commanded heights. Both tested
+viewport shapes and 1× and 2× backing scales. SwiftUI and Core Graphics samples
+met the 0.85 backing-pixel width and 0.65-pixel centerline tolerances.
+Independent runs reproduced all 24 PNGs byte for byte. Tests also covered
+clipping, selection, frame exclusion, camera alignment and a retained EXIF
+source photograph reopened through the verified Library input.
+
+The mounted appearance checks sampled seven outputs at 2×. They covered
+unknown hairline, nominal, applicable measurement, stale-measurement nominal
+fallback and substituted material in Plotter, plus two cold-reopened Studio
+Drawings with unknown and nominal width. The largest width error was 0.004
+backing pixels and each sampled centerline was aligned. Typed and decoded v4
+presentation checks used synthetic contexts and rejected conflicting width,
+measurement, revision and physical-objective claims. Population's historical
+A/B check verified retained vectors and recorded appearance in review mode.
+
+The compiled Flow production profiler separately created nine fresh 640 × 640
+PNGs from one synthetic image in a disposable Library. The three recipes
+produced 196, 135 and 149 strokes. Each recipe reproduced identical PNG bytes
+across three rounds. The profiler rendered and encoded the PNG on each call.
+Its initial feedback fingerprint matched after the Library reopened.
+
+A mounted debug timing sample used an 800-stroke, 64,000-point reference
+preview. Across 24 warm updates, median synchronous times were 0.220 ms with
+cached geometry and 35.101 ms without it. Medians including bitmap capture
+were 110.575 ms and 146.733 ms. Geometry built once with caching and 26 times
+in the uncached view. Resize rebuilt the cached geometry once. Captured pixels
+matched at both viewport sizes. Separate oversized cases rendered the final
+stroke after 200,002 points and 10,001 strokes respectively without retaining
+the paths. These timings cover the mounted reference preview.
+
+The ordinary Run test reused one immutable prepared plot across equivalent
+readbacks and verified its exact preparation in the lower execution request
+and retained schedule replay. It covered coalesced source tails, signed
+nominal wire effects, distinct X/Y resolution, exact frame membership in both
+ordering positions, scale with unchanged authored geometry, stale readback,
+same-ID calibration drift, unconfirmed paper and older plan-only records.
+A 2,048-move reversal returned exactly to its nominal origin. A held lower
+preflight retained the visible plan while Stop settled without issuing effects.
+The camera tests covered stale plan rejection, changed optics at the same plan,
+staged scaling, and compatible frame advance without recomputation. The device
+detail updated from missing readback to sub-step refusal at the same material
+and plan while retaining the valid material report.
+
+Actual native Photo results separately exercised active camera paint and
+cold archive review with unknown width, declared nominal 0.4 mm width, and an
+applicable controller-coordinate material bound. The declared fixture also
+reopened a legacy attempt with its width field absent and retained the exact
+paths as hairlines. All three sealed Swift exports passed independent Python
+admission against their exact retained Drawing and material evidence.
+
+Studio verified add, select, remove, restore, move, reshape, undo, redo and
+separate stretch. Exact authorship and ancestry survived durable save, retry
+and offline reopen. A retained child's closure kept an ancestor available
+after its own Library root was tombstoned. Swift and Python admitted one
+export with two exact path changes and another with a stretched descendant
+whose retained photo basis still mapped to the source. The independent Python
+suite passed 184 of 186 cases. The two directory case-alias skips require a
+case-sensitive volume, and their ZIP counterparts passed. The Redraw at Size
+capability passed a synthetic host handoff with the exact retained crop and
+target dimensions.
+
+Testing used synthetic inputs and simulated or fake ports.
+
 ## Stroke v1 authoring and simulated preparation, 2026-12-15
 
 The focused Swift run passed 71 tests. An independently computed program
