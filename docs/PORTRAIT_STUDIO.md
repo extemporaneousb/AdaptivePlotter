@@ -167,37 +167,31 @@ After choosing or skipping, open either side for editing or preparation.
 reference images. A failed request, explicit abstention, and unanswered
 presentation are distinct evidence.
 
-Studio uses the reviewed signed Codex CLI 0.177.1 with the
-`gpt-6.2-astra` high-reasoning profile. It checks the executable and effective
-restricted configuration before sending artwork. The process starts in an
-isolated temporary directory with tool access disabled. Its managed provider
-uses standard request metadata such as an invocation identifier, client
-platform and model settings, and can open a non-generating service connection
-before the turn. The request may have reached the service by the time you
-cancel. To start a new sample, close the draft and explicitly approve the
-new submission. **Retry Save** is local and sends no model request.
+Studio uses the OpenAI-signed Codex CLI bundled with the ChatGPT app and the
+`gpt-6.2-astra` high-reasoning profile. It verifies the running executable and
+the restricted configuration before sending artwork. Saved Drawings record
+the CLI version reported by that process. Build 0.178.0-alpha.5 is verified for
+read-only login reuse. A new build needs review because the CLI does not
+report whether it can disable automatic token refresh. Studio verifies the
+bundled signature before launch and the running code before submission. This
+uses the standard macOS installation in `/Applications`. Studio checks
+ownership and POSIX mode bits and relies on that path's effective write
+permissions being limited to the current user, root and macOS administrators.
+Studio does not evaluate additional ACL grants.
 
-For initial Studio sign-in, go to your home directory and use the first-party
-CLI's **ChatGPT sign-in** with the dedicated macOS Keychain scope. Studio
-requires a directory owned by your user with mode 0700 and a direct path
-without symlinks. Complete the normal sign-in flow in your browser. Enter
-credentials only in the first-party sign-in flow.
+Studio reuses the existing ChatGPT sign-in from the CLI's standard file-backed
+store in your macOS home directory. A private temporary Codex home gives the
+signed CLI a read-only reference to its existing login file. Studio never opens
+the file. The CLI runs with Studio's settings in a temporary directory, with
+tools, project context and persistent session history disabled. A login that
+needs renewal must be refreshed in Codex. API-key accounts, Keychain-only
+sign-ins and custom CLI homes are outside this route.
 
-```sh
-cd "$HOME"
-install -d -m 700 "$HOME/Library/Application Support/PortraitStudio/CodexIdentity"
-CODEX_HOME="$HOME/Library/Application Support/PortraitStudio/CodexIdentity" \
-  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex" \
-  -c 'cli_auth_credentials_store="keyring"' login
-```
-
-The checked profile uses its own Keychain scope. General Codex project
-profiles, account configuration and API keys stay outside it. Studio reports
-an unsupported installation or isolation, required sign-in, timeout or
-invalid response before an artwork becomes available. The release checks
-covered the exact signed executable against a synthetic private provider and
-a fresh signed-out Keychain scope with networking blocked. A real hosted
-Studio turn awaits dedicated sign-in. See [current evidence](CURRENT_EVIDENCE.md#studio-codex-authoring-and-matched-comparison-2026-12-15).
+The CLI may contact its hosted service for account routing before the drawing
+turn. The drawing request may have reached the service by the time you cancel.
+To start a new sample, close the draft and explicitly approve the new
+submission. **Retry Save** is local and sends no model request. See
+[current evidence](CURRENT_EVIDENCE.md#studio-codex-authoring-and-matched-comparison-2026-12-15).
 
 ## Edit a retained Drawing
 

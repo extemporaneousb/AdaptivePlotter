@@ -126,6 +126,7 @@ enum CodexArtistProtocol {
         config["approval_policy"] as? String == "never", config["sandbox_mode"] as? String == "read-only",
         config["web_search"] as? String == "disabled",
         (config["mcp_servers"] as? Packet)?.isEmpty == true,
+        (config["agents"] as? Packet)?["enabled"] as? Bool == false,
         (config["analytics"] as? Packet)?["enabled"] as? Bool == false,
         (config["feedback"] as? Packet)?["enabled"] as? Bool == false,
         ((config["skills"] as? Packet)?["bundled"] as? Packet)?["enabled"] as? Bool == false,
@@ -140,7 +141,8 @@ enum CodexArtistProtocol {
 
   static func exchange(_ input: Input, client: any CodexProtocolIO, identity: CodexModelIdentity,
     configuration: Configuration, deadline: ContinuousClock.Instant,
-    cancellation: CodexCancellation, attest: () throws -> Void) throws -> Data {
+    cancellation: CodexCancellation, attest: () throws -> Void,
+    report: (String) -> Void = { _ in }) throws -> (bytes: Data, cliVersion: String) {
     let cwd = configuration.cwd
     func send(_ method: String, id: Int? = nil, parameters: Packet) throws {
       var packet: Packet = ["method": method, "params": parameters]
@@ -156,12 +158,21 @@ enum CodexArtistProtocol {
       while true {
         let packet = try next()
         if let id = packet["id"] as? Int {
-          guard packet["method"] == nil, id == expectedID else { throw CodexModelError.disallowedActivity }
+          guard packet["method"] == nil, id == expectedID else {
+            report("Unexpected callback or reply")
+            throw CodexModelError.disallowedActivity
+          }
           if let error = packet["error"] as? Packet { throw failure(error) }
           guard let result = packet["result"] as? Packet else { throw CodexModelError.malformedResponse }
           return result
         }
-        try validateSetupNotification(packet, awaitingTurnFor: threadID, cwd: cwd, model: identity.model)
+        do {
+          try validateSetupNotification(packet, awaitingTurnFor: threadID, cwd: cwd, model: identity.model,
+            usingExistingLogin: configuration.authStore == "file")
+        } catch CodexModelError.disallowedActivity {
+          report(rejectedEventCategory(packet))
+          throw CodexModelError.disallowedActivity
+        }
       }
     }
 
@@ -172,18 +183,24 @@ enum CodexArtistProtocol {
     catch CodexModelError.unavailable { throw CodexModelError.unsupportedIsolation }
     guard initialization["platformOs"] as? String == "macos",
       initialization["codexHome"] as? String == configuration.home,
-      (initialization["userAgent"] as? String)?.hasPrefix("portrait_studio/0.177.1 ") == true else {
+      let agent = initialization["userAgent"] as? String,
+      agent.hasPrefix("portrait_studio/"),
+      let version = agent.dropFirst("portrait_studio/".count).split(separator: " ", maxSplits: 1).first,
+      version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?$"#, options: .regularExpression) != nil,
+      version.utf8.count <= 64 else {
       throw CodexModelError.unsupportedIsolation
     }
     try attest()
     try send("initialized", parameters: [:])
     try send("config/read", id: 5, parameters: ["cwd": cwd, "includeLayers": false])
     try configuration.validate(reply(5), model: identity.model)
-    if configuration.authStore == "keyring" {
+    report("Signed process and isolated configuration verified")
+    if configuration.authStore == "file" {
       try send("account/read", id: 4, parameters: ["refreshToken": false])
       let account = try reply(4)
-      guard let accountType = (account["account"] as? Packet)?["type"] as? String,
-        accountType == "chatgpt" else { throw CodexModelError.authenticationRequired }
+      guard (account["account"] as? Packet)?["type"] as? String == "chatgpt",
+        account["requiresOpenaiAuth"] as? Bool == true else { throw CodexModelError.authenticationRequired }
+      report("ChatGPT account routing verified")
     }
     try send("thread/start", id: 2, parameters: ["model": identity.model, "modelProvider": "openai",
       "allowProviderModelFallback": false, "cwd": cwd, "ephemeral": true, "environments": [],
@@ -203,30 +220,82 @@ enum CodexArtistProtocol {
       let threadID = thread["id"] as? String, UUID(uuidString: threadID) != nil else {
       throw CodexModelError.unsupportedIsolation
     }
+    report("Ephemeral thread verified")
     try send("turn/start", id: 3, parameters: ["threadId": threadID, "input": input.descriptionItems,
       "model": identity.model, "effort": configuredEffort.rawValue, "environments": [], "additionalContext": [:],
       "approvalPolicy": "never", "sandboxPolicy": ["type": "readOnly", "networkAccess": false],
       "collaborationMode": ["mode": "default", "settings": ["model": identity.model,
         "reasoning_effort": configuredEffort.rawValue, "developer_instructions": developer]], "outputSchema": input.schema])
+    report("Drawing turn submitted")
     let accepted = try reply(3, awaitingTurnFor: threadID)
     guard let turnID = (accepted["turn"] as? Packet)?["id"] as? String, UUID(uuidString: turnID) != nil else {
       throw CodexModelError.malformedResponse
     }
-    var state = Turn(threadID: threadID, turnID: turnID, cwd: cwd, model: identity.model)
+    report("Drawing turn accepted")
+    var state = Turn(threadID: threadID, turnID: turnID, cwd: cwd, model: identity.model,
+      usingExistingLogin: configuration.authStore == "file")
     while true {
-      if let text = try state.accept(next()) { return try input.output(text) }
+      let packet = try next()
+      do {
+        if let text = try state.accept(packet) {
+          let output = try input.output(text)
+          report("Verified complete drawing response")
+          return (output, String(version))
+        }
+      } catch CodexModelError.disallowedActivity {
+        report(rejectedEventCategory(packet))
+        throw CodexModelError.disallowedActivity
+      } catch CodexModelError.malformedResponse {
+        report("Malformed drawing response")
+        throw CodexModelError.malformedResponse
+      }
+    }
+  }
+
+  /// Fixed labels only. Wire identifiers, content, errors, and account details
+  /// are never delivered to the optional acceptance-test observer.
+  private static func rejectedEventCategory(_ packet: Packet) -> String {
+    if packet["id"] != nil { return "Unexpected callback or reply" }
+    switch packet["method"] as? String {
+    case "rawResponseItem/completed":
+      let kind = ((packet["params"] as? Packet)?["item"] as? Packet)?["type"] as? String
+      switch kind {
+      case "function_call", "custom_tool_call", "local_shell_call", "tool_search_call", "web_search_call",
+          "mcp_call", "image_generation_call": return "Unexpected tool call"
+      case "configuration_update", "additional_tools": return "Unexpected configuration or tools"
+      case "compaction", "context_compaction": return "Unexpected context compaction"
+      case "agent_message": return "Unexpected inter-agent message"
+      case "reasoning", "message": return "Unexpected response item scope"
+      default: return "Unrecognized response item"
+      }
+    case "item/started", "item/completed": return "Unexpected turn item or item scope"
+    case "rawResponse/completed": return "Duplicate or unexpected terminal response"
+    case "account/updated", "account/rateLimits/updated": return "Unexpected account notification"
+    case "model/verification", "model/safetyBuffering/updated", "turn/moderationMetadata":
+      return "Unexpected model metadata or metadata scope"
+    case "warning", "guardianWarning", "deprecationNotice", "configWarning": return "Unexpected service warning"
+    case "turn/started", "turn/completed", "thread/status/changed", "thread/settings/updated":
+      return "Unexpected thread or turn event"
+    case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta", "item/reasoning/summaryPartAdded":
+      return "Unexpected reasoning event"
+    default: return "Unrecognized protocol notification"
     }
   }
 
   private static func validateSetupNotification(_ packet: Packet, awaitingTurnFor threadID: String?,
-    cwd: String, model: String) throws {
+    cwd: String, model: String, usingExistingLogin: Bool) throws {
     guard packet["id"] == nil, let method = packet["method"] as? String, let parameters = packet["params"] as? Packet else {
       throw CodexModelError.disallowedActivity
     }
     switch method {
     case "remoteControl/status/changed":
       guard parameters["status"] as? String == "disabled" else { throw CodexModelError.disallowedActivity }
-    case "thread/started": break
+    case "account/updated":
+      guard usingExistingLogin, parameters["authMode"] as? String == "chatgpt",
+        parameters["reason"] as? String == "workspaceRoutingReady" else {
+        throw CodexModelError.disallowedActivity
+      }
+    case "account/rateLimits/updated", "thread/started": break
     case "thread/status/changed", "turn/started":
       guard let threadID, parameters["threadId"] as? String == threadID else { throw CodexModelError.disallowedActivity }
     case "thread/settings/updated":
@@ -258,21 +327,28 @@ enum CodexArtistProtocol {
     let turnID: String
     let cwd: String
     let model: String
+    let usingExistingLogin: Bool
     private var message: String?
     private var rawAssistant: String?
     private var responseComplete = false
 
-    init(threadID: String, turnID: String, cwd: String, model: String) {
+    init(threadID: String, turnID: String, cwd: String, model: String, usingExistingLogin: Bool) {
       self.threadID = threadID
       self.turnID = turnID
       self.cwd = cwd
       self.model = model
+      self.usingExistingLogin = usingExistingLogin
     }
 
     mutating func accept(_ packet: Packet) throws -> String? {
       guard packet["id"] == nil, let method = packet["method"] as? String,
         let parameters = packet["params"] as? Packet else { throw CodexModelError.disallowedActivity }
       if method == "account/rateLimits/updated" { return nil }
+      if method == "account/updated" {
+        guard usingExistingLogin, parameters["authMode"] as? String == "chatgpt",
+          parameters["reason"] as? String == "workspaceRoutingReady" else { throw CodexModelError.disallowedActivity }
+        return nil
+      }
       guard parameters["threadId"] as? String == threadID,
         parameters["turnId"] == nil || parameters["turnId"] as? String == turnID else {
         throw CodexModelError.disallowedActivity
@@ -284,6 +360,13 @@ enum CodexArtistProtocol {
         break
       case "thread/settings/updated":
         try validateThreadSettings(parameters, cwd: cwd, model: model)
+      case "model/verification", "turn/moderationMetadata":
+        // These are passive observations for this turn, never tool authorization.
+        guard parameters["turnId"] as? String == turnID else { throw CodexModelError.disallowedActivity }
+      case "model/safetyBuffering/updated":
+        guard parameters["turnId"] as? String == turnID,
+          parameters["showBufferingUi"] is Bool else { throw CodexModelError.disallowedActivity }
+        guard parameters["model"] as? String == model else { throw CodexModelError.unexpectedModel }
       case "item/started", "item/completed":
         guard let item = parameters["item"] as? Packet,
           let type = item["type"] as? String, ["userMessage", "agentMessage", "reasoning"].contains(type) else {

@@ -143,6 +143,7 @@ final class StudioCodexDraft {
         phase = .generating
         let result = try await ArtistHost.shared.draw(StudioCodexArtist(transport: transport, remote: remote,
           approvedIdentity: model, raw: raw), request: request)
+        let cliVersion = await raw.cliVersion
         guard current() else { throw CancellationError() }
         guard let program = result.program else {
           await refuse(attempt, request: request, raw: raw.bytes, diagnostics: result.diagnostics.map(CorpusDiagnostic.init),
@@ -150,7 +151,7 @@ final class StudioCodexDraft {
           return
         }
         let record = try DrawingArtifactCoding.encoder().encode(
-          StudioCodexArtist.Receipt(model: model.model, modelRevision: model.revision))
+          StudioCodexArtist.Receipt(model: model.model, modelRevision: model.revision, cliVersion: cliVersion))
         let receipt = try DrawingProducerReceipt(id: CodexStrokeProfile.producer,
           version: CodexStrokeProfile.revision, recordJSON: record)
         let dimensions = try requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }

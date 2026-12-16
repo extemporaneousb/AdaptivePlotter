@@ -79,7 +79,12 @@ struct StudioCodexRepair: Sendable {
 
 actor StudioCodexRaw {
   private(set) var bytes: Data?
-  func set(_ value: Data) { bytes = value }
+  private(set) var cliVersion: String?
+
+  func set(_ response: CodexModelResponse) {
+    bytes = response.bytes
+    cliVersion = response.cliVersion
+  }
 }
 
 struct StudioCodexArtist: Artist {
@@ -95,7 +100,7 @@ struct StudioCodexArtist: Artist {
     guard response.identity == approvedIdentity else {
       throw StudioCodexError.identityMismatch
     }
-    await raw.set(response.bytes)
+    await raw.set(response)
     await request.capture?.record(.artifact(.rawOutput, response.bytes))
     try Task.checkCancellation()
     return try request.settings.parse(response.bytes)
@@ -180,5 +185,6 @@ struct StudioCodexArtist: Artist {
     let profile = CodexStrokeProfile.producer + "/" + CodexStrokeProfile.revision
     let model: String
     let modelRevision: String
+    let cliVersion: String?
   }
 }

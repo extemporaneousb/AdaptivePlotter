@@ -129,13 +129,45 @@ struct CodexArtistClientTests {
     #expect(throws: CodexModelError.authenticationRequired) { try run(input, script: http401) }
   }
 
+  @Test func passiveModelMetadataMustBelongToTheExpectedTurnAndModel() throws {
+    let input = try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape"))
+    let passive = Script(extra: [
+      Script.event("model/verification", ["verifications": []]),
+      Script.event("turn/moderationMetadata", ["metadata": [:]]),
+      Script.event("model/safetyBuffering/updated", ["model": "gpt-6.2-astra", "showBufferingUi": true]),
+    ])
+    #expect(try run(input, script: passive) == Self.stroke)
+
+    let wrongModel = Script(extra: [
+      Script.event("model/safetyBuffering/updated", ["model": "other", "showBufferingUi": true]),
+    ])
+    #expect(throws: CodexModelError.unexpectedModel) { try run(input, script: wrongModel) }
+    let wrongTurn = Script(extra: [
+      Script.event("turn/moderationMetadata", ["turnId": "other", "metadata": [:]]),
+    ])
+    #expect(throws: CodexModelError.disallowedActivity) { try run(input, script: wrongTurn) }
+  }
+
+  @Test func existingLoginChecksAccountTypeBeforeAnyDrawingSubmission() throws {
+    let input = try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape"))
+    let signedIn = Script(extra: [], accountType: "chatgpt")
+    #expect(try run(input, script: signedIn, authStore: "file") == Self.stroke)
+    let methods = signedIn.sent.compactMap { $0["method"] as? String }
+    #expect(methods == ["initialize", "initialized", "config/read", "account/read", "thread/start", "turn/start"])
+    #expect((signedIn.sent[3]["params"] as? Script.Packet)?["refreshToken"] as? Bool == false)
+
+    let apiKey = Script(extra: [], accountType: "apiKey")
+    #expect(throws: CodexModelError.authenticationRequired) { try run(input, script: apiKey, authStore: "file") }
+    #expect(apiKey.sent.compactMap { $0["method"] as? String } == Array(methods.prefix(4)))
+  }
+
   #if DEBUG
   @Test func productionAndSyntheticRoutesKeepDistinctProvenance() {
     let managed = CodexArtistClient().identity
     let synthetic = CodexArtistClient(loopbackPort: 43123).identity
     #expect(managed.model == "gpt-6.2-astra" && synthetic.model == managed.model)
     #expect(managed.effort == .high && synthetic.effort == managed.effort)
-    #expect(managed.revision == "codex-cli-0.177.1-studio-stroke-1")
+    #expect(managed.revision == "studio-stroke-existing-cli-1")
     #expect(synthetic.revision == "synthetic-loopback")
   }
 
@@ -153,6 +185,7 @@ struct CodexArtistClientTests {
       #expect(reply.identity == client.identity)
       #expect(reply.identity.model == "gpt-6.2-astra" && reply.identity.effort == .high)
       #expect(reply.identity.revision == "synthetic-loopback")
+      #expect(reply.cliVersion?.isEmpty == false)
       #expect(reply.bytes == (assessment ? Self.judgment : Self.stroke))
     case "tool", "userTool", "codeTool":
       await #expect(throws: CodexModelError.disallowedActivity) { try await client.invoke(request) }
@@ -183,7 +216,7 @@ struct CodexArtistClientTests {
     }
   }
 
-  @Test("New dedicated identity refuses without network or account material",
+  @Test("The signed file-backed client refuses missing or indirect credentials without networking",
     .enabled(if: ProcessInfo.processInfo.environment["STUDIO_CODEX_OFFLINE_IDENTITY"] == "1"))
   func signedCLIMissingManagedIdentity() async throws {
     let identity = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
@@ -195,23 +228,22 @@ struct CodexArtistClientTests {
     await #expect(throws: CodexModelError.authenticationRequired) {
       try await client.invoke(.init(purpose: .drawing, prompt: "STUDIO_SYNTHETIC_STROKE_ONLY"))
     }
-    #expect(Set(try files.contentsOfDirectory(atPath: identity.path)) == ["installation_id", "tmp"])
-    let unsafeAlias = identity.appendingPathComponent("installation_id")
-    try files.removeItem(at: unsafeAlias)
-    try files.createSymbolicLink(at: unsafeAlias, withDestinationURL: identity.appendingPathComponent("tmp"))
+    #expect(try files.contentsOfDirectory(atPath: identity.path).isEmpty)
+    let unsafeAlias = identity.appendingPathComponent("auth.json")
+    try files.createSymbolicLink(at: unsafeAlias, withDestinationURL: identity.appendingPathComponent("not-credentials"))
     await #expect(throws: CodexModelError.unsupportedIsolation) {
       try await client.invoke(.init(purpose: .drawing, prompt: "STUDIO_SYNTHETIC_STROKE_ONLY"))
     }
   }
   #endif
 
-  private func run(_ input: CodexArtistProtocol.Input, script: Script) throws -> Data {
+  private func run(_ input: CodexArtistProtocol.Input, script: Script, authStore: String = "ephemeral") throws -> Data {
     try CodexArtistProtocol.exchange(input, client: script,
       identity: .init(model: "gpt-6.2-astra", revision: "fixture"),
-      configuration: .init(cwd: Script.cwd, home: Script.home, catalogPath: Script.catalog, authStore: "ephemeral",
+      configuration: .init(cwd: Script.cwd, home: Script.home, catalogPath: Script.catalog, authStore: authStore,
         providerOverride: nil, disabledFeatures: ["apps"]),
       deadline: ContinuousClock.now.advanced(by: .seconds(2)),
-      cancellation: CodexCancellation(), attest: {})
+      cancellation: CodexCancellation(), attest: {}).bytes
   }
 
   private final class Script: CodexProtocolIO {
@@ -222,25 +254,36 @@ struct CodexArtistClientTests {
     static let thread = "30286F2E-74F8-45AC-935C-383868DCDE56"
     static let turn = "61AAD416-29E9-452C-A19C-1F254AFAA817"
     static let response = #"{"stroke":"FIELD 100 100\nSTROKE 1 2 10 12\n"}"#
-    static let agentText = event("item/completed",
-      ["item": ["type": "agentMessage", "phase": "final_answer", "text": response,
+    static var agentText: Packet {
+      event("item/completed", ["item": ["type": "agentMessage", "phase": "final_answer", "text": response,
         "questions": NSNull(), "delivery": NSNull()]])
+    }
 
     private var queued: ArraySlice<Packet>
     private(set) var sent: [Packet] = []
 
-    init(extra: [Packet], changedConfiguration: Bool = false, changedThreadSettings: Bool = false) {
+    init(extra: [Packet], changedConfiguration: Bool = false, changedThreadSettings: Bool = false,
+      accountType: String? = nil) {
       let config: Packet = ["model": "gpt-6.2-astra", "model_provider": "openai", "model_reasoning_effort": "high",
         "model_catalog_json": Self.catalog, "chatgpt_base_url": "https://chatgpt.com/backend-api/",
-        "openai_base_url": NSNull(), "cli_auth_credentials_store": "ephemeral", "web_search": "disabled",
+        "openai_base_url": NSNull(), "cli_auth_credentials_store": accountType == nil ? "ephemeral" : "file", "web_search": "disabled",
         "approval_policy": "never", "sandbox_mode": "read-only",
-        "analytics": ["enabled": false], "feedback": ["enabled": false], "skills": ["bundled": ["enabled": false]],
+        "agents": ["enabled": false], "analytics": ["enabled": false], "feedback": ["enabled": false], "skills": ["bundled": ["enabled": false]],
         "include_apps_instructions": false, "include_permissions_instructions": false,
         "include_collaboration_mode_instructions": false, "include_environment_context": false,
         "include_environment_context_time": false, "features": ["apps": changedConfiguration], "mcp_servers": [:]]
-      queued = ([
-        ["id": 1, "result": ["codexHome": Self.home, "platformOs": "macos", "userAgent": "portrait_studio/0.177.1 fixture"]],
+      let accountPackets: [Packet]
+      if let accountType {
+        accountPackets = [
+          ["method": "account/updated", "params": ["authMode": "chatgpt", "reason": "workspaceRoutingReady"]],
+          ["id": 4, "result": ["account": ["type": accountType], "requiresOpenaiAuth": true]],
+        ]
+      } else { accountPackets = [] }
+      let startup: [Packet] = [
+        ["id": 1, "result": ["codexHome": Self.home, "platformOs": "macos", "userAgent": "portrait_studio/0.178.0-alpha.5 fixture"]],
         ["id": 5, "result": ["config": config]],
+      ]
+      let threadAndTurn: [Packet] = [
         ["id": 2, "result": ["model": "gpt-6.2-astra", "modelProvider": "openai", "reasoningEffort": "high",
           "cwd": Self.cwd, "approvalPolicy": "never", "instructionSources": [], "runtimeWorkspaceRoots": [],
           "sandbox": ["type": "readOnly", "networkAccess": false],
@@ -253,13 +296,20 @@ struct CodexArtistClientTests {
             "model": "gpt-6.2-astra", "reasoning_effort": "high",
             "developer_instructions": "Return exactly the requested output structure for this Studio submission."]]]]),
         ["id": 3, "result": ["turn": ["id": Self.turn]]],
-      ] + extra + [
+      ]
+      let terminal: [Packet] = [
         Self.agentText,
         Self.event("rawResponseItem/completed", ["item": ["type": "message", "role": "assistant",
           "status": "completed", "phase": "final_answer", "content": [["type": "output_text", "text": Self.response]]]]),
         Self.event("rawResponse/completed", ["responseId": "response_fixture"]),
         Self.event("turn/completed", ["turn": ["id": Self.turn, "status": "completed"]]),
-      ])[...]
+      ]
+      var packets = startup
+      packets.append(contentsOf: accountPackets)
+      packets.append(contentsOf: threadAndTurn)
+      packets.append(contentsOf: extra)
+      packets.append(contentsOf: terminal)
+      queued = packets[...]
     }
 
     static func event(_ method: String, _ data: Packet) -> Packet {

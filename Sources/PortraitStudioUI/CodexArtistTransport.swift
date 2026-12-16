@@ -53,9 +53,12 @@ public struct CodexModelResponse: Sendable {
   public let bytes: Data
   public let identity: CodexModelIdentity
 
-  public init(bytes: Data, identity: CodexModelIdentity) {
+  public let cliVersion: String?
+
+  public init(bytes: Data, identity: CodexModelIdentity, cliVersion: String? = nil) {
     self.bytes = bytes
     self.identity = identity
+    self.cliVersion = cliVersion
   }
 }
 
@@ -106,16 +109,16 @@ public enum CodexModelError: LocalizedError, Equatable, Sendable {
   public var errorDescription: String? {
     switch self {
     case .missingCLI: "Studio could not find the supported Codex CLI installation."
-    case .unsupportedCLI: "The installed Codex CLI does not match Studio’s reviewed build."
+    case .unsupportedCLI: "Studio could not verify read-only sign-in support for the installed Codex CLI."
     case .unsupportedIsolation: "Studio could not establish its restricted Codex mode."
-    case .authenticationRequired: "Sign in to the dedicated Portrait Studio Codex profile to use this action."
+    case .authenticationRequired: "Studio uses the standard Codex CLI’s file-backed ChatGPT sign-in. Sign in or refresh that login in Codex, then retry."
     case .unavailable: "The restricted Codex invocation is unavailable."
     case .inputLimit: "The submission exceeds the Codex input limit."
     case .invalidImage: "A submitted image is invalid or exceeds the approved raster dimensions."
     case .outputLimit: "Codex exceeded the response size limit."
     case .malformedResponse: "Codex did not return a complete response for this Studio action."
     case .unexpectedModel: "Codex did not confirm the model selected by Studio."
-    case .disallowedActivity: "Codex attempted an action outside Studio’s restricted mode."
+    case .disallowedActivity: "Studio rejected a Codex protocol event outside its restricted mode."
     case .timedOut: "The restricted Codex invocation timed out."
     }
   }

@@ -64,12 +64,53 @@ assessment and end-to-end Studio authoring and cold save used a private syntheti
 provider. The observed turn carried the selected fixture data in order, with
 an empty tool list. The process rejected unsolicited tool-shaped replies.
 The fresh isolated Keychain check reported authentication required and sent no
-network request. The managed Studio identity directory was absent at the
-separate existence check. The outstanding verification is one benign Studio
-drawing against the real hosted Astra provider after first-party sign-in.
-Cold Studio Drawing and private attempt receipts preserved the
+network request. That test preceded the existing-login integration described
+below. Cold Studio Drawing and private attempt receipts preserved the
 `synthetic-loopback` revision. These are fixture observations. Hosted model
 quality and preference remain unmeasured.
+
+### Existing Codex CLI login
+
+The follow-up exercised the signed Codex CLI 0.178.0-alpha.5 with a harmless
+synthetic account and networking disabled. The CLI recognized the ChatGPT
+sign-in through a read-only reference in the temporary Studio Codex home.
+The sandbox denied reads of synthetic settings, instructions, hooks, history
+and skills outside that home, as well as attempts to write the login reference
+or stage a credential file. Studio verified its effective profile in the same
+restricted CLI. With a synthetic account and a loopback OAuth endpoint, the
+reviewed CLI made one refresh request with a valid endpoint override and zero
+with Studio's invalid override. Studio's signed Swift loopback drawing,
+assessment, unsolicited-tool refusal and cancellation checks each observed one
+generating request with no tools advertised and provider storage disabled.
+
+The original Seatbelt policy blocked the system resolver and the native account
+routing call failed before thread creation. An unauthenticated probe reproduced
+the DNS failure and verified DNS and TCP 443 after permitting the single macOS
+resolver socket. With that exception and a loopback HTTPS denial, a signed-in
+preflight verified configuration, account and the ephemeral Astra high thread.
+The preflight sent no artwork.
+
+A short hosted check with the public Eileen Collins NASA crop returned one
+stroke through the existing ChatGPT sign-in. The full hosted portrait then
+completed on its first compiler pass in the same Studio route. It used
+`gpt-6.2-astra` at high reasoning and recorded CLI 0.178.0-alpha.5 in the
+producer receipt. The 76 strokes and 548 points saved in the disposable
+Library, reopened cold with the exact crop and Stroke, and rendered at
+547 × 640 pixels. The accepted case used no compiler correction. Earlier
+diagnostic attempts stopped on account routing and a protocol refusal.
+The [opt-in Studio test](../Tests/PortraitStudioTests/CodexLivePortraitTests.swift)
+passed compilation, save and cold reopen using a disposable Library. It pins
+the public source SHA-256
+`88431cd9653ccd539741b555fb0a46b61558b301d4110412b5bc28b5e3ea6cb5` before
+submission. With the default file-backed ChatGPT sign-in active in Codex,
+set `STUDIO_CODEX_LIVE_PORTRAIT=1`,
+`STUDIO_CODEX_LIVE_PORTRAIT_SOURCE` to the absolute path to that PNG, and
+`STUDIO_CODEX_LIVE_PORTRAIT_OUTPUT` to a new absolute output directory.
+Run `swift test --filter CodexLivePortraitTests` to authorize the hosted
+portrait. A compiler correction requires a separate
+`STUDIO_CODEX_LIVE_PORTRAIT_ALLOW_CORRECTION=1` opt-in. Check the preview,
+as-authored and canonical Stroke, and metrics after the test confirms the
+retained Drawing and crop reopen from the disposable Library.
 
 ## Private Studio corpus and clean-directory verification, 2026-12-15
 

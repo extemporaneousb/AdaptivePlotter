@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import PortraitStudioUI
@@ -12,9 +11,10 @@ private let codexSignatureOffline = SecCSFlags(rawValue: 1 << 29)
 actor CodexArtistClient: CodexModelTransport {
   nonisolated let identity: CodexModelIdentity
   private static let managedIdentity = CodexModelIdentity(model: CodexArtistProtocol.configuredModel,
-    revision: "codex-cli-0.177.1-studio-stroke-1", effort: CodexArtistProtocol.configuredEffort)
+    revision: "studio-stroke-existing-cli-1", effort: CodexArtistProtocol.configuredEffort)
   private let route: Route
   private let timeout: Duration
+  private let report: @Sendable (String) -> Void
   private var active = false
 
   private enum Route: Sendable {
@@ -25,16 +25,18 @@ actor CodexArtistClient: CodexModelTransport {
     #endif
   }
 
-  init() {
+  init(report: @escaping @Sendable (String) -> Void = { _ in }) {
+    self.report = report
     identity = Self.managedIdentity
     route = .managed
-    timeout = .seconds(90)
+    timeout = .seconds(180)
   }
 
   #if DEBUG
   /// Exercise the exact native provider and RPC path through a private synthetic
   /// endpoint. The production initializer never accepts a provider override.
   init(loopbackPort: UInt16, timeout: Duration = .seconds(12)) {
+    report = { _ in }
     identity = .init(model: CodexArtistProtocol.configuredModel, revision: "synthetic-loopback",
       effort: CodexArtistProtocol.configuredEffort)
     route = .loopback(loopbackPort)
@@ -42,16 +44,12 @@ actor CodexArtistClient: CodexModelTransport {
   }
 
   init(offlineIdentityProbe: URL) {
+    report = { _ in }
     identity = Self.managedIdentity
     route = .offlineIdentity(offlineIdentityProbe)
     timeout = .seconds(6)
   }
   #endif
-
-  static var managedIdentityDirectory: URL {
-    URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-      .appendingPathComponent("Library/Application Support/PortraitStudio/CodexIdentity", isDirectory: true)
-  }
 
   func invoke(_ request: CodexModelRequest) async throws -> CodexModelResponse {
     try Task.checkCancellation()
@@ -59,15 +57,19 @@ actor CodexArtistClient: CodexModelTransport {
     active = true
     defer { active = false }
 
-    let identity = identity, route = route
+    let identity = identity, route = route, report = report
     let deadline = ContinuousClock.now.advanced(by: timeout)
     let cancellation = CodexCancellation()
     let work = Task.detached(priority: .userInitiated) {
       try cancellation.check(deadline: deadline)
       let prepared = try CodexArtistProtocol.Input(request)
-      try Self.verifyCLI(deadline: deadline, cancellation: cancellation)
+      let codeHash = try Self.verifyCLI()
+      if case .managed = route, codeHash != Self.reviewedReadOnlyAuthCodeHash {
+        throw CodexModelError.unsupportedCLI
+      }
       try cancellation.check(deadline: deadline)
-      return try Self.perform(prepared, identity: identity, route: route, deadline: deadline, cancellation: cancellation)
+      return try Self.perform(prepared, identity: identity, route: route, codeHash: codeHash, deadline: deadline,
+        cancellation: cancellation, report: report)
     }
     let output = try await withTaskCancellationHandler(operation: {
       try await work.value
@@ -81,9 +83,12 @@ actor CodexArtistClient: CodexModelTransport {
   private static let cliBundle = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app"
   private static let cliExecutable = cliBundle + "/Contents/MacOS/codex"
   private static let sandboxExecutable = "/usr/bin/sandbox-exec"
-  private static let cliSHA256 = "17a894db296fd109c52885ac5f695c66c442e1d62e64514748172bc4da879a34"
+  // Reviewed 0.178.0-alpha.5 macOS signature. The RPC reports neither OAuth
+  // refresh policy nor acceptance of the native refresh URL override.
+  private static let reviewedReadOnlyAuthCodeHash = "0174feea2ddc03a90ed6e630d05eeb87d32488dd"
+  private static let signingRule = #"identifier "codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2""#
 
-  private static func verifyCLI(deadline: ContinuousClock.Instant, cancellation: CodexCancellation) throws {
+  private static func verifyCLI() throws -> String {
     let files = FileManager.default
     guard files.isExecutableFile(atPath: cliExecutable) else { throw CodexModelError.missingCLI }
     guard files.isExecutableFile(atPath: sandboxExecutable) else { throw CodexModelError.unsupportedIsolation }
@@ -91,27 +96,44 @@ actor CodexArtistClient: CodexModelTransport {
     let executable = URL(fileURLWithPath: cliExecutable)
     guard bundle.resolvingSymlinksInPath().path == cliBundle,
       executable.resolvingSymlinksInPath().path == cliExecutable else { throw CodexModelError.unsupportedCLI }
+    try verifyInstallPath(executable)
 
-    var code: SecStaticCode?, requirement: SecRequirement?
-    let signingRule = #"identifier "codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2""#
+    var code: SecStaticCode?, requirement: SecRequirement?, information: CFDictionary?
     let signingFlags = SecCSFlags(rawValue: kSecCSStrictValidate).union(codexSignatureOffline)
     guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess,
       SecRequirementCreateWithString(signingRule as CFString, [], &requirement) == errSecSuccess,
       let code, let requirement,
       SecStaticCodeCheckValidity(code, signingFlags, requirement) == errSecSuccess,
-      let handle = try? FileHandle(forReadingFrom: executable) else { throw CodexModelError.unsupportedCLI }
-    defer { try? handle.close() }
-    var hash = SHA256()
-    while let bytes = try handle.read(upToCount: 1024 * 1024), !bytes.isEmpty {
-      try cancellation.check(deadline: deadline)
-      hash.update(data: bytes)
+      SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+      let hash = (information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
+      hash.count == 20 else { throw CodexModelError.unsupportedCLI }
+    return hash.map { String(format: "%02x", $0) }.joined()
+  }
+
+  /// The launch path is trusted to the running user, root and macOS admins.
+  /// The child attests its active code separately before artwork is sent.
+  private static func verifyInstallPath(_ executable: URL) throws {
+    var entry = executable
+    while entry.path.hasPrefix("/Applications/") {
+      var status = stat()
+      let expectedType = entry == executable ? S_IFREG : S_IFDIR
+      guard lstat(entry.path, &status) == 0, status.st_mode & S_IFMT == expectedType,
+        status.st_uid == 0 || status.st_uid == geteuid(),
+        status.st_mode & 0o022 == 0 else { throw CodexModelError.unsupportedCLI }
+      entry.deleteLastPathComponent()
     }
-    let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
-    guard digest == cliSHA256 else { throw CodexModelError.unsupportedCLI }
+    var applications = stat()
+    guard entry.path == "/Applications", lstat(entry.path, &applications) == 0,
+      applications.st_mode & S_IFMT == S_IFDIR, applications.st_uid == 0,
+      applications.st_mode & 0o002 == 0,
+      applications.st_mode & 0o020 == 0 || applications.st_gid == 80 else {
+      throw CodexModelError.unsupportedCLI
+    }
   }
 
   private static func perform(_ input: CodexArtistProtocol.Input, identity: CodexModelIdentity,
-    route: Route, deadline: ContinuousClock.Instant, cancellation: CodexCancellation) throws -> CodexModelResponse {
+    route: Route, codeHash: String, deadline: ContinuousClock.Instant, cancellation: CodexCancellation,
+    report: (String) -> Void) throws -> CodexModelResponse {
     let files = FileManager.default
     var name = Array("/private/tmp/portrait-studio-codex.XXXXXX".utf8CString)
     guard let scratchPath = name.withUnsafeMutableBufferPointer({ buffer in
@@ -122,24 +144,34 @@ actor CodexArtistClient: CodexModelTransport {
     let home = scratch.appendingPathComponent("home", isDirectory: true)
     let cwd = scratch.appendingPathComponent("cwd", isDirectory: true)
     let cliState = scratch.appendingPathComponent("state", isDirectory: true)
-    for path in [home, cwd, cliState] {
+    let isolatedCodexHome = scratch.appendingPathComponent("codex", isDirectory: true)
+    for path in [home, cwd, cliState, isolatedCodexHome] {
       try files.createDirectory(at: path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }
     let catalog = scratch.appendingPathComponent("catalog.json")
     try Data(CodexArtistProtocol.modelCatalog.utf8).write(to: catalog, options: [.withoutOverwriting])
-    let providerOverride: String?, network: String?, authStore: String, codexHome: URL
+    let providerOverride: String?, network: String?, authStore: String
+    let codexHome = isolatedCodexHome
+    let credential: URL?
     switch route {
     case .managed:
-      codexHome = try dedicatedManagedIdentityHome()
+      let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+      guard home.path.hasPrefix("/Users/") else { throw CodexModelError.unsupportedIsolation }
+      try verifyCredentialDirectory(home)
+      let loginDirectory = home.appendingPathComponent(".codex", isDirectory: true)
+      guard let existing = try existingCredentialFile(in: loginDirectory) else {
+        throw CodexModelError.authenticationRequired
+      }
+      credential = existing
       // Preserve the signed provider's managed-ChatGPT route selection.
       // Explicit OpenAI URL overrides are reserved for the credential-free fixture.
       providerOverride = nil
       network = "*:443"
-      authStore = "keyring"
+      authStore = "file"
     #if DEBUG
     case .loopback(let port):
       guard port >= 1024 else { throw CodexModelError.unsupportedIsolation }
-      codexHome = cliState
+      credential = nil
       providerOverride = "http://127.0.0.1:\(port)/v1"
       network = "localhost:\(port)"
       authStore = "ephemeral"
@@ -148,18 +180,22 @@ actor CodexArtistClient: CodexModelTransport {
         directory.lastPathComponent.hasPrefix("portrait-studio-codex-identity.") else {
         throw CodexModelError.unsupportedIsolation
       }
-      try verifyIdentityDirectory(directory)
-      codexHome = directory
+      credential = try existingCredentialFile(in: directory)
       providerOverride = nil
       network = nil
-      authStore = "keyring"
+      authStore = "file"
     #endif
     }
-    let managed = authStore == "keyring"
-    let identityMetadata = managed
-      ? "(subpath \"\(codexHome.path)/tmp\") (literal \"\(codexHome.path)/installation_id\")"
-      : ""
-    let identityReadRoot = managed ? "(literal \"\(codexHome.path)\")" : ""
+    if let credential {
+      // Only the signed child follows this reference. Deny modifying the link,
+      // the source or the parent location it would use to stage a write.
+      try files.createSymbolicLink(at: codexHome.appendingPathComponent("auth.json"),
+        withDestinationURL: credential)
+    }
+    let credentialRead = credential.map { "(literal \"\($0.path)\")" } ?? ""
+    let writableCodexMetadata = """
+      (subpath "\(codexHome.path)/tmp") (literal "\(codexHome.path)/installation_id")
+      """
     var profile = """
       (version 1)
       (allow default)
@@ -169,49 +205,82 @@ actor CodexArtistClient: CodexModelTransport {
       (deny iokit-open)
       (deny system-socket)
       (deny file-read-data (require-all (require-any (subpath "/Users") (subpath "/private/tmp"))
-          (require-not (require-any (subpath "\(scratchPath)") \(identityReadRoot) \(identityMetadata)))))
+          (require-not (require-any (subpath "\(scratchPath)") \(credentialRead)))))
       (deny file-read-data (subpath "/Volumes") (subpath "/Network")
           (subpath "/private/var/folders") (subpath "/private/var/root")
           (subpath "/private/var/log") (subpath "/private/var/run") (subpath "/private/etc")
           (require-all (subpath "/dev") (require-not (require-any (literal "/dev/null")
               (literal "/dev/random") (literal "/dev/urandom")))))
-      (deny file-write* (require-not (require-any (subpath "\(scratchPath)")
-          (literal "/dev/null") \(identityMetadata))))
+      (deny file-write* (require-not (require-any (subpath "\(cliState.path)")
+          (literal "/dev/null") \(writableCodexMetadata) (subpath "\(scratchPath)/runtime"))))
+      (deny file-write* (literal "\(codexHome.path)/auth.json") \(credentialRead))
       """
     if let network { profile += "\n(allow network-outbound (remote tcp \"\(network)\"))" }
-    let fixtureFlags = providerOverride.map { ["openai_base_url=\"\($0)\""] } ?? []
-    let flags = [
-      #"model_provider="openai""#,
-      "model_reasoning_effort=\"\(CodexArtistProtocol.configuredEffort.rawValue)\"", "model=\"\(identity.model)\"",
-      #"approval_policy="never""#, #"sandbox_mode="read-only""#,
-      #"chatgpt_base_url="https://chatgpt.com/backend-api/""#,
-      "cli_auth_credentials_store=\"\(authStore)\"", "model_catalog_json=\"\(catalog.path)\"",
-      "sqlite_home=\"\(cliState.path)\"", "log_dir=\"\(cliState.path)\"",
-      #"web_search="disabled""#, "notify=[]", "mcp_servers={}",
-      "allow_login_shell=false", "check_for_update_on_startup=false",
-      "include_permissions_instructions=false", "include_apps_instructions=false",
-      "include_collaboration_mode_instructions=false", "include_environment_context=false",
-      "include_environment_context_time=false", "skills.bundled.enabled=false",
-      "tools.experimental_request_user_input.enabled=false", "tools.update_plan.enabled=false",
-      "analytics.enabled=false", "feedback.enabled=false",
-    ] + Self.disabledFeatures.map { "features.\($0)=false" } + fixtureFlags
-    let argv = [sandboxExecutable, "-p", profile, cliExecutable]
-      + flags.flatMap { ["-c", $0] } + ["app-server", "--listen", "stdio://"]
-    let environment = ["HOME=\(home.path)", "CODEX_HOME=\(codexHome.path)", "TMPDIR=\(scratchPath)",
-      "PATH=/usr/bin:/bin", "LANG=C", "TZ=UTC"]
+    if case .managed = route {
+      // ChatGPT account routing needs the system resolver, even before a turn.
+      profile += "\n" + #"(allow network-outbound (literal "/private/var/run/mDNSResponder"))"#
+      profile += "\n" + #"(deny network-outbound (remote tcp "localhost:443"))"#
+    }
+    let providerConfig = providerOverride.map { #"openai_base_url="\#($0)""# } ?? ""
+    let featureConfig = Self.disabledFeatures.map { "\($0)=false" }.joined(separator: "\n")
+    let settings = """
+      model_provider="openai"
+      model="\(identity.model)"
+      model_reasoning_effort="\(CodexArtistProtocol.configuredEffort.rawValue)"
+      approval_policy="never"
+      sandbox_mode="read-only"
+      chatgpt_base_url="https://chatgpt.com/backend-api/"
+      \(providerConfig)
+      cli_auth_credentials_store="\(authStore)"
+      model_catalog_json="\(catalog.path)"
+      sqlite_home="\(cliState.path)"
+      log_dir="\(cliState.path)"
+      web_search="disabled"
+      notify=[]
+      mcp_servers={}
+      allow_login_shell=false
+      check_for_update_on_startup=false
+      include_permissions_instructions=false
+      include_apps_instructions=false
+      include_collaboration_mode_instructions=false
+      include_environment_context=false
+      include_environment_context_time=false
+      [tools]
+      experimental_request_user_input.enabled=false
+      update_plan.enabled=false
+      [skills.bundled]
+      enabled=false
+      [analytics]
+      enabled=false
+      [feedback]
+      enabled=false
+      [agents]
+      enabled=false
+      [features]
+      \(featureConfig)
+      """
+    try Data(settings.utf8).write(to: codexHome.appendingPathComponent("config.toml"), options: .withoutOverwriting)
+    let argv = [sandboxExecutable, "-p", profile, cliExecutable, "app-server", "--listen", "stdio://"]
+    let runtimeScratch = scratch.appendingPathComponent("runtime", isDirectory: true)
+    try files.createDirectory(at: runtimeScratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    // The existing login is borrowed read-only. An invalid URL prevents the
+    // native client from rotating its token when it cannot save the replacement.
+    let noRefresh = ["CODEX_REFRESH_TOKEN_URL_OVERRIDE=:portrait-studio-refresh-disabled"]
+    let environment = ["HOME=\(home.path)", "CODEX_HOME=\(codexHome.path)", "TMPDIR=\(runtimeScratch.path)",
+      "PATH=/usr/bin:/bin", "LANG=C", "TZ=UTC"] + noRefresh
     try cancellation.check(deadline: deadline)
     let child = try CodexAppServer(argv: argv, environment: environment, cwd: cwd.path)
     defer { child.stop() }
     let configuration = CodexArtistProtocol.Configuration(cwd: cwd.path, home: codexHome.path,
       catalogPath: catalog.path, authStore: authStore, providerOverride: providerOverride,
       disabledFeatures: Self.disabledFeatures)
-    let bytes = try CodexArtistProtocol.exchange(input, client: child, identity: identity, configuration: configuration,
-      deadline: deadline, cancellation: cancellation, attest: child.verifyRunningIdentity)
-    return CodexModelResponse(bytes: bytes, identity: identity)
+    let result = try CodexArtistProtocol.exchange(input, client: child, identity: identity, configuration: configuration,
+      deadline: deadline, cancellation: cancellation, attest: { try child.verifyRunningIdentity(codeHash: codeHash) }, report: report)
+    return CodexModelResponse(bytes: result.bytes, identity: identity, cliVersion: result.cliVersion)
   }
 
   private static let disabledFeatures = [
-    "apps", "hooks", "plugins", "multi_agent", "multi_agent_v2", "shell_tool",
+    "apps", "hooks", "plugins", "multi_agent_v2", "shell_tool",
     "unified_exec", "code_mode", "code_mode_only", "code_mode_host",
     "computer_use", "browser_use", "browser_use_external", "image_generation", "view_image",
     "goals", "sleep_tool", "memories", "shell_snapshot", "skill_mcp_dependency_install",
@@ -219,43 +288,40 @@ actor CodexArtistClient: CodexModelTransport {
     "api_key_model_discovery", "remote_plugin", "unbounded_connection_retries", "workspace_dependencies",
     "command_sessions_world_state", "plugin_hooks", "mcp_connection_sharing",
     "retain_client_tool_outputs", "enable_request_compression", "tool_suggest",
+    "auth_elicitation", "browser_use_full_cdp_access", "browser_annotation_api",
+    "system_proxy_fallback", "incremental_exec_tools", "agent_message_board", "agent_message_board_mcp",
+    "secret_auth_storage", "chatgpt_account_switching", "daemon_updates", "model_catalog_in_context",
+    "reasoning_effort_override", "content_item_kinds",
   ]
 
-  private static func dedicatedManagedIdentityHome() throws -> URL {
-    let path = managedIdentityDirectory
-    let files = FileManager.default
-    // The CLI's Keychain account is scoped by its home. Studio permits only the
-    // isolated home used for first-party sign-in and supplies all CLI settings.
-    do {
-      try files.createDirectory(at: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      try verifyIdentityDirectory(path)
-      return path
-    } catch {
+  private static func verifyCredentialDirectory(_ directory: URL) throws {
+    var status = stat()
+    guard lstat(directory.path, &status) == 0 else {
+      if errno == ENOENT { throw CodexModelError.authenticationRequired }
       throw CodexModelError.unsupportedIsolation
     }
+    guard status.st_mode & S_IFMT == S_IFDIR, status.st_uid == geteuid(),
+      status.st_mode & 0o022 == 0, let resolved = realpath(directory.path, nil) else {
+      throw CodexModelError.unsupportedIsolation
+    }
+    defer { free(resolved) }
+    guard String(cString: resolved) == directory.path else { throw CodexModelError.unsupportedIsolation }
   }
 
-  private static func verifyIdentityDirectory(_ path: URL) throws {
+  private static func existingCredentialFile(in directory: URL) throws -> URL? {
+    try verifyCredentialDirectory(directory)
+    let credential = directory.appendingPathComponent("auth.json")
     var status = stat()
-    guard lstat(path.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR,
-      status.st_uid == geteuid(), status.st_mode & 0o077 == 0,
-      !path.path.utf8.contains(where: { [0, 10, 13, 34, 92].contains($0) }),
-      let resolved = realpath(path.path, nil) else { throw CodexModelError.unsupportedIsolation }
-    defer { free(resolved) }
-    guard String(cString: resolved) == path.path else { throw CodexModelError.unsupportedIsolation }
-    // The signed CLI generates these two metadata paths even when account/read
-    // says signed out. Keep private config and token files outside its allowlist.
-    for (name, expectedType) in [("tmp", S_IFDIR), ("installation_id", S_IFREG)] {
-      let entry = path.appendingPathComponent(name).path
-      if lstat(entry, &status) < 0 {
-        guard errno == ENOENT else { throw CodexModelError.unsupportedIsolation }
-        continue
-      }
-      guard status.st_mode & S_IFMT == expectedType, status.st_uid == geteuid(),
-        status.st_mode & 0o022 == 0, name != "installation_id" || status.st_size <= 64 else {
-        throw CodexModelError.unsupportedIsolation
-      }
+    guard lstat(credential.path, &status) == 0 else {
+      if errno == ENOENT { return nil }
+      throw CodexModelError.unsupportedIsolation
     }
+    guard status.st_mode & S_IFMT == S_IFREG, status.st_uid == geteuid(),
+      status.st_mode & 0o077 == 0, status.st_nlink == 1,
+      !credential.path.utf8.contains(where: { [0, 10, 13, 34, 92].contains($0) }) else {
+      throw CodexModelError.unsupportedIsolation
+    }
+    return credential
   }
 }
 
@@ -424,9 +490,9 @@ private final class CodexAppServer: CodexProtocolIO {
 
   /// Verify the executable actually held by the still-owned child PID after
   /// sandbox-exec has replaced itself and before sending any account or prompt.
-  func verifyRunningIdentity() throws {
+  func verifyRunningIdentity(codeHash: String) throws {
     let attributes = [kSecGuestAttributePid as String: pid] as CFDictionary
-    let rule = #"cdhash H"ed754e417da91d504ff0b7436ba103b1739afce2""#
+    let rule = "cdhash H\"\(codeHash)\""
     var guest: SecCode?, requirement: SecRequirement?
     guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess, let guest,
       SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
