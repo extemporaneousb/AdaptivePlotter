@@ -23,8 +23,11 @@ package struct PortraitStudioHeader: View {
   @Binding package var destination: PortraitStudioDestination
   package let canSend: Bool
   package var sendReason: String?
+  private let tools: StudioDrawingTools?
   package let send: () -> Void
-  package init(destination: Binding<PortraitStudioDestination>, canSend: Bool, sendReason: String? = nil, send: @escaping () -> Void) {
+  package init(destination: Binding<PortraitStudioDestination>, canSend: Bool, sendReason: String? = nil,
+    tools: StudioDrawingTools? = nil, send: @escaping () -> Void) {
+    self.tools = tools
     _destination = destination; self.canSend = canSend; self.sendReason = sendReason; self.send = send
   }
   package var body: some View {
@@ -43,7 +46,8 @@ package struct PortraitStudioHeader: View {
           .accessibilityIdentifier("portraitStudio.destination.\(item.rawValue)")
           .accessibilityAddTraits(destination == item ? .isSelected : [])
       }
-      Spacer(minLength: 24)
+      Spacer(minLength: 12)
+      if destination == .drawing { tools }
       Button("Send to Plotter", systemImage: "paperplane") { if canSend { send() } }
         .disabled(!canSend)
         .help(sendReason ?? "Open this exact drawing as a preview in Plotter.")
@@ -53,11 +57,21 @@ package struct PortraitStudioHeader: View {
 }
 
 package struct PortraitStudioFileActions {
+  package struct Archive: Identifiable {
+    public let id: UUID
+    let title: String
+    let open: () -> Void
+    package init(id: UUID, title: String, open: @escaping () -> Void) {
+      self.id = id; self.title = title; self.open = open
+    }
+  }
+  let archive: [Archive]
   package var canImport: Bool
   package var canExport: Bool
   package var importPhotos: (Bool) -> Void
   package var export: () -> Void
-  package init(canImport: Bool, canExport: Bool, importPhotos: @escaping (Bool) -> Void, export: @escaping () -> Void) {
+  package init(canImport: Bool, canExport: Bool, archive: [Archive] = [], importPhotos: @escaping (Bool) -> Void, export: @escaping () -> Void) {
+    self.archive = archive
     self.canImport = canImport; self.canExport = canExport; self.importPhotos = importPhotos; self.export = export
   }
 }
@@ -77,16 +91,20 @@ package struct PortraitStudioFileCommands: Commands {
         .disabled(actions?.canImport != true)
       Button("Import Photo Set…") { actions?.importPhotos(true) }.keyboardShortcut("i", modifiers: [.command, .shift])
         .disabled(actions?.canImport != true)
+      if let archive = actions?.archive, !archive.isEmpty {
+        Menu("Flow archive") {
+          ForEach(archive) { item in Button(item.title, action: item.open) }
+        }
+      }
       Divider()
       Button("Export Drawing…") { actions?.export() }.disabled(actions?.canExport != true)
     }
   }
 }
 
-/// A transient generated-selection lease. Returning to the same saved drawing
-/// does not revive an earlier asynchronous send intent.
+/// Returning to an archived candidate cannot revive an earlier Save & open request.
 @MainActor
-package struct PortraitStudioGeneratedHandoffSelection {
+package struct FlowArchiveSelection {
   private let intent: UInt64
   private let candidate: UUID
   private let prune: UUID?

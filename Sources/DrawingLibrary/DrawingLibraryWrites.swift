@@ -75,11 +75,11 @@ extension DrawingLibrary {
   /// Check inside the Library actor after any mailbox wait. Publication must
   /// settle once the synchronous retention transaction begins.
   package func retainUnlessCancelled(_ drawing: Drawing, reason: String,
-    intent: DrawingLibraryRetentionIntent) throws -> DrawingLibraryRetention {
+    closure: DrawingLibraryRetainedClosure = .empty, intent: DrawingLibraryRetentionIntent) throws -> DrawingLibraryRetention {
     try Task.checkCancellation()
     try open()
     try Task.checkCancellation()
-    return try retain(drawing, reason: reason, intent: intent)
+    return try retain(drawing, reason: reason, closure: closure, intent: intent)
   }
 
   public func prepareRetention(_ drawing:Drawing,title:String?=nil,reason:String,

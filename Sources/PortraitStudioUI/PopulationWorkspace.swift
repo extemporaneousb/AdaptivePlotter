@@ -84,7 +84,6 @@ package final class PopulationWorkspace {
   @ObservationIgnored private var trainingRequest: UUID?
   package var rounds: [PopulationSummary] = []
   var historyIssue: String?
-  package var memberCounts: [UUID: Int] = [:]
   var seconds = 3
   var runStep = 0
   // Killing a previous winner can retire several comparisons. Use the revised
@@ -146,7 +145,6 @@ package final class PopulationWorkspace {
   }
 
   func remember(_ summary: PopulationSummary) {
-    if let n = summary.drawingCount { memberCounts[summary.id] = n }
     if !rounds.contains(where: { $0.id == summary.id }) { rounds.insert(summary, at: 0) }
   }
   var guidePresented = false

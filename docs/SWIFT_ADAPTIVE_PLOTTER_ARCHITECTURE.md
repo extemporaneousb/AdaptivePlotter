@@ -68,7 +68,8 @@ protocol facts do not establish the identity or physical behavior of the live fi
 The [Portrait Studio baseline](../README.md#portrait-studio-development-baseline)
 records the pre-extraction `PlotterApp` implementation and frozen renderer outputs.
 The two macOS applications have distinct owners. `PortraitStudio` opens the
-authoring catalog, acquires photos and composes the Flow Edge artist.
+authoring catalog and composes photo acquisition, population studies, direct
+Stroke text and Codex authoring.
 `AdaptivePlotter` receives a selected immutable revision and owns placement,
 machine calibration, execution and physical evidence.
 
@@ -76,8 +77,11 @@ The standalone Studio executable owns the restricted signed Codex subprocess.
 StudioUI supplies the typed transport request and manages explicit submission
 consent, cancellation and the active Drawing selection. The Codex artist
 parses returned Stroke through the same ArtistHost and compiler as other
-artists. Photo-backed requests send a PNG derived from the exact selected
-ImageInput. The original stays with its Library and DX custody. The transport
+artists. Photo-backed requests send a PNG derived from the verified crop.
+`StudioCodexPhoto` verifies a retained ImageInput or a draft input made from
+the active frame or displayed population raster. Only saving a photo-backed
+result admits the draft input in the same transaction as its Drawing.
+The original stays with its Library and DX custody. The transport
 and correction preflight share the limit on the UTF-8 bytes of the composed
 prompt, including JSON escaping. A matched Flow run uses the same prepared
 raster, target and request budget. Local comparison evidence records exact
@@ -129,10 +133,12 @@ writer lease, transactional metadata and immutable `objects/sha256` assets. It
 retains and loads exact Drawing references, pages compact summaries and owns
 current Drawing Exchange import/export. `PortraitLibrary` supplies the typed
 `FlowPortfolioStore` authoring graph and training adapters over that common owner;
-it is not a parallel database or head/delta publisher. Generated geometry stays in
-bounded temporary caches. Choosing, committed pruning and explicit Plot handoff
-retain exact revisions and their closure. Rank retains features and previews
-without making unselected geometry permanent.
+the catalog remains the single database. Population search records retain
+the shared bank, candidate memberships, ancestry and decisions. The photo
+sidebar counts ordinary retained revisions from `drawingCountsByPhoto` and
+pages those same records. `retainPopulationMember` commits a chosen revision
+and its Save event together. Earlier Flow previews and rankings remain separate
+archive records unless an exact Drawing was retained.
 
 The `Drawing` module supplies neutral destination request and response values. The
 `PortraitLibrary` destination service serializes short metadata transitions through
@@ -219,7 +225,10 @@ recipes, geometry, mutation and scoring. `PortraitLibrary` persists the
 ordered bank, roster and decisions and projects eligible observations into
 a cached fit. The generated artist guide and study choices share the same
 registry. See [artist registration](PORTRAIT_STUDIO.md#author-an-artist).
-The older Flow review and fitting loop remains available for historical sets.
+Archived Flow rounds use a preview grid. An explicit open resolves the recorded
+mask and verifies that the same selection still owns the result. Retained work
+then uses the shared Drawing editor. The historical Flow fitter and its evidence
+readers remain in the codebase without an active training surface in Studio.
 
 `FlowAuthoringTraining` connects exact source and declared subject/session groups before
 fitting. It gives the model explicit ranking tiers, weaker refinement choices,
@@ -2717,10 +2726,28 @@ and comparison results. These values have no model-application, controller,
 readiness, or new persistence authority. Automatic batch execution and corrected
 physical holdout evaluation remain unfinished product work.
 
-The active Studio stages are photo selection, framing, population generation,
-comparison and retention. `PortraitStudioModel` provides acquisition and immutable
-Drawing selection. Earlier Flow rounds retain their pruning canvas, stored
-comparisons and separate model checkpoints for review.
+### Studio drawing and learning integration
+
+`PortraitStudioModel` provides acquisition and immutable Drawing selection.
+Studio exposes three ways to start artwork. The protocol and the population
+catalog count different things.
+
+| Boundary | Implementations in the current tree | What is shared |
+| --- | --- | --- |
+| Six Swift `Artist` conformances | [TextArtist](../Sources/PortraitStudioUI/StrokeAuthoring.swift), [StudioCodexArtist](../Sources/PortraitStudioUI/StudioCodexArtist.swift), [PortraitVectorArtist](../Sources/PortraitArtists/PortraitVectorArtist.swift), [population Selection](../Sources/PortraitArtists/PopulationNativeProducer.swift), [PopulationSwiftSketch](../Sources/PortraitArtists/PopulationSwiftSketch.swift) and [CatalogArtist](../Sources/Drawing/CatalogDrawingProducer.swift) | [ArtistHost](../Sources/Drawing/Artist.swift) accepts typed requests. Text and Codex parse Stroke v1. Native paths can supply typed geometry directly. SwiftSketch prepares marks. The procedural catalog runs outside the Studio chooser. |
+| Three `DrawingProducing` adapters | [Flow](../Sources/PortraitArtists/PortraitFlowDrawingProducer.swift), population selection and the procedural catalog | These assemble a Drawing and its dependencies. Text and Codex assemble theirs in the authoring workflow. Flow redraw follows a supported recipe and exact input. |
+| [PopulationArtist](../Sources/PortraitArtists/PopulationArtist.swift) | Seven native sources, five derived layers, one local prediction and one evolution-only variant. Four additional keys are archive-only. | Seven studies select compatible mark banks. Evolution works on membership before a selected candidate reaches the compiler. The registry only describes this family of artists. |
+| Two Swift portrait fitting paths | [PortraitPreference](../Sources/PortraitArtists/PortraitPreference.swift) and [FlowArtistTraining](../Sources/PortraitArtists/FlowArtistTraining.swift) | Eligible photo-local judgments guide current evolution. Historical Flow learns recipe preference and stroke deletion from a separate portfolio. Neither consumes Codex verdicts as operator votes. |
+| Three offline fitting implementations | [Curve preferences](../Tools/PortraitCurves/fit_preferences.py), [workshop](../Tools/PortraitCurves/workshop/artist.py) and [Fusion](../Tools/PortraitCurves/fusion/run.py) | These have separate objectives and artifacts. The [research comparison](../Tools/PortraitCurves/ARTISTS.md) also includes unintegrated Contour Coverage and hybrid renderers. Private corpus collection and export provide evidence, without fitting a model. |
+
+The compiler checks the field, stroke identities, coordinates, order and budgets.
+It does not choose the input crop, infer which producers support training or
+redraw, or determine controller feasibility. Studio still handles those authoring
+decisions by workflow. In particular, `PortraitAuthoringModel.refresh` consults
+historical Flow metadata, frozen fits and selected geometry during ordinary
+photo navigation. The absence of the old controls does not remove that read path.
+
+### Historical Flow authoring backend
 
 `FlowArtistRecipe` preserves twelve bounded legacy coordinates and adds optional
 wave/polygon/loop/scale marks. `FlowArtistProposals` supplies named geometry families,
@@ -2761,9 +2788,9 @@ prefers currently unjudged exact source/program/mask combinations.
 `DrawingLibrary` actor. The common owner atomically publishes retained Drawing
 closure and domain records; no portfolio manifest/head/delta store remains.
 Sources, previews, Rank features, edit ancestry, training snapshots, reports and
-activation receipts are durable. Unselected full geometry is temporary and bounded;
-selection, committed edits and Plot retain exact Drawing revisions. Finish pruning
-changes label semantics, not persistence. Failed mutations remain visible and
+activation receipts are durable. The bounded in-memory cache can rehydrate
+private Flow candidates from checked archive assets. Earlier pruning completions
+identify intended whole-line targets independently of persistence. Failed mutations remain visible and
 reconcile before retry. The offline historical importer replays archived choices,
 prunes and rankings into the authoring catalog. Studio sends an exact DrawingRef
 and its authored assets to AdaptivePlotter through the destination protocol.

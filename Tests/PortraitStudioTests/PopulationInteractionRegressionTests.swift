@@ -17,6 +17,31 @@ import Testing
     return model
   }
 
+  @Test("Artist actions admit only supported studies and preserve the crop and previous generation")
+  func artistSelection() async throws {
+    let directory = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = try await fixture(directory)
+    let workspace = model.population
+    let existing = try #require(workspace.selectedID)
+    let photo = try #require(model.currentPhotoRef)
+    let options = workspace.options, history = workspace.rounds
+    #expect(!model.setUpStudy(.styles, using: .swiftSketch))
+    #expect(!model.setUpStudy(.models, using: .stipple))
+    #expect(workspace.selectedID == existing)
+    for source in PopulationArtist.catalog {
+      for study in PopulationStudy.allCases {
+        let available = source.isAlternative || PopulationArtist.sources(for: study).contains(source)
+        #expect(model.setUpStudy(study, using: source) == available)
+        if available { #expect(workspace.study == study) }
+      }
+    }
+    #expect(workspace.selectedID == nil && workspace.options == options && workspace.rounds == history)
+    #expect(await model.openPopulation(existing, photo: photo))
+    #expect(workspace.review?.events.isEmpty == true)
+    #expect(await model.shutdown())
+  }
+
   @Test("Timed questions rotate without votes, can be recalled and reject stale input")
   func timedReview() async throws {
     let directory = DrawingEditFixture.root()

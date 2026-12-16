@@ -31,7 +31,8 @@ final class StudioCodexDraft {
     let corrected: Bool
   }
 
-  let photoReference: ImageInputRef?
+  private(set) var photoReference: ImageInputRef?
+  private(set) var crop: StudioCodexPhoto?
   let photoOwner: PhotoRef?
   let observation: DrawingDestinationAuthoringTarget?
   let model: CodexModelIdentity
@@ -65,6 +66,29 @@ final class StudioCodexDraft {
     self.photoOwner = photoOwner
     self.observation = observation
     self.model = model
+  }
+
+  func prepareCrop(_ load: @escaping @MainActor () async throws -> StudioCodexPhoto) -> Task<Void, Never> {
+    phase = .preparing
+    return Task {
+      do {
+        let photo = try await load()
+        try Task.checkCancellation()
+        guard photo.frozen.photo.reference == photoOwner else { throw StudioCodexError.cropUnavailable }
+        crop = photo
+        photoReference = photo.frozen.reference
+        usePhoto = true
+        phase = .ready
+      } catch {
+        guard !Task.isCancelled else { return }
+        crop = nil
+        photoReference = nil
+        usePhoto = false
+        approval = false
+        message = error.localizedDescription + " Only the blank field is available."
+        phase = .ready
+      }
+    }
   }
 
   var busy: Bool { phase == .preparing || phase == .generating || phase == .saving }
@@ -106,7 +130,8 @@ final class StudioCodexDraft {
       var admittedRequest: ArtistRequest<CodexStrokeProfile.Settings>?
       do {
         let photo: StudioCodexPhoto?
-        if change.usePhoto, let photoReference {
+        if change.usePhoto, let crop { photo = crop }
+        else if change.usePhoto, let photoReference {
           photo = try await StudioCodexPhoto.load(photoReference, photo: photoOwner, from: library)
         } else { photo = nil }
         guard current() else { throw CancellationError() }
@@ -116,7 +141,7 @@ final class StudioCodexDraft {
         let requestedSize = try change.height.map { try Size2<MachineSpace>(width: $0 * field.width / field.height, height: $0) }
           ?? target?.intendedSize
         capture = await PortraitCorpusCapture.begin(library, id: attempt, source: photo?.frozen.photo.reference,
-          status: status, admission: change.consent)
+          status: status, admission: change.consent, draftInput: crop == nil ? nil : photo?.frozen)
         guard current() else { throw CancellationError() }
         let style = PortraitAuthoringModel.defaultStrokeStyle
         let request = ArtistRequest(input: photo.map { .image($0.input) } ?? .blank,

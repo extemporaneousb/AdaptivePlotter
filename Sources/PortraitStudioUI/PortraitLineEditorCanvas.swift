@@ -40,12 +40,6 @@ package final class PortraitLineEditorNSView: NSView {
   package var program: DrawingProgram?
   package var physicalHeightMM: Double?
   package var inkAppearance: DrawingStrokeAppearance?
-  /// The Authoring supplies durable callbacks; generic membership editing uses its model.
-  package var onRemove: ((Set<StrokeID>) -> Void)?
-  package var onRestore: ((Set<StrokeID>) -> Void)?
-  package var onSelection: ((Set<StrokeID>) -> Void)?
-  package var onUndo: (() -> Void)?
-  package var onRedo: (() -> Void)?
   package var removed: Set<StrokeID> = []
   package var selected: Set<StrokeID> = []
   package var editingEnabled = false {
@@ -189,7 +183,7 @@ package final class PortraitLineEditorNSView: NSView {
     case .erase, .restore:
       if hypot(point.x-start.x, point.y-start.y) < 5,
         let id = geometry.hit(point, excluding: excludedFromPicking) {
-        if tool == .restore { restore([id]) } else { remove([id]) }
+        if tool == .restore { model?.restore([id]) } else { model?.remove([id]) }
       }
     case .lasso:
       if gesture.count >= 3 {
@@ -216,9 +210,7 @@ package final class PortraitLineEditorNSView: NSView {
     }
   }
 
-  private func select(_ ids: Set<StrokeID>) { selected = ids; if let onSelection { onSelection(ids) } else { model?.selection = ids } }
-  private func remove(_ ids: Set<StrokeID>) { if let onRemove { onRemove(ids) } else { model?.remove(ids) } }
-  private func restore(_ ids: Set<StrokeID>) { if let onRestore { onRestore(ids) } else { model?.restore(ids) } }
+  private func select(_ ids: Set<StrokeID>) { selected = ids; model?.selection = ids }
 
   private var excludedFromPicking: Set<StrokeID> {
     tool == .restore ? Set(program?.strokes.map(\.id) ?? []).subtracting(removed) : removed
@@ -230,15 +222,15 @@ package final class PortraitLineEditorNSView: NSView {
       event.charactersIgnoringModifiers?.lowercased() == "z", editingEnabled else {
       return super.performKeyEquivalent(with: event)
     }
-    if event.modifierFlags.contains(.shift) { if let onRedo { onRedo() } else { model?.redo() } }
-    else { if let onUndo { onUndo() } else { model?.undo() } }
+    if event.modifierFlags.contains(.shift) { model?.redo() }
+    else { model?.undo() }
     return true
   }
   package override func keyDown(with event: NSEvent) {
     guard editingEnabled else { super.keyDown(with: event); return }
     if event.keyCode == 53 { cancelGesture(); select([]); needsDisplay = true }
     else if [51,117].contains(event.keyCode), event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
-      remove(selected)
+      model?.remove(selected)
     } else { super.keyDown(with: event) }
   }
 }

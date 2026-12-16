@@ -1,12 +1,10 @@
 import AppKit
 import SwiftUI
-import PlotterModel
 import PlotterRuntime
-import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 
-/// The single authoring journey: explore a source, prune, rank, fit, and repeat.
+/// Photo authoring and recovery of work from the earlier Flow portfolio.
 package struct PortraitAuthoringView: View {
   @Bindable package var model: PortraitAuthoringModel
   @Bindable package var camera: PortraitStudioModel
@@ -17,15 +15,16 @@ package struct PortraitAuthoringView: View {
   private let showsSidebar: Bool
   package var photoSelected: (PhotoRef?) -> Void = { _ in }
   @State private var showingCamera = false
+  @State private var openingArchiveDrawing = false
   @Environment(\.drawingPresentationPolicy) private var presentationPolicy
   @State private var message: String?
-  package var savedPopulationDrawing: (PhotoRef, DrawingRef) -> Void = { _, _ in }
+  package var openSavedDrawing: (PhotoRef?, DrawingRef) -> Void = { _, _ in }
 
   package init(model: PortraitAuthoringModel, camera: PortraitStudioModel,
     selectCamera: @escaping () async -> String? = { nil }, handoffTitle: String = "Export Drawing",
     handoff: ((Drawing) async -> String?)? = nil, embedded: Bool = false, showsSidebar: Bool = true, photoSelected: @escaping (PhotoRef?) -> Void = { _ in },
-    savedPopulationDrawing: @escaping (PhotoRef, DrawingRef) -> Void = { _, _ in }) {
-    self.savedPopulationDrawing = savedPopulationDrawing
+    openSavedDrawing: @escaping (PhotoRef?, DrawingRef) -> Void = { _, _ in }) {
+    self.openSavedDrawing = openSavedDrawing
     self.model = model; self.camera = camera; self.selectCamera = selectCamera
     self.handoffTitle = handoffTitle; self.handoff = handoff
     self.photoSelected = photoSelected; self.embedded = embedded; self.showsSidebar = showsSidebar
@@ -40,23 +39,21 @@ package struct PortraitAuthoringView: View {
       }
       Divider()
       if showsSidebar {
-        GeometryReader { geometry in
-          HSplitView {
-            PortraitAuthoringSidebar(model: model, photoSelected: { photoSelected($0) })
-              .frame(minWidth: 280, idealWidth: 340, maxWidth: min(480, max(340, geometry.size.width - 720)))
-            drawingStages
-          }
+        HSplitView {
+          PortraitAuthoringSidebar(model: model, photoSelected: { photoSelected($0) },
+            retainedSelected: { photo, entry in openSavedDrawing(photo, entry.reference) })
+            .frame(minWidth: 240, idealWidth: 260, maxWidth: 310)
+          drawingStages
         }
       } else { drawingStages }
       Divider()
       HStack {
         if model.isBusy { ProgressView().controlSize(.small) }
-        Text(model.stage == .explore && model.error == nil && !model.isBusy && !model.needsRecovery ? (model.population.selectedID == nil ? "Crop settings are applied when you generate." : "Generation and judgments saved") : model.autosaveStatus).font(.caption).foregroundStyle(model.error == nil ? .secondary : .primary)
+        Text(status).font(.caption).foregroundStyle(model.error == nil ? .secondary : .primary)
           .textSelection(.enabled).lineLimit(2)
         Spacer()
         if model.needsRecovery { Button("Recover autosave") { Task { await model.recoverAutosave() } }.disabled(model.isBusy) }
         if model.isBusy && (model.stage != .explore || model.population.working != nil) { Button("Cancel") { model.cancel() }.keyboardShortcut(.escape, modifiers: presentationPolicy.modalUnavailableReason == nil ? [] : [.command]) }
-        if model.stage != .explore { Text(model.directory.lastPathComponent).font(.caption).foregroundStyle(.secondary).help(model.directory.path) }
       }.padding(8)
     }
     .accessibilityElement(children: .contain)
@@ -78,6 +75,15 @@ package struct PortraitAuthoringView: View {
     }
   }
 
+  private var status: String {
+    if model.isBusy || model.needsRecovery || model.error != nil { return model.autosaveStatus }
+    if openingArchiveDrawing { return "Opening archived drawing…" }
+    if model.stage != .explore { return "Open a drawing to edit a copy in the Library." }
+    return model.population.selectedID == nil
+      ? "Crop settings are applied when you generate."
+      : "Session recorded in Evolution history. Use Save to keep a drawing."
+  }
+
   private var acquisitionBar: some View {
     HStack(spacing: 10) {
       Text("Drawing").font(.title2.weight(.semibold))
@@ -86,242 +92,73 @@ package struct PortraitAuthoringView: View {
         .accessibilityIdentifier("flowAuthoring.openCamera")
       Spacer()
 
-      Button(handoffTitle, systemImage: "square.and.arrow.up") {
-        Task {
-          do {
-            if let handoff { message = await handoff(try await model.retainedDrawing()) }
-            else if permitModal(), let url = await PortraitAuthoringFiles.exportDrawing() { try await model.exportDrawing(to: url) }
-          } catch { message = error.localizedDescription }
-        }
-      }.disabled(model.stage == .explore || model.candidate == nil || model.program?.strokes.count == model.removedIndices.count)
-        .accessibilityIdentifier("flowAuthoring.exportDrawing")
+      if model.stage == .history, model.sendUnavailableReason == nil {
+        Button(handoffTitle, systemImage: "square.and.arrow.up") {
+          Task {
+            do {
+              if let handoff { message = await handoff(try await model.retainedDrawing()) }
+              else if permitModal(), let url = await PortraitAuthoringFiles.exportDrawing() { try await model.exportDrawing(to: url) }
+            } catch { message = error.localizedDescription }
+          }
+        }.accessibilityIdentifier("flowAuthoring.exportDrawing")
+      }
     }.disabled(model.isBusy || model.needsRecovery).controlSize(.regular)
   }
 
   private var drawingStages: some View {
     VStack(alignment: .leading, spacing: 12) {
       if model.stage == .explore {
-        PopulationView(model: model, workspace: model.population, showDrawing: savedPopulationDrawing)
+        PopulationView(model: model, workspace: model.population) { photo, drawing in
+          openSavedDrawing(photo, drawing)
+        }
       } else {
         HStack {
-          Button("Crop & draw", systemImage: "crop") {
-            model.setupPhotoCrop()
-            model.stage = .explore
+          Text("Flow archive").font(.title2.bold())
+          if let source = model.selectedSource {
+            Text(model.photoName(source) + " · " + model.currentBranch)
+              .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
           }
           Spacer()
-          Picker("Saved work", selection: $model.stage) {
-            ForEach(PortraitAuthoringModel.Stage.allCases.filter { $0 != .explore }, id: \.self) { Text($0.rawValue).tag($0) }
-          }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 420)
-        }.disabled(model.isBusy || model.needsRecovery)
-        FlowAuthoringTrainingFeedback(model: model)
-        switch model.stage {
-        case .history: history
-        case .prune: pruning
-        case .rank:
-          rankings.task(id: model.isBusy ? nil : model.presentation?.id) {
-            guard !model.isBusy else { return }
-            await model.mountedFlowRanking()
+          Button("Crop & draw", systemImage: "crop") {
+            model.population.setup(model.committedAnalysisOptions)
+            model.stage = .explore
+          }.accessibilityIdentifier("flowArchive.crop")
+        }
+        if model.roundCandidates.isEmpty {
+          ContentUnavailableView("No archived drawings", systemImage: "photo.on.rectangle")
+        } else {
+          ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 216), spacing: 12)], spacing: 12) {
+              ForEach(model.roundCandidates) { candidate in
+                FlowExplorationCandidateCard(model: model, candidate: candidate) {
+                  guard !openingArchiveDrawing else { return }
+                  openingArchiveDrawing = true
+                  let presentation = model.photoPresentationRevision
+                  Task {
+                    defer { openingArchiveDrawing = false }
+                    guard presentation == model.photoPresentationRevision else { return }
+                    do {
+                      if let (photo, drawing) = try await model.openArchivedDrawing(candidate) {
+                        openSavedDrawing(photo, drawing)
+                      }
+                    } catch is CancellationError { }
+                    catch { message = error.localizedDescription }
+                  }
+                }
+              }
+            }.padding(2)
           }
-        case .fit: fitting
-        case .explore: EmptyView()
         }
       }
-    }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .disabled(model.stage != .explore && (model.isBusy || model.needsRecovery || openingArchiveDrawing))
+    .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
   private func permitModal() -> Bool {
     if let reason = presentationPolicy.modalUnavailableReason { message = reason; return false }
     return true
   }
-
-  private var history: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      HStack {
-        Text(model.currentBranch).font(.title3.weight(.semibold))
-        Spacer()
-        Button("Compare this set") {
-          if let round = model.round { Task { await model.presentRanking(scope: .round(round.id), count: 2) } }
-        }.disabled(model.roundCandidates.count < 2 || model.isBusy || model.needsRecovery)
-      }
-      ScrollView {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
-          ForEach(model.roundCandidates) { candidate in
-            FlowExplorationCandidateCard(model: model, candidate: candidate)
-          }
-        }.padding(2)
-      }
-    }
-  }
-
-  private var pruning: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      if let program = model.program {
-        Text((model.candidate.map(model.drawingName) ?? "Drawing") + " · " + model.currentBranch)
-          .font(.callout).foregroundStyle(.secondary).lineLimit(1)
-        HStack {
-          Picker("Tool", selection: $model.tool) { ForEach(PortraitLineEditModel.Tool.pruningTools, id: \.self) { Text($0.rawValue).tag($0) } }
-            .pickerStyle(.segmented).frame(width: 320)
-          Button("Delete Selected") { Task { await model.edit(.remove, ids: model.selection) } }.disabled(model.selection.isEmpty)
-          Button("Undo") { Task { await model.edit(.undo) } }.disabled(model.prune?.undoOperationIDs.isEmpty != false)
-          Button("Redo") { Task { await model.edit(.redo) } }.disabled(model.prune?.redoOperationIDs.isEmpty != false)
-        }.disabled(!model.canEdit)
-        if let reason = model.editingUnavailableReason {
-          HStack {
-            Text(reason).font(.callout).foregroundStyle(.secondary)
-            if model.showsOriginal || model.showsPhoto { Button("Return to editing") { model.returnToEditing() } }
-          }
-        }
-        HStack {
-          Toggle("Original", isOn: $model.showsOriginal).toggleStyle(.button)
-          Toggle("Photo", isOn: $model.showsPhoto).toggleStyle(.button)
-          Slider(value: $model.zoom, in: 1...4).frame(width: 100)
-          Button("Fit") { model.zoom = 1 }
-          Text("\(program.strokes.count - model.removedIndices.count) kept · \(model.removedIndices.count) removed").font(.caption)
-          Spacer()
-          Button("Finish pruning") { Task { await model.edit(.completeTarget) } }
-            .disabled(model.isBusy || model.needsRecovery || model.prune?.action == .completeTarget)
-            .help("Declare the current kept/removed mask as the intended training target. All edits are already autosaved.")
-            .accessibilityIdentifier("flowAuthoring.finishPruning")
-        }
-        if model.prune?.action == .completeTarget {
-          HStack {
-            Text("Complete target saved.").font(.caption).foregroundStyle(.secondary)
-            Button("Revisions") { if let candidate = model.candidate { Task { await model.presentRanking(scope: .candidate(candidate.id), count: 2) } } }
-            Button("Train artist") { model.stage = .fit }
-          }
-        }
-        GeometryReader { proxy in
-          if model.showsPhoto { PortraitAuthoringImage(data: model.sourceData, identity: model.selectedSource?.image.sha256 ?? "no-source").frame(maxWidth: .infinity, maxHeight: .infinity) }
-          else {
-            ScrollView([.horizontal, .vertical]) {
-              PortraitAuthoringCanvas(model: model, program: program)
-                .frame(width: max(100, proxy.size.width * model.zoom), height: max(100, proxy.size.height * model.zoom))
-            }
-          }
-        }
-      } else {
-        ContentUnavailableView("Choose a drawing", systemImage: "cursorarrow", description: Text(model.candidateLoadError ?? "Choose a result from an exploration round to remove or restore whole lines."))
-        if model.candidateLoadError != nil { Button("Retry drawing load") { Task { await model.retryCandidateLoad() } }.disabled(model.isBusy || model.needsRecovery) }
-      }
-    }
-  }
-
-  private var rankings: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Text("Rank by artistic preference").font(.title3.weight(.semibold))
-      Text("Compare two drawings with one click, or set ranks below. Equal ranks are ties; unranked drawings supply no preference.").foregroundStyle(.secondary)
-      PortraitAdaptiveRow {
-        Text("Compare pair:").font(.caption).foregroundStyle(.secondary)
-        Button("This set") { if let round = model.round { Task { await model.presentRanking(scope: .round(round.id), count: 2) } } }.disabled(model.round == nil)
-        Button("Revisions") { if let candidate = model.candidate { Task { await model.presentRanking(scope: .candidate(candidate.id), count: 2) } } }.disabled(model.candidate == nil)
-        Button("This photo") { if let source = model.selectedSource { Task { await model.presentRanking(scope: .source(source.id), count: 2) } } }.disabled(model.selectedSource == nil)
-        Button("Across photos") { Task { await model.presentRanking(scope: .portfolio, count: 2) } }
-        Button("Next pair") { if let presentation = model.presentation { Task { await model.presentRanking(scope: presentation.scope, count: 2) } } }.disabled(model.presentation == nil)
-      }.disabled(model.isBusy || model.needsRecovery)
-      PortraitAdaptiveRow {
-        Menu("Rank a full set") {
-          Button("All drawings in this set") { Task { await model.rankCurrentSet() } }.disabled(model.round == nil)
-          Button("Random drawings from this photo") { if let source = model.selectedSource { Task { await model.presentRanking(scope: .source(source.id)) } } }.disabled(model.selectedSource == nil)
-          Button("Random drawings from portfolio") { Task { await model.presentRanking(scope: .portfolio) } }
-        }
-        if !(model.document?.presentations.isEmpty ?? true) {
-          Menu("Previous comparisons") {
-            ForEach((model.document?.presentations ?? []).reversed()) { presentation in
-              Button(presentation.createdAt.formatted(date: .abbreviated, time: .shortened) + " · \(presentation.items.count) drawings") {
-                Task { await model.selectPresentation(presentation.id) }
-              }
-            }
-          }
-        }
-        if model.presentation?.items.count == 2 {
-          Button("Equal preference") { Task { await model.compare(preferred: nil) } }
-        }
-        Button("Neither / none worth keeping") { Task { await model.declineRanking(neither: true) } }.disabled(model.presentation == nil)
-        Button("Skip") { Task { await model.declineRanking(neither: false) } }.disabled(model.presentation == nil)
-      }.disabled(model.isBusy || model.needsRecovery)
-      ScrollView {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
-          ForEach(model.presentation?.items ?? []) { item in
-            VStack(spacing: 8) {
-              PortraitAuthoringImage(data: model.rankingPreviews[item.id], identity: model.rankingPreviewIdentity(item)).frame(height: 240)
-              if model.presentation?.items.count == 2 {
-                Button("Prefer this drawing") { Task { await model.compare(preferred: item.id) } }
-                  .buttonStyle(.borderedProminent).disabled(model.isBusy || model.needsRecovery)
-              }
-              Picker("Rank", selection: Binding(get: { model.ranks[item.id] ?? 0 }, set: { rank in Task { await model.rank(item: item.id, position: rank) } })) {
-                Text("Unranked").tag(0)
-                ForEach(1...max(1, model.presentation?.items.count ?? 1), id: \.self) { Text("\($0)").tag($0) }
-              }.disabled(model.isBusy || model.needsRecovery)
-              Text(item.revisionID == nil ? "Generated drawing" : "Pruned revision · \(item.removedIndices.count) removed")
-                .font(.caption).foregroundStyle(.secondary)
-            }.padding(10).background(.background, in: RoundedRectangle(cornerRadius: 8))
-          }
-        }
-      }
-    }
-  }
-
-  private var fitting: some View {
-    ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
-        Text("Review earlier training").font(.title3.weight(.semibold))
-        Text("Analyze earlier Flow choices and line deletions. These checkpoints describe the historical Flow sets. The population uses judgments on its own strokes.")
-          .foregroundStyle(.secondary)
-        HStack {
-          Button("Fit portfolio") { Task { await model.fit() } }.buttonStyle(.borderedProminent)
-            .disabled(model.isBusy || model.needsRecovery || model.trainingProgress?.canAttemptFit != true)
-            .accessibilityIdentifier("flowAuthoring.fit")
-          Button("Deactivate checkpoint") { Task { await model.activate(nil) } }
-            .disabled(model.isBusy || model.needsRecovery || model.document?.activeFitID == nil)
-          Text(model.activeCheckpoint == nil ? "No active checkpoint" : "Active: " + [model.activeCheckpoint?.ranker == nil ? nil : "preference", model.activeCheckpoint?.deleter == nil ? nil : "deletion"].compactMap { $0 }.joined(separator: " + ") + (model.activeCheckpoint?.isExperimental == true ? " · experimental" : "")).font(.caption).foregroundStyle(.secondary)
-        }
-        if let issue = model.activeModelIssue { Text(issue).font(.callout).foregroundStyle(.orange).textSelection(.enabled) }
-        if let progress = model.trainingProgress {
-          Text("\(progress.feedbackPhotoCount) photos with feedback · \(progress.feedbackGroupCount) source groups · \(progress.choiceComparisonCount) choice comparisons · \(progress.rankingComparisonCount) explicit comparisons · \(progress.removeLabelCount) remove / \(progress.keepLabelCount) keep labels")
-            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-        if let summary = model.reportSummary { Text(summary).font(.callout).textSelection(.enabled) }
-        if let report = model.fitReport {
-          Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 6) {
-            GridRow { Text("Model"); Text("Training loss"); Text("Holdout loss"); Text("Baseline loss"); Text("Train / holdout observations") }
-            reportRow("Parameter preference", report.ranker)
-            reportRow("Line deletion", report.deleter)
-          }.font(.caption).padding(10).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
-          Text("Deletion labels · training: \(coverage(report.deleter.trainingRemoveCount)) remove / \(coverage(report.deleter.trainingKeepCount)) keep · holdout: \(coverage(report.deleter.holdoutRemoveCount)) remove / \(coverage(report.deleter.holdoutKeepCount)) keep")
-            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-          Text("Deletion at deployment threshold · precision \(metric(report.deleter.deploymentPrecision)) · recall \(metric(report.deleter.deploymentRecall)) · correction rate \(metric(report.deleter.deploymentCorrectionRate)) · keep-all baseline \(metric(report.deleter.keepAllCorrectionRate))")
-            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-        ForEach((model.document?.fits ?? []).reversed()) { fit in
-          HStack {
-            VStack(alignment: .leading) {
-              Text(fit.createdAt.formatted(date: .abbreviated, time: .shortened))
-              Text("Checkpoint \(fit.id.uuidString.prefix(8))").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Results") { Task { await model.showReport(fit.id) } }
-            Button(model.document?.activeFitID == fit.id ? "Active" : "Activate") { Task { await model.activate(fit.id) } }
-              .disabled(model.document?.activeFitID == fit.id || !fit.hasCheckpoint)
-          }.padding(10).background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
-        }.disabled(model.isBusy || model.needsRecovery)
-        Text("Subject and session identities define source groups for held-out evaluation. Rankings train artistic preference. Remove/restore corrections train line decisions. Finish pruning declares a complete selection target. Fitting results report held-out evidence separately from training fit.")
-          .font(.caption).foregroundStyle(.secondary)
-      }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-  }
-  private func reportRow(_ title: String, _ report: FlowArtistHeadReport) -> some View {
-    GridRow {
-      VStack(alignment: .leading) { Text(title).bold(); Text(report.status).foregroundStyle(.secondary).lineLimit(3) }
-      Text(metric(report.trainingLoss)); Text(metric(report.holdoutLoss)); Text(metric(report.baselineLoss))
-      VStack(alignment: .leading) {
-        Text("\(report.trainingCount) train / \(report.holdoutCount) test")
-        Text("\(report.trainingGroupCount) train groups / \(report.holdoutGroupCount) test groups").foregroundStyle(.secondary)
-      }
-    }
-  }
-  private func coverage(_ value: Int?) -> String { value.map(String.init) ?? "Unavailable" }
-  private func metric(_ value: Double?) -> String { value.map { String(format: "%.4f", $0) } ?? "Unavailable" }
-
 }
 
 package struct PortraitAuthoringImage: View {
@@ -348,24 +185,5 @@ package struct PortraitAuthoringImage: View {
       guard !Task.isCancelled else { return }
       image = decoded; loadedRequest = captured
     }
-  }
-}
-
-private struct PortraitAuthoringCanvas: NSViewRepresentable {
-  let model: PortraitAuthoringModel
-  let program: DrawingProgram
-  func makeNSView(context: Context) -> PortraitLineEditorNSView { PortraitLineEditorNSView() }
-  func updateNSView(_ view: PortraitLineEditorNSView, context: Context) {
-    view.model = nil; view.program = program
-    view.removed = model.showsOriginal ? [] : model.removedIDs
-    view.selected = model.selection
-    view.editingEnabled = model.canEdit
-    view.tool = model.tool
-    view.onSelection = { model.selection = $0 }
-    view.onRemove = { ids in Task { await model.edit(.remove, ids: ids) } }
-    view.onRestore = { ids in Task { await model.edit(.restore, ids: ids) } }
-    view.onUndo = { Task { await model.edit(.undo) } }
-    view.onRedo = { Task { await model.edit(.redo) } }
-    view.needsDisplay = true
   }
 }

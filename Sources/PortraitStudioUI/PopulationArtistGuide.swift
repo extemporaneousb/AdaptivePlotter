@@ -2,61 +2,94 @@ import PortraitArtists
 import SwiftUI
 
 struct PopulationArtistGuideButton: View {
-  let study: PopulationStudy
-  var visibilityChanged: (Bool) -> Void = { _ in }
+  let model: PortraitAuthoringModel
   @State private var presented = false
 
   var body: some View {
-    Button("Artists", systemImage: "book") { visibilityChanged(true); presented = true }
-      .help("See how the artists draw and which studies use them.")
-      .accessibilityIdentifier("population.artists")
-      .onDisappear { if presented { visibilityChanged(false) } }
-      .sheet(isPresented: $presented, onDismiss: { visibilityChanged(false) }) { PopulationArtistGuide(study: study) }
+    Button("Artists", systemImage: "paintbrush") {
+      model.population.pause()
+      model.population.guidePresented = true
+      presented = true
+    }
+    .help("Choose a mark source and a study that uses it.")
+    .accessibilityIdentifier("population.artists")
+    .onDisappear { if presented { model.population.guidePresented = false } }
+    .sheet(isPresented: $presented, onDismiss: { model.population.guidePresented = false }) {
+      PopulationArtistGuide(model: model)
+    }
+  }
+}
+
+extension PortraitAuthoringModel {
+  /// Changing the study returns to setup. It must never relabel a stored search,
+  /// cast a vote, run an external model or generate without an explicit action.
+  @discardableResult
+  func setUpStudy(_ study: PopulationStudy, using artist: PopulationArtist) -> Bool {
+    guard stage == .explore, acceptsChanges, !isBusy, !needsRecovery, currentPhotoRef != nil,
+      artist.studies.contains(study), PopulationArtist.catalog.contains(artist) else { return false }
+    newPopulation()
+    population.study = study
+    return true
   }
 }
 
 struct PopulationArtistGuide: View {
   @Environment(\.dismiss) private var dismiss
-  let study: PopulationStudy
-  @State private var allArtists = false
-
-  private var artists: [PopulationArtist] {
-    PopulationArtist.catalog.filter { allArtists || $0.studies.contains(study) }
-  }
+  let model: PortraitAuthoringModel
+  @State private var artist: PopulationArtist = .flow
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text("Artist guide").font(.title2.bold())
+        Text("Population artists").font(.title2.bold())
         Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
       }
-      Picker("Scope", selection: $allArtists) {
-        Text(study.title).tag(false)
-        Text("All artists").tag(true)
-      }.labelsHidden().pickerStyle(.segmented)
-      if !allArtists {
-        Text(study.setupDescription).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }
-      ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          ForEach(artists) { artist in
-            Divider()
-            VStack(alignment: .leading, spacing: 6) {
-              HStack {
-                Text(artist.title).font(.headline)
-                Spacer()
-                Text(artist.input.rawValue).foregroundStyle(.secondary)
-              }
-              Text(artist.method).fixedSize(horizontal: false, vertical: true)
-              Text("\(artist.availability)  ·  \(artist.requirements)")
-                .font(.callout).foregroundStyle(.secondary)
-            }.textSelection(.enabled)
-          }
+      Text("Choose a source of strokes, then choose a study to combine it with other sources.")
+        .foregroundStyle(.secondary)
+      HStack(alignment: .top, spacing: 18) {
+        List(PopulationArtist.catalog, id: \.self, selection: Binding<PopulationArtist?>(
+          get: { artist }, set: { if let selection = $0 { artist = selection } })) { item in
+          Text(item.title).padding(.vertical, 3)
+            .accessibilityIdentifier("population.artist.\(item.id)")
         }
-      }.id(allArtists)
+        .listStyle(.inset).frame(width: 190)
+        VStack(alignment: .leading, spacing: 10) {
+          Text(artist.title).font(.title3.bold())
+          Text(artist.method).fixedSize(horizontal: false, vertical: true)
+          Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+            GridRow { Text("Role").foregroundStyle(.secondary); Text(artist.roleDescription) }
+            GridRow { Text("Input").foregroundStyle(.secondary); Text(artist.input.rawValue) }
+            GridRow { Text("Runtime").foregroundStyle(.secondary); Text(artist.requirements) }
+          }.font(.callout)
+          Divider()
+          Text("Set up a study").font(.headline)
+          ScrollView {
+            VStack(alignment: .leading, spacing: 5) {
+              ForEach(artist.studies, id: \.self) { study in
+                Button {
+                  if model.setUpStudy(study, using: artist) { dismiss() }
+                } label: {
+                  HStack {
+                    Text(study.title)
+                    if study.paired { Text("Face required").font(.caption).foregroundStyle(.secondary) }
+                    Spacer()
+                    if study == model.population.study { Text("Current").font(.caption).foregroundStyle(.secondary) }
+                    Image(systemName: "chevron.right").font(.caption)
+                  }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .help(study.setupDescription)
+                .accessibilityIdentifier("population.artist.study.\(study.rawValue)")
+              }
+            }.padding(2)
+          }.id(artist)
+          Text("Returns to the crop. Choose Generate population when ready.")
+            .font(.callout).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
     }
-    .padding(22).frame(width: 520, height: 540)
+    .padding(20).frame(width: 660, height: 550)
     .accessibilityIdentifier("population.artistGuide")
   }
 }

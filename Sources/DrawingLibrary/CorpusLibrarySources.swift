@@ -40,6 +40,15 @@ extension DrawingLibrary {
       if let sourceInput, sourceInput != drawingInput { throw CorpusError.invalid("Drawing and request input differ.") }
       sourceInput = drawingInput
     }
+    if let draft = capture.draftInput {
+      guard drawing == nil, let source = capture.source, let photo = try availableCorpusPhoto(source),
+        draft.reference == sourceInput, draft.photo.reference == source else {
+        throw CorpusError.invalid("The draft crop does not belong to this photo and invocation.")
+      }
+      let (custody, proof) = try corpusPhotoCustody(photo, input: nil, expected: expected, captured: capture.inputBytes)
+      return (custody, CorpusSourceProof(photo: proof.photo, input: .init(draft.record.originalJSON),
+        draftReference: draft.reference))
+    }
     if let sourceInput, let input = try availableCorpusInput(sourceInput) {
       if let encoded = geometry?.encodedSourceToInput, encoded != input.record.sourceToInput {
         throw CorpusError.invalid("Prepared crop and the exact input transform differ.")
@@ -67,7 +76,7 @@ extension DrawingLibrary {
   }
 
   private func corpusPhotoCustody(_ photo: FrozenPhotoRecord, input: FrozenImageInputRecord?, expected: ExchangeDigest?,
-    captured: Data?) throws -> (CorpusInputCustody, CorpusSourceProof?) {
+    captured: Data?) throws -> (CorpusInputCustody, CorpusSourceProof) {
     let original = photo.record.original.object
     guard expected == nil || expected == original, captured.map(ExchangeDigest.hash).map({ $0 == original }) ?? true else {
       throw CorpusError.invalid("Supplied source bytes do not match the verified Photo original.")

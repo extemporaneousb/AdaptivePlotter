@@ -1843,8 +1843,18 @@ are **Photo Booth**, **Photos** and **Drawing**, with one **Send to Plotter**
 action. Imported and captured photos share the same framing and population
 workflow. Selecting an original in Drawing exposes crop controls, previous crops
 and background selection directly. A single pool of ordered, source-derived
-paths supports all current artists, controlled comparisons and descendants.
-Earlier drawings and judgments remain accessible with their original evidence.
+paths supports population artists, controlled comparisons and descendants.
+Existing drawings and judgments retain their original evidence. The sidebar
+counts saved Drawing revisions under the exact photo. Day disclosure is
+independent of photo selection. Evolution history lists resumable sessions.
+Automatic evolution can persist history but never creates a saved Drawing.
+Only an explicit member save does so. The Flow archive offers individual
+recovery of older candidates through the shared Drawing editor.
+
+Studio accepts Codex instructions on a blank field, a verified current crop or
+a retained variant. Previewing a draft makes no remote request and publishes
+no Drawing or photo variant. Each submission needs explicit approval. Saving a
+result from a new crop retains the exact input and Drawing together.
 
 Studio's Drawing Library also accepts source-free Stroke text. **Author Stroke**
 opens a draft in which the user can type, paste, or open a `.stroke` file.
@@ -1911,6 +1921,11 @@ its existing Drawing links. Continuing the study requires a separate generation
 from the saved crop. The ordinary drawing preflight applies the same machine
 and material policy to artwork from every producer. Nominal paper-space pen
 width remains optional.
+
+The following Flow authoring, pruning, ranking and fitting rules describe
+historical records and their retained implementation. The current Studio UI
+offers archive recovery and uses the ordinary Drawing editor. It does not
+offer historical training or collect new pruning targets and portfolio ranks.
 
 Earlier Flow authoring records keep their original storage semantics.
 A count/byte-bounded RAM hot tier

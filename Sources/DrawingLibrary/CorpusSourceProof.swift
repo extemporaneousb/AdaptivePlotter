@@ -6,6 +6,9 @@ import PortraitCore
 public struct CorpusSourceProof: Codable, Equatable, Sendable {
   public let photo: CorpusBlob
   public let input: CorpusBlob?
+  /// The private record pins a prepared crop even when the author discards
+  /// it. The Library owns only the photo until an explicit Drawing save.
+  public internal(set) var draftReference: ImageInputRef?
 
   func verify(photo reference: PhotoRef, input inputRef: ImageInputRef?,
     original: ExchangeDigest, geometry: ArtistImageGeometry?) throws {

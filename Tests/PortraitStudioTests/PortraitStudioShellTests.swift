@@ -88,8 +88,8 @@ struct PortraitStudioShellTests {
     _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
   }
 
-  @Test("Same-photo history ABA cannot revive an asynchronous generated handoff")
-  func generatedHandoffRejectsHistoryABA() async throws {
+  @Test("Same-photo history ABA cannot revive an asynchronous archive selection")
+  func archiveSelectionRejectsHistoryABA() async throws {
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
     let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(9), title: "Handoff lifetime fixture")
@@ -101,7 +101,7 @@ struct PortraitStudioShellTests {
     await model.browseCandidate(b); _ = try await model.retainedDrawing()
     await model.browseCandidate(a)
     let photo = model.currentPhotoRef, revision = model.prune?.id, options = model.committedAnalysisOptions
-    let selection = try #require(PortraitStudioGeneratedHandoffSelection(model: model))
+    let selection = try #require(FlowArchiveSelection(model: model))
     #expect(selection.isCurrent(in: model))
     let gate = StudioShellRenderGate(); await gate.arm()
     defer { Task { await gate.release() } }
@@ -119,7 +119,7 @@ struct PortraitStudioShellTests {
     #expect(!selection.isCurrent(in: model), "Restored exact refs do not restore the old user intent.")
     await gate.release()
     #expect(await handoff.value == false && activations == 0)
-    let current = try #require(PortraitStudioGeneratedHandoffSelection(model: model))
+    let current = try #require(FlowArchiveSelection(model: model))
     #expect(current.isCurrent(in: model))
     #expect(await model.shutdown())
   }
@@ -159,8 +159,9 @@ struct PortraitStudioShellTests {
     let delegate = PortraitStudioApplicationDelegate(); delegate.destinationRoot = directory.appendingPathComponent("fake-destination")
     var deliveries: [URL] = []
     delegate.openDestination = { deliveries.append($0) }
+    let transport = DrawingToolsTransport()
     let shell = PortraitStudioAuthoringWindow(authoring: model, acquisition: owner, library: library,
-      delegate: delegate)
+      delegate: delegate, codexTransport: transport)
     // Exercise the production countdown in an offscreen, active SwiftUI scene.
     let host = NSHostingController(rootView: shell.frame(width: 1280, height: 850)
       .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light)
@@ -187,6 +188,29 @@ struct PortraitStudioShellTests {
     #expect(!owner.cameraIsRunning && !owner.isCapturing && owner.selectedDeviceID == nil)
     #expect(model.population.rounds.isEmpty)
     try snapshot(host.view, name: "studio-production-crop.png")
+    for (action, close) in [
+      ("drawing.codex.author", "drawing.codex.cancel"),
+      ("drawing.library.stroke.author", "drawing.library.stroke.cancel"),
+      ("population.artists", "population.artist.study.styles")
+    ] {
+      try press(action, in: window)
+      try #require(await wait {
+        guard let sheet = window.attachedSheet else { return false }
+        return self.button(close, in: sheet)?.isAccessibilityEnabled() == true
+      }, "Unable to use \(action). \(diagnostic(window.attachedSheet ?? window))")
+      let sheet = try #require(window.attachedSheet)
+      if action == "drawing.codex.author" {
+        try #require(await wait { self.button("drawing.codex.generate", in: sheet)?.isAccessibilityEnabled() == false })
+      }
+      try snapshot(try #require(sheet.contentView), name: "studio-\(action).png")
+      try press(close, in: sheet)
+      try #require(await wait {
+        window.attachedSheet == nil && !model.population.guidePresented
+          && self.button(action, in: window)?.isAccessibilityEnabled() == true
+      })
+    }
+    #expect(await transport.requests.isEmpty && model.population.rounds.isEmpty)
+    #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
     try press("population.generate", in: window)
     try #require(await wait(timeout: .seconds(60)) {
       !model.isBusy && self.button("population.reject.0", in: window) != nil
@@ -460,7 +484,7 @@ struct PortraitStudioShellTests {
     _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
   }
 
-  @Test("AX-capable host: collapsing and reopening a generation never votes or recreates a child",
+  @Test("AX-capable host: date disclosure leaves the selected generation and its votes in evolution history",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func generationDisclosureAndRestoration() async throws {
     _ = NSApplication.shared
@@ -478,40 +502,42 @@ struct PortraitStudioShellTests {
     let child = try #require(model.population.selectedID)
     try #require(child != parent)
     let rounds = model.population.rounds
+    let photo = try #require(model.currentPhotoRef)
+    let date = try #require(try await library.photoEntries([photo]).first?.sortDate)
+    let day = Calendar.current.startOfDay(for: date)
+    let suite = UUID().uuidString
+    let settings = try #require(UserDefaults(suiteName: suite))
+    defer { settings.removePersistentDomain(forName: suite) }
     let host = NSHostingController(rootView: PortraitAuthoringView(model: model, camera: owner, embedded: true)
+      .defaultAppStorage(settings)
       .frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850),
       styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua)
     window.contentViewController = host; window.orderFront(nil)
     defer { window.orderOut(nil); window.contentViewController = nil; window.close() }
-    let first = "flowAuthoring.population." + parent.uuidString
-    let next = "flowAuthoring.population." + child.uuidString
-    let disclosure = "flowAuthoring.disclosure.population." + parent.uuidString
-    try #require(await wait { self.button("flowAuthoring.expandAll", in: window) != nil }, "\(diagnostic(window))")
-    try sendKey(window, keyCode: 4, characters: "h", modifiers: [.command, .option])
-    // A selected generation must not disclose its closed photo implicitly.
-    try press("flowAuthoring.expandAll", in: window)
-    try #require(await wait { self.button(next, in: window) != nil })
-    try snapshot(host.view, name: "studio-generation-tree.png")
+    let photoID = "flowAuthoring.photo." + photo.issuer.uuidString + "." + photo.revision.uuidString + "." + photo.digest.description
+    let disclosure = "flowAuthoring.day." + String(Int(day.timeIntervalSince1970))
+    try #require(await wait { self.button(photoID, in: window) != nil }, "\(diagnostic(window))")
+    #expect(HostedAccessibility.tree(window).contains { $0.accessibilityIdentifier() == "population.history" })
     try press(disclosure, in: window)
-    try #require(await wait { self.button(first, in: window) != nil && self.button(next, in: window) == nil })
+    try #require(await wait { self.button(photoID, in: window) == nil })
     #expect(model.population.selectedID == child)
-    try snapshot(host.view, name: "studio-generation-collapsed.png")
-    try press(first, in: window)
-    try #require(await wait { model.population.selectedID == parent && !model.isBusy })
-    #expect(model.population.review?.events == review.events)
-    #expect(button(next, in: window) == nil)
+    try snapshot(host.view, name: "studio-date-collapsed.png")
     try press(disclosure, in: window)
-    try #require(await wait { self.button(next, in: window)?.isAccessibilityEnabled() == true })
-    try press(next, in: window)
-    try #require(await wait { model.population.selectedID == child && !model.isBusy })
-    #expect(model.population.rounds == rounds && model.population.review?.events.isEmpty == true)
+    try #require(await wait { self.button(photoID, in: window) != nil })
+    #expect(button("flowAuthoring.population." + parent.uuidString, in: window) == nil)
+    #expect(button("flowAuthoring.population." + child.uuidString, in: window) == nil)
+    try snapshot(host.view, name: "studio-date-expanded.png")
     try press("flowAuthoring.collapseAll", in: window)
-    try #require(await wait { self.button(first, in: window) == nil && self.button(next, in: window) == nil })
-    #expect(model.population.selectedID == child)
+    try #require(await wait { self.button(photoID, in: window) == nil })
+    try #require(await model.openPopulation(parent, photo: photo))
+    #expect(model.population.review?.events == review.events)
+    try #require(await model.openPopulation(child, photo: photo))
+    #expect(model.population.rounds == rounds && model.population.review?.events.isEmpty == true)
+    #expect(button(photoID, in: window) == nil)
     try press("flowAuthoring.expandAll", in: window)
-    try #require(await wait { self.button(next, in: window) != nil })
+    try #require(await wait { self.button(photoID, in: window) != nil })
     try press("population.crop", in: window)
     try #require(await wait { self.button("population.generate", in: window) != nil })
     #expect(model.population.selectedID == nil && model.population.rounds == rounds)
@@ -519,39 +545,60 @@ struct PortraitStudioShellTests {
     _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
   }
 
-  @Test("Owned-window dispatch selects, deletes, undoes and redoes a generated Flow stroke")
+  @Test("An archived Flow drawing opens without a vote and supports select, delete, undo and redo in the common editor")
   func generatedPruningWindowDispatch() async throws {
     _ = NSApplication.shared
     let directory = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: directory) }
-    let library = DrawingLibrary(directoryURL: directory), owner = PortraitStudioModel(library: DrawingLibrary(directoryURL: directory.appendingPathComponent("camera")))
+    let library = DrawingLibrary(directoryURL: directory)
     let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture, render: FlowAuthoringFixture.render)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(8), title: "Native Flow pruning fixture")
     model.count = 3; await model.generate(refining: false)
-    await model.browseCandidate(try #require(model.roundCandidates.first?.id), prune: true)
+    let photo = try #require(model.currentPhotoRef)
+    let candidate = try #require(model.roundCandidates.first)
+    await model.selectRound(candidate.roundID)
+    #expect(try await library.drawings().entries.isEmpty)
+    let (openedPhoto, reference) = try #require(try await model.openArchivedDrawing(candidate))
+    // The synthetic raster has no recorded source transform. Opening the
+    // retained Drawing must not fabricate a Photo link from its parent set.
+    #expect(openedPhoto == nil && model.document?.choices.isEmpty == true)
+    #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
+    let savedCandidate = try #require(model.roundCandidates.first(where: { $0.id == candidate.id }))
+    let repeated = try #require(try await model.openArchivedDrawing(savedCandidate))
+    #expect(repeated.1 == reference)
+    #expect(try await library.drawings().entries.map(\.reference) == [reference])
     let original = try #require(model.program)
-    let host = NSHostingController(rootView: PortraitAuthoringView(model: model, camera: owner, embedded: true).frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
+    let collection = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel(sketches: collection)
+    await browser.select(reference).value
+    let editor = try #require(browser.beginEdit())
+    let host = NSHostingController(rootView: DrawingMembershipEditor(model: editor, completion: {}, cancel: {})
+      .frame(width: 1280, height: 850).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 1280, height: 850), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua); window.contentViewController = host; window.orderFront(nil)
     defer { window.orderOut(nil); window.contentViewController = nil; window.close() }
     try #require(await wait { self.views(host.view).compactMap { $0 as? PortraitLineEditorNSView }.first?.editingEnabled == true })
     let canvas = try #require(views(host.view).compactMap { $0 as? PortraitLineEditorNSView }.first)
-    model.tool = .lasso
+    editor.tool = .lasso
     try #require(await wait { canvas.tool == .lasso })
     let hit = try clickLine(canvas, through: window)
-    try #require(await wait { model.selection == [hit] && canvas.selected == [hit] })
+    try #require(await wait { editor.selection == [hit] && canvas.selected == [hit] })
     try snapshot(host.view, name: "generated-flow-selected.png")
     try sendKey(window, keyCode: 51, characters: "\u{7f}")
-    try #require(await wait { !model.isBusy && model.removedIDs == [hit] && canvas.editingEnabled && canvas.removed == [hit] })
+    try #require(await wait { !editor.isBusy && editor.removed == [hit] && canvas.editingEnabled && canvas.removed == [hit] })
     try snapshot(host.view, name: "generated-flow-deleted.png")
     try sendKey(window, keyCode: 6, characters: "z", modifiers: .command)
-    try #require(await wait { !model.isBusy && model.removedIDs.isEmpty && canvas.editingEnabled && canvas.removed.isEmpty })
+    try #require(await wait { !editor.isBusy && editor.removed.isEmpty && canvas.editingEnabled && canvas.removed.isEmpty })
     try sendKey(window, keyCode: 6, characters: "z", modifiers: [.command, .shift])
-    try #require(await wait { !model.isBusy && model.removedIDs == [hit] && canvas.editingEnabled && canvas.removed == [hit] })
-    let sent = try await model.retainedDrawing()
+    try #require(await wait { !editor.isBusy && editor.removed == [hit] && canvas.editingEnabled && canvas.removed == [hit] })
+    try #require(await editor.save())
+    let sent = try #require(editor.savedDrawing)
+    #expect(sent.parent == .present(reference))
+    #expect(model.document?.pruneRevisions.isEmpty == true && model.document?.choices.isEmpty == true)
     #expect(sent.program.strokes == original.strokes.filter { $0.id != hit })
     #expect(sent.program.strokes.count == original.strokes.count - 1)
     window.contentViewController = nil
-    _ = await model.shutdown(); await owner.shutdown(); await library.closeLibrary()
+    browser.close()
+    _ = await model.shutdown(); await collection.shutdown(); await library.closeLibrary()
   }
 
   @Test("Disposable historical77 editor receives owned-window pointer/key dispatch and saves an exact child",

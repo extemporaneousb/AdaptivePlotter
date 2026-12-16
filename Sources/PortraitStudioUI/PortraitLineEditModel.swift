@@ -15,7 +15,6 @@ package final class PortraitLineEditModel: Identifiable {
     case erase = "Click to Delete", lasso = "Select / Lasso", restore = "Restore"
     case add = "Add Stroke", move = "Move Selected", reshape = "Reshape Selected"
 
-    package static let pruningTools: [Self] = [.erase, .lasso, .restore]
   }
 
   private struct PathChange {

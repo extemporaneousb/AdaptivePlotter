@@ -1,7 +1,7 @@
 import Foundation
 import DrawingLibrary
 import PortraitLibrary
-import PortraitStudioUI
+@testable import PortraitStudioUI
 import Testing
 
 @Suite("Flow authoring photo branches and explicit feedback", .serialized)
@@ -68,6 +68,38 @@ struct FlowAuthoringNavigationTests {
       #expect(model.drawingName(try #require(model.document?.candidates.first)) == "Angular portrait")
       #expect(await model.shutdown())
     } catch { await model.shutdown(); throw error }
+  }
+
+  @Test("Flow archive opens the last exact mask and cancels a superseded save without casting a vote")
+  func archiveSelection() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    await model.open()
+    await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Archived masks")
+    model.count = 3
+    await model.generate(refining: false)
+    let library = try #require(model.drawingLibrary)
+    let candidate = try #require(model.roundCandidates.first)
+    await model.browseCandidate(candidate.id, prune: true)
+    let strokes = try #require(model.program?.strokes)
+    await model.edit(.remove, ids: [strokes[0].id])
+    let saved = try #require(model.prune?.drawing)
+    await model.selectRound(candidate.roundID)
+    let masked = try #require(model.roundCandidates.first(where: { $0.id == candidate.id }))
+    let untouched = try #require(model.roundCandidates.first(where: { $0.id != candidate.id }))
+    let before = try await library.drawings().entries.map(\.reference)
+    let opened = try #require(try await model.openArchivedDrawing(masked))
+    #expect(opened.0 == nil && opened.1 == saved)
+    #expect(try await library.drawing(saved).program.strokes == Array(strokes.dropFirst()))
+    model.publicationBarrier = { [weak model] boundary in
+      if case .candidateRead(let id) = boundary, id == untouched.id { model?.invalidatePhotoAcquisition() }
+    }
+    let stale = try await model.openArchivedDrawing(untouched)
+    #expect(stale == nil)
+    #expect(model.candidate?.id == untouched.id && model.document?.choices.isEmpty == true)
+    #expect(try await library.drawings().entries.map(\.reference) == before)
+    #expect(await model.shutdown())
   }
 
   @Test("Title/navigation reuse supervision, while neutral grouping/exclusion and feedback invalidate it")
@@ -138,7 +170,7 @@ struct FlowAuthoringNavigationTests {
     } catch { await model.shutdown(); throw error }
   }
 
-  @Test("Photo banners expose partial line feedback while Fit reports all six photos")
+  @Test("Archived feedback preserves the partial photo correction and totals across all six photos")
   func localAndPortfolioFeedback() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -166,15 +198,9 @@ struct FlowAuthoringNavigationTests {
       #expect(progress.photo(sourceID).partialCorrectionCount == 1)
       #expect(progress.photo(sourceID).choiceCount == 0 && progress.photo(sourceID).rankingCount == 0)
       #expect(progress.photo(sourceID).completedTargetCount == 0)
-      for stage in [PortraitAuthoringModel.Stage.explore, .prune, .rank] {
-        let local = FlowAuthoringFeedbackText.coverage(progress, stage: stage, selectedSourceID: sourceID)
-        #expect(local.hasPrefix("This photo:") && local.contains("1 remove / 0 keep labels"))
-        #expect(local.contains("0 directions") && local.contains("0 comparisons") && local.contains("0 targets"))
-      }
-      let portfolio = FlowAuthoringFeedbackText.coverage(progress, stage: .fit, selectedSourceID: sourceID)
-      #expect(portfolio.hasPrefix("Portfolio: 6 photos with feedback"))
-      #expect(portfolio.contains("5 directions") && portfolio.contains("1 comparisons"))
-      #expect(portfolio.contains("6 remove / 75 keep labels"))
+      #expect(progress.photo(sourceID).removeLabelCount == 1 && progress.photo(sourceID).keepLabelCount == 0)
+      #expect(progress.choiceCount == 5 && progress.rankingCount == 1)
+      #expect(progress.removeLabelCount == 6 && progress.keepLabelCount == 75)
       #expect(await model.shutdown())
     } catch { await model.shutdown(); throw error }
   }

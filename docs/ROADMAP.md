@@ -340,12 +340,24 @@ choice for contract review while preserving the drawing/job/attempt identities.
 
 ## Portrait Studio: remaining acceptance
 
-Portrait Studio owns population breeding, comparison and the earlier Flow Edge
-curation, ranking, pruning and fitting loop. Its current
+Portrait Studio owns population breeding, comparison, Stroke and Codex
+authoring, and recovery of earlier Flow Edge work. Its current
 operator/model contract is in [Portrait Studio](PORTRAIT_STUDIO.md), its authority
 boundaries in [Product Contract](PRODUCT_CONTRACT.md), and software receipts in
 [Current Evidence](CURRENT_EVIDENCE.md). The current artist catalog identifies
 which earlier generators supply admissible geometry to the shared stroke bank.
+
+Two integration questions remain open after the Studio UI cleanup.
+
+- Can framing and population generation open a photo without restoring Flow
+  candidates, ranks or checkpoints? Verify cold open on a large catalog and a
+  damaged archival asset. Require explicit archive access to diagnose missing
+  evidence and restore the original drawing and stroke mask.
+- Which operations can an artist actually perform on this input? Define and
+  test availability of blank or photo input, generation, comparison, redraw
+  and learning against real adapters. Keep source-layer study membership
+  separate from whole-drawing capabilities. Prove this with text, Codex,
+  a population selection and a Flow redraw before onboarding offline artists.
 
 The next population tests should use the same crop and pen width for every arm.
 
@@ -361,6 +373,9 @@ The next population tests should use the same crop and pen width for every arm.
   memory on growing rosters. Recheck model cancellation, inference provenance
   and geometry after crop changes. Physical plotting requires separate evidence.
 
+### Historical Flow evidence and conditional follow-up
+
+The following work applies if the separate portfolio fitter is revisited.
 The revision-527 artist audit found 50 new rounds and 358 drawings on one new
 photo, 99 weaker choice comparisons, one current completed target (78 removals,
 228 retained lines), no explicit rankings and no fitted checkpoint. Six source-hash

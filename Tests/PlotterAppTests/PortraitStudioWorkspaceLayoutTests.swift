@@ -1,6 +1,7 @@
 @testable import PortraitArtists
 @testable import PortraitStudioUI
 import AppKit
+import DrawingLibrary
 import Foundation
 import PortraitCore
 import PortraitLibrary
@@ -15,7 +16,7 @@ import Vision
 @Suite("Portrait Studio bounded workspace", .serialized)
 @MainActor
 struct PortraitStudioWorkspaceLayoutTests {
-  @Test("Framing, population review, historical sets, pruning, ranking and fitting survive resize without regenerating")
+  @Test("Framing, population review and the Flow archive survive resize without regenerating or publishing work")
   func controlsFit() async throws {
     _ = NSApplication.shared
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -27,7 +28,6 @@ struct PortraitStudioWorkspaceLayoutTests {
       purpose: .validationFixture, render: { data, recipe, pen in try await renderer.render(data, recipe, pen) },
       fit: { _, _ in .unavailable("Layout fixture has no trained artist.") })
     do {
-      let stroke = try portraitTestStyle()
       await authoring.open()
       let photo = try portraitTestImage()
       await authoring.addPhoto(data: photo, title: "Disposable portrait layout fixture")
@@ -51,14 +51,11 @@ struct PortraitStudioWorkspaceLayoutTests {
         await authoring.addPhoto(data: photo, title: "Historical photo \(index)")
       }
       await authoring.selectRound(activeRound)
-      // Each stage inspects the same portfolio; resizing must preserve its identity.
-      for stage in PortraitAuthoringModel.Stage.allCases {
-        if stage == .prune {
-          let lines = try #require(authoring.program?.strokes)
-          await authoring.edit(.remove, ids: [lines[1].id])
-          await authoring.edit(.undo)
-          authoring.selection = [lines[2].id]
-        }
+      // The archive includes old pruning, ranking and fitting records. Merely
+      // rendering it must not publish any more drawings or change a judgment.
+      let retained = try await library.drawings().entries.map(\.reference)
+      try #require(!retained.isEmpty)
+      for stage in [PortraitAuthoringModel.Stage.explore, .history] {
         authoring.stage = stage
         let renderCalls = await renderer.calls
         let revision = authoring.document?.revision
@@ -66,30 +63,14 @@ struct PortraitStudioWorkspaceLayoutTests {
         let programHash = authoring.program?.contentHash
         let roundID = authoring.round?.id
         for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
-          try await inspect(owner, authoring: authoring, stroke: stroke, stage: stage, size: size)
+          try await inspect(owner, authoring: authoring, stage: stage, size: size)
           #expect(await renderer.calls == renderCalls, "Layout must never regenerate drawings.")
           #expect(authoring.document?.revision == revision, "Layout must not create portfolio records or judgments.")
           #expect(authoring.program?.contentHash == programHash && authoring.round?.id == roundID)
           #expect(authoring.stage == stage && authoring.candidate?.id == chosen.id)
           #expect(authoring.population.rounds == populations)
         }
-        if stage == .rank {
-          await authoring.presentRanking(scope: .round(try #require(authoring.round?.id)), count: 2)
-          try #require(authoring.error == nil)
-          let previousPair = try #require(authoring.presentation)
-          try #require(previousPair.items.count == 2)
-          await authoring.compare(preferred: try #require(previousPair.items.first?.id))
-          try #require(authoring.error == nil)
-          let nextPair = try #require(authoring.presentation)
-          try #require(nextPair.id != previousPair.id && nextPair.items.count == 2)
-          try #require(authoring.ranks.isEmpty)
-          let pairRevision = authoring.document?.revision
-          for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
-            try await inspect(owner, authoring: authoring, stroke: stroke, stage: stage, size: size, suffix: "-pair", expectedFreshPair: true)
-            #expect(authoring.document?.revision == pairRevision)
-            #expect(await renderer.calls == renderCalls)
-          }
-        }
+        #expect(try await library.drawings().entries.map(\.reference) == retained)
       }
       authoring.newPopulation()
       await authoring.generatePopulation(seed: 25)
@@ -101,10 +82,12 @@ struct PortraitStudioWorkspaceLayoutTests {
       try #require(votes.count == 1)
       let calls = await renderer.calls
       for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
-        try await inspect(owner, authoring: authoring, stroke: stroke, stage: .explore, size: size, suffix: "-gallery")
+        try await inspect(owner, authoring: authoring, stage: .explore, size: size, suffix: "-gallery")
         #expect(authoring.population.selectedID == generation && authoring.population.members == members)
         #expect(authoring.population.review?.events == votes && authoring.population.rounds.count == 1)
         #expect(await renderer.calls == calls)
+        #expect(try await library.drawings().entries.map(\.reference) == retained,
+          "Generating, judging and resizing a population must leave Saved Drawings unchanged.")
       }
       _ = await authoring.shutdown(); await owner.shutdown()
     } catch {
@@ -164,8 +147,8 @@ struct PortraitStudioWorkspaceLayoutTests {
     } catch { window.close(); await owner.shutdown(); throw error }
   }
 
-  private func inspect(_ owner: PortraitStudioModel, authoring: PortraitAuthoringModel, stroke: PlotterModel.StrokeStyle,
-    stage: PortraitAuthoringModel.Stage, size: CGSize, suffix: String = "", expectedFreshPair: Bool = false) async throws {
+  private func inspect(_ owner: PortraitStudioModel, authoring: PortraitAuthoringModel,
+    stage: PortraitAuthoringModel.Stage, size: CGSize, suffix: String = "") async throws {
     let host = NSHostingController(rootView: PortraitAuthoringView(model: authoring, camera: owner,
       handoff: { _ in nil })
       .padding(12)
@@ -229,7 +212,11 @@ struct PortraitStudioWorkspaceLayoutTests {
     let normalized = (rendered + nativeLabels).map(normalize)
     let diagnostic = "stage=\(stage.rawValue) size=\(size) native=\(nativeLabels) rendered=\(rendered)"
     print("FLOW_AUTHORING_HOSTED_LAYOUT \(diagnostic)")
-    for label in ["Drawing", "Photos & Drawings"] + coreLabels(stage, framing: framing) {
+    for obsolete in ["Earlier sets", "Hierarchy", "Prune", "Rank", "Flow training", "Compare this set",
+      "Finish pruning", "Fit portfolio", "Rank by artistic preference"] {
+      #expect(!normalized.contains(normalize(obsolete)), "Obsolete control '\(obsolete)' is still visible. \(diagnostic)")
+    }
+    for label in ["Drawing", "Photos & Drawings", "Group by date"] + coreLabels(stage, framing: framing) {
       #expect(normalized.contains { $0.contains(normalize(label)) }, "Core action '\(label)' is not visibly rendered: \(diagnostic)")
     }
 
@@ -239,7 +226,7 @@ struct PortraitStudioWorkspaceLayoutTests {
       !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 && $0.bounds.height > 0 && !($0 is NSTableView)
     }
     try #require(!controls.isEmpty)
-    // Candidate cards, ranking cards and the photo list may scroll. The viewport
+    // Archive cards and the photo list may scroll. The viewport
     // and every action outside a document must still fit the supported window.
     for control in controls where scrollingAncestors(of: control).isEmpty {
       let rect = control.convert(control.bounds, to: host.view)
@@ -257,46 +244,22 @@ struct PortraitStudioWorkspaceLayoutTests {
       #expect(crop.bounds.width >= 340 && crop.bounds.height >= 280)
       #expect(bounds.contains(crop.convert(crop.bounds, to: host.view)))
     }
-    if stage == .explore || stage == .history || stage == .rank {
-      let contentViewport = try #require(scrolls.first { scroll in
-        scroll.convert(scroll.bounds, to: host.view).midX > size.width / 2
-      })
-      #expect(contentViewport.contentView.bounds.height >= 180,
-        "The drawing panel needs a usable viewport at \(size), not a collapsed scroll region.")
-      if stage == .rank {
-        let columns = max(1, Int((contentViewport.contentView.bounds.width + 12) / 232))
-        let visibleRanks = nativeLabels.filter { ["1", "2", "Unranked"].contains($0) }
-        #expect(visibleRanks.count >= min(columns, authoring.presentation?.items.count ?? 0),
-          "The entire first row of rank pickers must be visible before scrolling at \(size): \(visibleRanks).")
-        if expectedFreshPair {
-          #expect(visibleRanks.filter { $0 == "Unranked" }.count == 2,
-            "The fresh next pair must expose two distinct Unranked controls before scrolling.")
-        } else {
-          #expect(visibleRanks.contains("1") && visibleRanks.contains("2"))
-        }
-        if authoring.presentation?.items.count == 2 {
-          #expect(normalized.contains { $0.contains(normalize("Prefer this drawing")) })
-          #expect(normalized.contains { $0.contains(normalize("Equal preference")) })
-        }
-      }
-    }
-    if stage == .prune {
-      let canvas = try #require(views.first { $0 is PortraitLineEditorNSView })
-      #expect(canvas.bounds.width >= 400 && canvas.bounds.height >= 300,
-        "The pruning canvas must remain usable at \(size): \(canvas.bounds).")
-    }
+    let sidebar = try #require(scrolls.first { scroll in
+      scroll.convert(scroll.bounds, to: host.view).maxX < size.width / 2
+    })
+    #expect((238...312).contains(sidebar.bounds.width), "The photo browser should stay compact at \(size).")
+    let contentViewport = try #require(scrolls.first { scroll in
+      scroll.convert(scroll.bounds, to: host.view).midX > size.width / 2
+    })
+    #expect(contentViewport.contentView.bounds.height >= 180, "The drawing panel must remain usable at \(size).")
+    #expect(!views.contains { $0 is PortraitLineEditorNSView }, "Only an explicit Edit should mount the editor.")
   }
 
   private func coreLabels(_ stage: PortraitAuthoringModel.Stage, framing: Bool) -> [String] {
-    switch stage {
-    case .explore: return framing
+    if stage == .history { return ["Flow archive", "Crop & draw", "Open drawing", "Save & open"] }
+    return framing
       ? ["Whole photo", "Previous", "Draw background", "Start a population", "Mark styles"]
       : ["Mark styles", "Train A/B", "Kill", "Save", "Step", "Evolve", "Adaptive"]
-    case .history: return ["Crop & draw", "Compare this set", "Edit drawing"]
-    case .prune: return ["Delete Selected", "Undo", "Redo", "Finish pruning", "Original"]
-    case .rank: return ["Rank by artistic preference", "This set", "Across photos", "Next pair", "Skip"]
-    case .fit: return ["Fit portfolio", "Deactivate checkpoint", "Results", "Training loss", "Holdout loss"]
-    }
   }
   private func normalize(_ value: String) -> String {
     value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()

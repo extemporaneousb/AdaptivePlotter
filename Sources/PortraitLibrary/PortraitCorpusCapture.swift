@@ -45,6 +45,7 @@ package actor PortraitCorpusCapture {
   private let id: UUID
   private let status: PortraitCorpusCaptureStatus?
   private let source: PhotoRef?
+  private let draftInput: FrozenImageInputRecord?
   private let createdAt: Date
   private var provenance: ArtistProvenance?
   private var inputBytes: Data?
@@ -59,7 +60,9 @@ package actor PortraitCorpusCapture {
   private var feedbackIndex = 0
   private var feedbackIDs: [UUID] = []
 
-  private init(library: DrawingLibrary, consent: CorpusConsent, id: UUID, source: PhotoRef?, createdAt: Date, status: PortraitCorpusCaptureStatus?) {
+  private init(library: DrawingLibrary, consent: CorpusConsent, id: UUID, source: PhotoRef?, createdAt: Date,
+    status: PortraitCorpusCaptureStatus?, draftInput: FrozenImageInputRecord?) {
+    self.draftInput = draftInput
     self.library = library
     self.status = status
     self.consent = consent
@@ -69,7 +72,8 @@ package actor PortraitCorpusCapture {
   }
 
   package static func begin(_ library: DrawingLibrary, id: UUID = UUID(), source: PhotoRef? = nil,
-    createdAt: Date = Date(), status: PortraitCorpusCaptureStatus? = nil, admission: CorpusAdmission? = nil)
+    createdAt: Date = Date(), status: PortraitCorpusCaptureStatus? = nil, admission: CorpusAdmission? = nil,
+    draftInput: FrozenImageInputRecord? = nil)
     async -> PortraitCorpusCapture? {
     switch admission ?? library.corpusAdmissionSnapshot() {
     case .disabled: return nil
@@ -77,7 +81,8 @@ package actor PortraitCorpusCapture {
       await status?.reportConsentFailure()
       return nil
     case .enabled(let consent):
-      return .init(library: library, consent: consent, id: id, source: source, createdAt: createdAt, status: status)
+      return .init(library: library, consent: consent, id: id, source: source, createdAt: createdAt,
+        status: status, draftInput: draftInput)
     }
   }
 
@@ -170,11 +175,12 @@ package actor PortraitCorpusCapture {
     var missingFacts = missing(for: provenance, document: document, program: program, drawing: drawing,
       hasPreview: hasPreview, origin: origin, roles: Set(artifacts.keys))
     if let lineageUnavailable { missingFacts.append(.init(.lineage, reason: lineageUnavailable)) }
-    let attempt = CorpusAttemptCapture(id: id, provenance: provenance, document: document, program: program,
+    var attempt = CorpusAttemptCapture(id: id, provenance: provenance, document: document, program: program,
       diagnostics: diagnostic, outcome: outcome, drawing: drawing, parents: feedbackIDs + parents, inputBytes: inputBytes,
       rawOutput: artifacts[.rawOutput], previewPNG: previewPNG, previewRecipe: previewRecipe,
       missing: missingFacts,
       source: source, origin: origin, evidence: evidence, createdAt: createdAt, compilerDiagnostics: compilerDiagnostics)
+    if drawing == nil, provenance != nil { attempt.draftInput = draftInput }
     sealed = attempt
     _ = await retain(attempt)
   }

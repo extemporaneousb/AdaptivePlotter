@@ -10,7 +10,10 @@ and physical-run records shared between them.
 Import or capture a photo, choose a crop, and generate a population of drawings.
 Choose parents or compare pairs to evolve a shared pool of strokes. Save a winner
 to edit it, send it to AdaptivePlotter, or export a Drawing Exchange ZIP.
-Earlier sets, pruning targets and rankings remain available in Studio.
+In **Drawing**, **Prompt Codex** uses a blank field or your current crop.
+**Author Stroke** accepts typed or imported Stroke text. **Evolution history**
+holds sessions separately from saved drawings. **File → Flow archive** opens
+older Flow results for the selected photo.
 AdaptivePlotter keeps its own jobs and
 physical-run evidence. Export a run result to link the job, plan and retained
 evidence back to the exact Studio revision.
@@ -103,7 +106,7 @@ inspection or export failure.
 `portrait-studio-baseline-2026-10-11` pins the embedded Studio before separation.
 Its production source matches `ffd0c6c5a46d24c8e557535fae750ab84c7bf0ef`.
 The baseline tests freeze the input hash, ordered geometry and program content
-hashes for Flow Edge, Contour and Sketch. Flow Edge is the current UI renderer.
+hashes for Flow Edge, Contour and Sketch. Flow Edge was the renderer in that baseline.
 
 ```sh
 make portrait-baseline-check

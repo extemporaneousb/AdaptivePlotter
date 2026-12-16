@@ -172,7 +172,7 @@ struct PortraitPopulationTests {
 }
 
 extension PortraitPopulationTests {
-  @Test("Clock ticks replace one slot, preserve unpicked drawings and never invent votes")
+  @Test("Clock ticks replace one slot and preserve survivors without creating votes or saved Drawings")
   @MainActor func playback() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -228,6 +228,11 @@ extension PortraitPopulationTests {
     #expect(state.canContinue && !state.playing && state.runStep == 2)
     #expect(try await store.populationPreference().count == 0)
 
+    let photo = start.summary.photo
+    #expect(try await store.populationHistory().summaries.count == 3)
+    #expect(try await store.library.drawingCountsByPhoto([photo])[photo] == 0)
+    #expect(try await store.library.drawings(in: .photo(photo)).entries.isEmpty)
+
     let killed = second.search.members[4].id
     await model.judgePopulation(.reject, targets: [killed])
     #expect(!state.playing)
@@ -247,6 +252,7 @@ extension PortraitPopulationTests {
     await model.judgePopulation(.clear, targets: [killed])
     #expect(state.review?.labels[killed] == nil)
     #expect(state.current?.search.lineage?.slot == 2)
+    #expect(try await store.library.drawingCountsByPhoto([photo])[photo] == 0)
     #expect(await model.shutdown())
   }
 
@@ -266,6 +272,8 @@ extension PortraitPopulationTests {
     try #require(await model.openPopulation(fixture.summary.id, photo: fixture.summary.photo))
     let savedID = fixture.search.members[2].id
     let saved = try #require(await model.savePopulationMember(savedID))
+    let photo = source.summary.photo
+    #expect(try await store.library.drawingCountsByPhoto([photo])[photo] == 1)
     model.population.seconds = 0
     model.startEvolution()
     await model.population.clock?.value
@@ -286,10 +294,11 @@ extension PortraitPopulationTests {
     reopened.population.seconds = 0
     var previous = first
     for (turn, slot) in [1, 2, 0].enumerated() {
-      reopened.startEvolution()
+      reopened.startEvolution(singleStep: true, scheduled: true)
       await reopened.population.clock?.value
       let next = try #require(reopened.population.current)
       try #require(next.summary.previous == previous.summary.id)
+      #expect(next.summary.automatic == true)
       #expect(next.search.members.count == 3)
       #expect(next.search.lineage?.slot == slot)
       #expect(next.search.lineage?.reserve.count == turn + 2)
@@ -306,7 +315,8 @@ extension PortraitPopulationTests {
     }
     let restoredStore = try #require(reopened.store)
     #expect(try await restoredStore.populationPreference().count == 0)
-    #expect(try await restoredStore.library.drawings(in: .photo(source.summary.photo)).entries.count == 1)
+    #expect(try await restoredStore.library.drawingCountsByPhoto([photo])[photo] == 1)
+    #expect(try await restoredStore.library.drawings(in: .photo(photo)).entries.map(\.reference) == [saved])
     #expect(await reopened.shutdown())
   }
 

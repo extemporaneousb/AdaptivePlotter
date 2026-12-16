@@ -161,7 +161,7 @@ struct PhotoOpeningRegressionTests {
     #expect(await model.shutdown())
   }
 
-  @Test("Cold launch restores the saved crop and switching to its generation publishes exactly one route")
+  @Test("Restoring the saved crop and reopening a generation publishes exactly one photo route")
   func savedCropAndSingleSelection() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -182,7 +182,9 @@ struct PhotoOpeningRegressionTests {
     #expect(model.population.options != options)
     var selected = [PhotoRef]()
     let sidebar = PortraitAuthoringSidebar(model: model, photoSelected: { selected.append($0) })
-    await sidebar.openPopulation(generation)
+    await sidebar.openPhoto(generation.photo)
+    #expect(model.population.selectedID == nil && model.population.options == options)
+    try #require(await model.openPopulation(generation.id, photo: generation.photo))
     #expect(selected == [generation.photo])
     #expect(model.population.selectedID == generation.id && model.population.options == options)
     #expect(await model.shutdown())

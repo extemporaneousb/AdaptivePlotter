@@ -464,6 +464,27 @@ package final class DrawingLibraryBrowserModel {
     return draft
   }
 
+  /// Opening a crop draft neither publishes an input nor submits a request.
+  @discardableResult
+  func beginCodexForDrawing(_ authoring: PortraitAuthoringModel, route: DrawingLibraryRoute,
+    observation: DrawingDestinationAuthoringTarget? = nil) -> StudioCodexDraft? {
+    guard !authoring.isBusy, !authoring.needsRecovery else { return nil }
+    guard let photo = route.photo, route.drawing == nil else {
+      return beginCodexAuthoring(route: route, observation: observation)
+    }
+    guard authoring.hasLoadedPhoto(photo), authoring.stage == .explore, let data = authoring.sourceData,
+      let draft = beginCodexAuthoring(route: route) else { return nil }
+    let worker = authoring.renderer, options = authoring.population.options
+    let raster = authoring.population.sheet?.record.pool.raster
+    let library = sketches.library
+    codexTask = draft.prepareCrop {
+      let original = try await library.photo(photo)
+      try Task.checkCancellation()
+      return try await worker.codexCrop(photo: original, data: data, options: options, displayedRaster: raster)
+    }
+    return draft
+  }
+
   func dismissCodexAuthoring() {
     let running = codexTask
     let draft = codexDraft
@@ -525,7 +546,8 @@ package final class DrawingLibraryBrowserModel {
     let task = Task {
       do {
         let retained = try await sketches.retainAuthoredStroke(candidate.value.drawing,
-          intent: candidate.intent, reason: "codex-authored-stroke")
+          intent: candidate.intent, reason: "codex-authored-stroke",
+          preparedCrop: draft.crop == nil ? nil : candidate.value.photo?.frozen)
         draft.saved()
         if let reference = retained.reference {
           await candidate.capture?.finish(drawing: reference, boundInput: retained.input,
@@ -782,18 +804,8 @@ package struct DrawingLibraryBrowser: View {
         StudioAgentComparisonView(model: comparison, open: { drawing in
           Task { await model.openComparedDrawing(drawing, route: $route) }
         }, close: { model.dismissAgentComparison() })
-      } else if let draft = model.codexDraft, !detailOnly {
-        StudioCodexAuthoringView(draft: draft, library: sketches.library, generate: { correcting in
-          model.generateCodex(draft, correcting: correcting, route: $route)
-        }, save: {
-          model.saveCodex(draft, route: $route)
-        }, close: { model.dismissCodexAuthoring() })
-      } else if let draft = model.strokeDraft, !detailOnly {
-        StrokeAuthoringView(draft: draft, openFile: {
-          model.openStrokeFile(draft, route: $route, choose: { await chooseStrokeURL(saving: false) })
-        }, save: {
-          model.saveStroke(draft, route: $route)
-        }, cancel: { model.dismissStrokeAuthoring(); activePanel?.cancel(nil) })
+      } else if !detailOnly && model.isAuthoringStroke {
+        StudioDraftEditor(model: model, route: $route)
       } else if let draft = model.editor {
         DrawingMembershipEditor(model: draft, completion: {
           if model.finishEdit(draft), let reference = sketches.selected?.reference {
@@ -825,7 +837,7 @@ package struct DrawingLibraryBrowser: View {
         ScrollView { VStack(alignment: .leading, spacing: 12) {
           if let drawing = sketches.selected, let ref = drawing.reference, !detailOnly || route.drawing == ref {
             if model.canCompareCodex(drawing) {
-              Button("Create matched Flow and compare") { model.compareCodex(drawing, route: $route) }
+              Button("Save matched Flow and compare") { model.compareCodex(drawing, route: $route) }
                 .accessibilityIdentifier("drawing.codex.compare")
             }
             TextField("Drawing name (optional)", text: Binding(get: { drawingName }, set: { value in
@@ -865,7 +877,7 @@ package struct DrawingLibraryBrowser: View {
                   guard strokeExportTask == nil else { return }
                   strokeExportTask = Task {
                     defer { strokeExportTask = nil }
-                    await model.exportStroke(ref, route: $route, choose: { await chooseStrokeURL(saving: true) })
+                    await model.exportStroke(ref, route: $route, choose: { await chooseStrokeExport() })
                   }
                 }.accessibilityIdentifier("drawing.library.stroke.export")
               }
@@ -942,23 +954,12 @@ package struct DrawingLibraryBrowser: View {
       }
       .onChange(of: presentationPolicy.modalUnavailableReason) { _, reason in if reason != nil { activePanel?.cancel(nil) } }
   }
-  private func chooseStrokeURL(saving: Bool) async -> URL? {
+  private func chooseStrokeExport() async -> URL? {
     if let reason = presentationPolicy.modalUnavailableReason { model.report(reason); return nil }
     guard !Task.isCancelled, activePanel == nil else { return nil }
-    let panel: NSSavePanel
-    if saving {
-      let save = NSSavePanel()
-      save.title = "Export Canonical Stroke"
-      save.nameFieldStringValue = "Drawing.stroke"
-      panel = save
-    } else {
-      let open = NSOpenPanel()
-      open.title = "Open Stroke Source"
-      open.canChooseFiles = true
-      open.canChooseDirectories = false
-      open.allowsMultipleSelection = false
-      panel = open
-    }
+    let panel = NSSavePanel()
+    panel.title = "Export Canonical Stroke"
+    panel.nameFieldStringValue = "Drawing.stroke"
     if let type = UTType(filenameExtension: "stroke", conformingTo: .plainText) {
       panel.allowedContentTypes = [type]
     }

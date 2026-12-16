@@ -166,40 +166,21 @@ struct PortraitStudioAuthoringWindow: View {
   }
   var sendUnavailableReason: String? {
     if sending { return "Sending drawing…" }
-    if showsRetainedDrawing {
-      guard let selected = route.wrappedValue.drawing else { return "Select a retained drawing to send." }
-      guard selected == acquisition.sketches.selected?.reference else { return "Wait for the exact selected drawing to load." }
-      return browserModel.canSendSelected ? nil : "Finish loading or editing a supported nonempty drawing before sending."
-    }
-    guard authoring.currentPhotoRef == route.wrappedValue.photo else { return "Open the exact selected photo before sending." }
-    guard destination == .drawing, authoring.stage == .prune || authoring.stage == .history else {
-      return "Save and open a drawing before sending it."
-    }
-    return authoring.sendUnavailableReason
+    guard showsRetainedDrawing, let selected = route.wrappedValue.drawing else { return "Save and open a drawing before sending it." }
+    guard selected == acquisition.sketches.selected?.reference else { return "Wait for the exact selected drawing to load." }
+    return browserModel.canSendSelected ? nil : "Finish loading or editing a supported nonempty drawing before sending."
   }
   var canSendToPlotter: Bool { sendUnavailableReason == nil }
   private func sendToPlotter() async {
     guard canSendToPlotter else { return }
     let epoch = routeEpoch, opening = route.wrappedValue, currentDestination = destination
-    let retained = showsRetainedDrawing
-    let generated = retained ? nil : PortraitStudioGeneratedHandoffSelection(model: authoring)
-    guard retained || generated != nil else { return }
     sending = true; defer { sending = false }
     let current: @MainActor () -> Bool = {
       routeEpoch == epoch && route.wrappedValue == opening && destination == currentDestination
-        && (retained || generated?.isCurrent(in: authoring) == true)
     }
-    if retained {
-      await browserModel.sendSelected { drawing, request in
-        guard current(), request.isCurrent else { return "Drawing handoff was cancelled." }
-        return await delegate.prepareAtDestination(drawing, isStillCurrent: { current() && request.isCurrent })
-      }
-    } else {
-      do {
-        let drawing = try await authoring.retainedDrawing()
-        guard current() else { return }
-        libraryError = await delegate.prepareAtDestination(drawing, isStillCurrent: current)
-      } catch { if current() { libraryError = error.localizedDescription } }
+    await browserModel.sendSelected { drawing, request in
+      guard current(), request.isCurrent else { return "Drawing handoff was cancelled." }
+      return await delegate.prepareAtDestination(drawing, isStillCurrent: { current() && request.isCurrent })
     }
   }
   private func importPhotos(multiple: Bool) async {
@@ -219,19 +200,27 @@ struct PortraitStudioAuthoringWindow: View {
   private func exportSelected() async {
     guard canSendToPlotter else { return }
     let epoch = routeEpoch, opening = route.wrappedValue, tab = destination
-    let retained = showsRetainedDrawing
-    let generated = retained ? nil : PortraitStudioGeneratedHandoffSelection(model: authoring)
     guard let url = await PortraitAuthoringFiles.exportDrawing(), epoch == routeEpoch,
-      route.wrappedValue == opening, tab == destination, canSendToPlotter else { return }
-    do {
-      if retained {
-        guard let reference = opening.drawing, acquisition.sketches.selected?.reference == reference else { return }
-        try await library.exportDrawing(reference, to: url)
-      } else if generated?.isCurrent(in: authoring) == true {
-        try await authoring.exportDrawing(to: url)
-      }
-    } catch { if epoch == routeEpoch { libraryError = error.localizedDescription } }
+      route.wrappedValue == opening, tab == destination, canSendToPlotter,
+      let reference = opening.drawing, acquisition.sketches.selected?.reference == reference else { return }
+    do { try await library.exportDrawing(reference, to: url) }
+    catch { if epoch == routeEpoch { libraryError = error.localizedDescription } }
   }
+
+  private var flowArchive: [PortraitStudioFileActions.Archive] {
+    guard destination == .drawing, !showsRetainedDrawing, !authoring.isBusy, !authoring.needsRecovery,
+      !browserModel.isAuthoringStroke, let source = authoring.selectedSource,
+      let photo = source.photo, route.wrappedValue.photo == photo else { return [] }
+    return authoring.branches(for: source.id).reversed().compactMap { round in
+      guard !round.candidateIDs.isEmpty else { return nil }
+      return .init(id: round.id, title: authoring.roundName(round) + " · " + round.createdAt.formatted()) {
+        guard destination == .drawing, !showsRetainedDrawing, route.wrappedValue.photo == photo,
+          authoring.currentPhotoRef == photo, !authoring.isBusy, !authoring.needsRecovery else { return }
+        Task { await authoring.selectRound(round.id) }
+      }
+    }
+  }
+
   private var drawingWorkspace: some View {
     HSplitView {
       PortraitAuthoringSidebar(model: authoring, photoSelected: { reference in
@@ -244,7 +233,7 @@ struct PortraitStudioAuthoringWindow: View {
           browsedDrawing = entry
           route.wrappedValue.showDrawing(entry.reference, forPhoto: photo)
         })
-        .frame(minWidth: 280, idealWidth: 340, maxWidth: 440)
+        .frame(minWidth: 240, idealWidth: 260, maxWidth: 310)
       if showsRetainedDrawing {
         drawingBrowser(detailOnly: true)
       } else if let ref = route.wrappedValue.photo, !authoring.hasLoadedPhoto(ref) {
@@ -264,8 +253,9 @@ struct PortraitStudioAuthoringWindow: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         PortraitAuthoringView(model: authoring, camera: acquisition, embedded: true, showsSidebar: false,
-          savedPopulationDrawing: { photo, drawing in
-            guard destination == .drawing, route.wrappedValue.photo == photo else { return }
+          openSavedDrawing: { photo, drawing in
+            guard destination == .drawing, !showsRetainedDrawing, route.wrappedValue.photo == authoring.currentPhotoRef,
+              photo == nil || photo == authoring.currentPhotoRef else { return }
             browsedDrawing = nil
             route.wrappedValue.showDrawing(drawing, forPhoto: photo)
           })
@@ -277,7 +267,8 @@ struct PortraitStudioAuthoringWindow: View {
     VStack(spacing: 0) {
       HStack(spacing: 0) {
         PortraitStudioHeader(destination: destinationBinding, canSend: canSendToPlotter,
-          sendReason: sendUnavailableReason, send: { Task { await sendToPlotter() } })
+          sendReason: sendUnavailableReason, tools: StudioDrawingTools(model: browserModel,
+            authoring: authoring, route: route, target: delegate.authoringTarget), send: { Task { await sendToPlotter() } })
         Button("Private corpus…", systemImage: "lock.doc") { showsCorpusReview = true }
           .padding(.trailing, 12)
           .disabled(browserModel.hasPendingComparisonDecision)
@@ -318,7 +309,8 @@ struct PortraitStudioAuthoringWindow: View {
     }
     .frame(minWidth: 1100, minHeight: 720)
     .focusedSceneValue(\.portraitStudioFileActions, PortraitStudioFileActions(
-      canImport: !authoring.isBusy && !authoring.needsRecovery, canExport: canSendToPlotter,
+      canImport: !authoring.isBusy && !authoring.needsRecovery && !browserModel.isAuthoringStroke,
+      canExport: canSendToPlotter, archive: flowArchive,
       importPhotos: { multiple in Task { await importPhotos(multiple: multiple) } }, export: { Task { await exportSelected() } }))
     .onChange(of: route.wrappedValue.photo) { _, _ in libraryError = nil }
     // Restore only the current destination's original. A tab switch during

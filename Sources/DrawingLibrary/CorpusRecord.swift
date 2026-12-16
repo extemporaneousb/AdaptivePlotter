@@ -110,6 +110,7 @@ public struct CorpusPreviewRecipe: Codable, Equatable, Sendable {
 }
 
 public struct CorpusAttemptCapture: Sendable {
+  package var draftInput: FrozenImageInputRecord?
   public let id: UUID
   public let provenance: ArtistProvenance?
   public let document: StrokeDocument?
@@ -263,13 +264,21 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
       guard let sourceProof else { throw CorpusError.invalid("Verified Library custody needs exact source records.") }
       let geometry: ArtistImageGeometry?
       if case .image(_, let exact, _) = provenance?.input { geometry = exact } else { geometry = nil }
-      try sourceProof.verify(photo: photo, input: input, original: original, geometry: geometry)
+      if let draft = sourceProof.draftReference {
+        guard input == nil, drawing == nil, provenance?.identity.artist == CodexStrokeProfile.producer,
+          case .image(_, _, .present(let exact)) = provenance?.input, draft == exact else {
+          throw CorpusError.invalid("A draft crop must belong to the exact unsaved Codex attempt.")
+        }
+      }
+      try sourceProof.verify(photo: photo, input: input ?? sourceProof.draftReference, original: original, geometry: geometry)
     } else if sourceProof != nil { throw CorpusError.invalid("Source proof is outside Library custody.") }
     switch (custody, provenance?.input) {
     case (.blank, .blank), (.blank, nil): break
     case let (.library(_, input, digest), .image(expected, _, reference)):
       guard digest == expected else { throw CorpusError.invalid("Source original does not match artist input.") }
-      if case .present(let exact) = reference, input != exact { throw CorpusError.invalid("Source input reference mismatch.") }
+      if case .present(let exact) = reference, (input ?? sourceProof?.draftReference) != exact {
+        throw CorpusError.invalid("Source input reference mismatch.")
+      }
     case (.library, nil): break
     case let (.privateBytes(blob), .image(digest, _, _)):
       try blob.verify()

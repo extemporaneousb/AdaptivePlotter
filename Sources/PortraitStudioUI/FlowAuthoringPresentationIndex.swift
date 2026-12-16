@@ -10,7 +10,6 @@ package struct FlowAuthoringPresentationIndex: Sendable {
   package let candidates: [UUID: FlowPortfolioCandidate]
   package let latestPrunes: [UUID: FlowPortfolioPruneRevision]
   package let drawingNumbers: [UUID: Int]
-  let latestRetainedDrawingsByPhoto: [PhotoRef: [UUID: DrawingRef]]
   package let roundNumbers: [UUID: Int]
 
   package init(_ document: FlowPortfolioSnapshot) {
@@ -27,16 +26,11 @@ package struct FlowAuthoringPresentationIndex: Sendable {
         firstSource[photo] = group; groups[source.id] = group
       } else { groups[source.id] = source.id }
     }
-    var latestRetainedDrawingsByPhoto: [PhotoRef: [UUID: DrawingRef]] = [:]
     var drawingCounts: [UUID: Int] = [:], drawingNumbers: [UUID: Int] = [:]
     for candidate in document.candidates {
       let group = groups[candidate.sourceID] ?? candidate.sourceID
       drawingCounts[group, default: 0] += 1
       drawingNumbers[candidate.id] = drawingCounts[group]
-      if let photo = sources[candidate.sourceID]?.photo,
-        let reference = prunes[candidate.id].map(\.drawing) ?? candidate.drawing {
-        latestRetainedDrawingsByPhoto[photo, default: [:]][candidate.id] = reference
-      }
     }
     var roundCounts: [UUID: Int] = [:], roundNumbers: [UUID: Int] = [:]
     for round in document.rounds {
@@ -44,7 +38,6 @@ package struct FlowAuthoringPresentationIndex: Sendable {
       roundCounts[group, default: 0] += 1
       roundNumbers[round.id] = roundCounts[group]
     }
-    self.latestRetainedDrawingsByPhoto = latestRetainedDrawingsByPhoto
     self.drawingNumbers = drawingNumbers; self.roundNumbers = roundNumbers
   }
 }

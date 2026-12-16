@@ -33,7 +33,12 @@ package enum PortraitDrawingImages {
       imported: .known(ExchangeTimestamp(wallTime: ISO8601DateFormatter().string(from: importedAt)), provenance: "Flow-source-import"), captureFactsJSON: facts)
   }
   package static func input(result: PortraitRenderResult, data: Data, photo: FrozenPhotoRecord, identity: ExchangeIdentity) throws -> FrozenImageInputRecord? {
-    let raster = result.raster
+    try input(raster: result.raster, field: result.program.fieldExtent, data: data, photo: photo, identity: identity)
+  }
+
+  /// The input belongs to the crop. An artist can prepare it before any strokes exist.
+  package static func input(raster: PortraitRaster, field: Size2<FieldSpace>, data: Data,
+    photo: FrozenPhotoRecord, identity: ExchangeIdentity) throws -> FrozenImageInputRecord? {
     let source = try sourceAsset(data)
     guard source.asset.descriptor.asset.object == photo.record.original.object,
       source.asset.descriptor.asset.byteLength == photo.record.original.byteLength,
@@ -43,7 +48,7 @@ package enum PortraitDrawingImages {
     guard let geometry = raster.analysisGeometry else { return nil }
     try geometry.validate(width: raster.width, height: raster.height)
     let basis = try imageGeometry(width: source.width, height: source.height, orientation: source.orientation,
-      raster: raster, geometry: geometry, field: result.program.fieldExtent)
+      raster: raster, geometry: geometry, field: field)
     guard let sourceToInput = basis.encodedSourceToInput, let inputToField = basis.inputToField else {
       throw DrawingExchangeError.unsupportedFeature("Flow source transforms")
     }

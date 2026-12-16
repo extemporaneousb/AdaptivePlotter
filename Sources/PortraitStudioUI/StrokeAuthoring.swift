@@ -203,6 +203,7 @@ struct StrokeAuthoringView: View {
           if draft.submitted != nil { Text("The Library may finish saving after you close.").foregroundStyle(.secondary) }
         }
         Button(draft.isBusy && draft.submitted != nil ? "Close" : "Cancel", action: cancel)
+          .accessibilityIdentifier("drawing.library.stroke.cancel")
         Button(draft.submitted == nil ? "Check and Save" : "Retry Save", action: save)
           .disabled(draft.isBusy)
           .accessibilityIdentifier("drawing.library.stroke.save")

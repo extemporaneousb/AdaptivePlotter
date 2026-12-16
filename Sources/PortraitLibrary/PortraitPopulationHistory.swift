@@ -16,7 +16,6 @@ package struct PopulationSummary: Identifiable, Codable, Equatable, Sendable {
   package let memberCount: Int?
   // A snapshot repeats the other visible slots. Count each birth only once.
   package let createdCount: Int?
-  package var drawingCount: Int? { createdCount ?? memberCount }
   // Absent in older records. A clock-selected parent never creates a vote.
   package let breeders: [UUID]?
   package let automatic: Bool?
@@ -89,7 +88,7 @@ package struct PopulationRecord: Sendable {
   }
 }
 
-// Keep the main sidebar query small. The complete analyzed crop, exact line
+// Only load summaries for evolution history. The complete analyzed crop, exact line
 // geometry and search history are verified objects in the existing Library.
 private struct PopulationManifest: Codable {
   let summary: PopulationSummary
@@ -125,18 +124,10 @@ extension FlowPortfolioStore {
     return review
   }
 
-  package func populationHistory() async throws -> (summaries: [PopulationSummary], counts: [UUID: Int], unavailable: Int) {
+  package func populationHistory() async throws -> (summaries: [PopulationSummary], unavailable: Int) {
     let rows = try await library.records(kind: Self.populationKind)
     let summaries = rows.compactMap { try? manifest($0).summary }.sorted { $0.createdAt > $1.createdAt }
-    var counts = [UUID: Int]()
-    for item in summaries {
-      if let n = item.drawingCount { counts[item.id] = n }
-      else if let legacy = try await library.record(.init(kind: Self.reviewKind, id: item.id)),
-        let review = try? Self.decodeReview(legacy), legacy.photos == [item.photo] {
-        counts[item.id] = review.offered.count
-      }
-    }
-    return (summaries, counts, rows.count - summaries.count)
+    return (summaries, rows.count - summaries.count)
   }
 
   private func manifest(_ row: DrawingLibraryRecord) throws -> PopulationManifest {

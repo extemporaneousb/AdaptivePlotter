@@ -78,18 +78,17 @@ package final class PortraitSketchCollection {
     return try await library.drawing(receipt.reference)
   }
   package func retainAuthoredStroke(_ drawing: Drawing, intent: DrawingLibraryRetentionIntent,
-    reason: String = "hand-authored-stroke") async throws -> Drawing {
-    try await retainBeforeCancellation(drawing, reason: reason, intent: intent)
+    reason: String = "hand-authored-stroke", preparedCrop: FrozenImageInputRecord? = nil) async throws -> Drawing {
+    try admit(); defer { finished() }
+    if let preparedCrop, drawing.input != .present(preparedCrop.reference) { throw DrawingExchangeError.mismatchedParent }
+    let receipt = try await library.retainUnlessCancelled(drawing, reason: reason,
+      closure: preparedCrop.map { .init(input: $0) } ?? .empty, intent: intent)
+    return try await library.drawing(receipt.reference)
   }
   package func retainRedrawnDrawing(_ drawing: Drawing, dependencies: [DrawingRef],
     intent: DrawingLibraryRetentionIntent) async throws -> Drawing {
     try admit(); defer { finished() }
     return try await library.retainStudioRedraw(drawing, dependencies: dependencies, intent: intent)
-  }
-  private func retainBeforeCancellation(_ drawing: Drawing, reason: String, intent: DrawingLibraryRetentionIntent) async throws -> Drawing {
-    try admit(); defer { finished() }
-    let receipt = try await library.retainUnlessCancelled(drawing, reason: reason, intent: intent)
-    return try await library.drawing(receipt.reference)
   }
   package enum StrokeEdit: Sendable {
     case membership([StrokeID])

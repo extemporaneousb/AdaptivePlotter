@@ -8,6 +8,40 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Portrait Studio navigation and authoring, 2026-12-15
+
+The [native layout suite](../Tests/PlotterAppTests/PortraitStudioNativeLayoutTests.swift)
+verified the selected photo remained visible in a long archive with 1000 and
+1280 point windows. Sidebar tests covered 240 and 310 point widths, grouped
+and flat browsing, collapse, refresh and reopening. The bounded workspace
+suite covered 1100 and 1440 point windows.
+
+The [offscreen shell test](../Tests/PortraitStudioTests/PortraitStudioShellTests.swift)
+used a disposable Library, injected model transport and fake handoff. It opened
+**Prompt Codex** and **Author Stroke**, dismissed both, and selected a compatible
+study from **Artists** without invoking the transport or generating a population.
+It exercised comparison, rejection, undo, evolution and resampling before saving
+and sending the chosen revision to a test receiver. The day disclosure test
+collapsed and reopened the active date without changing the selected generation
+or its judgments.
+
+[Population persistence tests](../Tests/PortraitStudioTests/PortraitPopulationTests.swift)
+checked the photo-scoped Drawing count through clock steps, explicit Save,
+repeated Save and cold reopen. The search retained resumable generations.
+The ordinary collection contained zero drawings before Save and one afterward.
+
+[Draft tests](../Tests/PortraitStudioTests/StudioDrawingToolsTests.swift) used a
+synthetic 40 × 40 source with a 24 × 24 crop and a separate blank-field case.
+The fake transport received the displayed grayscale PNG for the photo request
+and no image for the blank request. With private retention enabled, a rejected
+photo attempt kept the exact draft crop proof for one correction. No ordinary
+variant or Drawing appeared before Save. The saved Drawing and crop reopened
+with matching geometry and pixels. A failed crop load required a new approval
+before blank-field submission.
+
+These observations do not establish hosted model quality, preference
+generalization, user acceptance or physical execution.
+
 ## Studio Codex authoring and matched comparison, 2026-12-15
 
 [Studio workflow tests](../Tests/PortraitStudioTests/StudioCodexWorkflowTests.swift)

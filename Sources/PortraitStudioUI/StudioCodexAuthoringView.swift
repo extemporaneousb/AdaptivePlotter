@@ -41,18 +41,22 @@ struct StudioCodexAuthoringView: View {
       })) {
         Text("Blank field").tag(false)
         if let ref = draft.photoReference {
-          Text("Prepared photo variant \(ref.revision.uuidString.prefix(8))").tag(true)
+          Text(draft.crop == nil ? "Prepared photo variant \(ref.revision.uuidString.prefix(8))" : "Current crop").tag(true)
         }
       }.pickerStyle(.radioGroup)
         .accessibilityIdentifier("drawing.codex.input")
       if let ref = draft.photoReference {
         if draft.usePhoto {
-          DrawingLibraryThumbnail(library: library, source: .input(ref), maximumDimension: 320)
-            .frame(width: 158, height: 158)
-            .accessibilityLabel("Selected prepared raster")
+          Group {
+            if let crop = draft.crop {
+              PortraitAuthoringImage(data: crop.png, identity: ref.digest.description, maximumDimension: 320)
+            } else {
+              DrawingLibraryThumbnail(library: library, source: .input(ref), maximumDimension: 320)
+            }
+          }.frame(width: 158, height: 158).accessibilityLabel("Selected prepared raster")
         }
       } else {
-        Text("Select a prepared variant under Photos → Photo variants to draw from a crop.").foregroundStyle(.secondary)
+        Text("Choose a photo in Drawing to use its current crop, or choose a saved variant in Photos.").foregroundStyle(.secondary)
       }
       if let observation = draft.observation { targetOption(observation) }
       if !draft.useTarget {

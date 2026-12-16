@@ -1,6 +1,16 @@
 import Foundation
 
 extension PopulationArtist {
+  package var roleDescription: String {
+    switch renderer {
+    case .native: "Traces strokes from pixels"
+    case .prediction: "Predicts strokes with a model"
+    case .derived(let source, _): "Transforms \(source.title) strokes"
+    case .alternative: "Varies strokes during evolution"
+    case .archived: "Archive only"
+    }
+  }
+
   package var availability: String {
     if isAlternative { return "During evolution" }
     if studies.count == PopulationStudy.allCases.count { return "All studies" }

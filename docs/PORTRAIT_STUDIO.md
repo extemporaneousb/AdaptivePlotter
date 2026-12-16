@@ -65,9 +65,29 @@ existing camera acquisition owner. Quit cancels and joins generation and fitting
 stops capture and waits for durable work. The standalone app has no controller,
 calibration, motion, paper-clearance or mechanical Learning controls.
 
+## What can draw in Studio?
+
+There are three starting points in **Drawing**. Each can produce an ordinary
+Drawing for the same editor, export and plotter handoff.
+
+| Action | Input | Output and feedback |
+| --- | --- | --- |
+| **Generate population** | Current crop and one of seven studies | Explore combinations of marks, evolve and save individual winners. Explicit eligible votes update a preference model for this photo. |
+| **Prompt Codex** | Instructions and a blank field or prepared crop | Review the compiled result before saving. A compatible just-saved photo result can be compared with a matched Flow drawing. Each remote request needs consent. |
+| **Author Stroke** | Text or a local .stroke file | Check and save a source-free Drawing. Diagnostics identify invalid input. |
+
+**Artists** selects a study by the marks it can use. The catalog has fourteen
+live entries. Seven trace pixels, five transform another source's strokes,
+SwiftSketch predicts curves locally and Flow extension varies endpoints during
+evolution. A study can use several sources. Selecting an artist does not guarantee
+a solo drawing or that every member will include its strokes. Four older IDs
+remain readable in existing records. The separate **Redraw** command requires a
+supported saved Flow recipe and its source. Editing a drawing does not imply
+that its producer supports regeneration or learns from the edit.
+
 ## Author a Stroke drawing
 
-In **Photos**, choose **Author Stroke** in the Drawing Library. Type in the scratch
+In **Drawing** or **Photos**, choose **Author Stroke**. Type in the scratch
 editor or choose **Open .stroke File…** for an existing source. Choose **Check
 and Save** to validate and retain a new source-free Drawing. Correct a reported
 line and column in the editor and try again. Diagnostics identify the stroke when
@@ -107,12 +127,21 @@ its Drawing preview and Draw readiness.
 
 ## Prompt Codex for a Stroke drawing
 
-In **Photos**, choose **Prompt Codex**. **Blank field** starts at 100 × 100
-field units. For a photo-backed drawing, select a prepared item under
-**Photo variants**, open **Prompt Codex**, and choose that variant as the
-input. A selected photo-backed Drawing can also supply its exact variant.
-Studio uses the retained crop and its field. The original photo stays in
-the Library and the remote submission carries the prepared raster.
+In **Drawing**, frame a photo and choose **Prompt Codex** in the top bar.
+Check the grayscale **Current crop** preview. From an open population, Studio
+uses that generation’s exact analyzed crop. No previous drawing is required.
+Opening or cancelling the prompt leaves the saved drawings and photo variants
+unchanged. **Save Drawing** retains the prepared crop together with its result.
+With private retention enabled, an unsaved attempt can still include private
+crop evidence. This does not add a variant to **Photos**.
+Choose **Blank field** instead to draw without sending a photo.
+
+For an existing variant, select it under **Photos → Photo variants**, open
+**Prompt Codex** and select that variant as the input. A selected photo-backed
+Drawing can also supply its exact variant. Studio uses the crop’s field. Blank
+starts at 100 × 100 field units unless you choose a target from Prepare. The
+original photo stays in the Library. Only the approved prepared raster is
+attached to a photo request.
 
 Enter the drawing instructions and, optionally, the intended height in
 millimeters. When the exact selected Drawing has a returned device
@@ -152,7 +181,7 @@ The ordinary photo-backed Drawing Exchange still includes its verified
 source dependencies.
 
 For the just-saved selected photo-backed result, while its exact crop is
-still loaded in the Studio session, **Create matched Flow and compare**
+still loaded in the Studio session, **Save matched Flow and compare**
 creates a second retained Drawing from the same prepared crop, field, requested
 size, historical target when selected, and shared stroke and point ceilings.
 Studio shows A and B in randomized order with the same appearance and
@@ -305,7 +334,11 @@ process/log/XML/refusal artifacts and scope are in
    with their background setting. The draft stays local until generation. Without a
    detected face, automatic framing uses the whole image. **Draw background** off
    uses the person mask when available. Check the warning if segmentation fails.
-2. Open **Artists** to see each method’s inputs, implementation and runtime needs.
+2. Open **Artists** and select a source to see its role, input, runtime and
+   compatible studies. Click a study to return to the crop with that study
+   selected. Opening Artists pauses playback. Starting another study leaves
+   the previous session in **Evolution history**. You can also choose a study
+   directly beside the crop.
    The app starts with **Style auditions**. This study varies line style and
    detail before the first birth. It uses native artists on a single crop.
    **Mark styles** compares native marks and coverage. **Flow variants** adds fine
@@ -336,8 +369,10 @@ process/log/XML/refusal artifacts and scope are in
    outside the gallery. One survivor can mutate alone. **Pause** preserves progress.
    **Resume** continues the run. **Step** adds one drawing and stays paused.
    Choose **Manual** or an interval of 1, 3, 6 or 10 seconds. A run pauses at the
-   displayed step limit. **History** reopens a saved generation in its stored order
-   with rejected drawings filtered out. Resampling is local to the current view.
+   displayed step limit. **Evolution history** lists sessions for this photo.
+   Open a session to resume its latest generation or inspect an earlier step.
+   Reopening uses the stored order with rejected drawings filtered out.
+   Resampling is local to the current view.
    For a review-only archive, **Crop** starts a checked population from its frame.
 5. **Train A/B** asks which drawing you prefer. Choose a drawing or press **A**
    or **B**. Both stay eligible. **Skip** or Space retires the question without
@@ -373,59 +408,37 @@ process/log/XML/refusal artifacts and scope are in
    **Export Drawing** or **Send to Plotter**. Check the actual pen, placement and
    approved plan before running. Studio cannot certify physical ink from an image.
 
-**Hierarchy** shows ancestry and a separate **Saved drawings** branch. **+N**
-expands a branch containing N descendant drawings. **−N** collapses the whole
-branch. Empty branches have no disclosure. Members count once per generation
-and a separately listed saved revision counts as its own row. In flat mode,
-generations appear directly under the photo. The slider above the photo list
-sets thumbnail size from 48 to 160 points and persists between launches.
-**Expand all** and **Collapse all** control loaded photos. **Group by date**
-adds headings and **More Photos** loads more originals. Identity follows
-the exact Photo reference, even for originals with identical pixels.
+## Browse photos and saved drawings
 
-## Review earlier Flow sets
+**Group by date** starts on. Click a day to show or hide its photos. **Collapse all**
+leaves a list of dates. **Expand all** opens the loaded dates and their drawings.
+Use **More Photos** to page through the originals. Turn grouping off for a flat
+photo list. Each photo has its own identity even when the pixels are identical.
+The slider sets the preferred thumbnail size from 48 to 160 points. Narrow
+sidebars reserve space for the title and disclosure.
 
-Opening a saved Flow set or a Flow result keeps its original editing, comparison
-and training evidence accessible. **Crop & draw** reuses its framing for a new
-population. The historical checkpoint and its reports describe Flow data only.
+The count and chevron next to a photo open its saved Drawing revisions. An
+unsaved generation, a reserve candidate or an archived preview adds nothing
+to that count. A photo with zero saved drawings can still have an extensive
+evolution history. History preserves the stroke bank, membership, ancestry
+and judgments needed to resume and to reproduce feedback. **Save** promotes
+one chosen member. **Open** reuses its saved revision.
 
-1. **Prune** opens the frozen drawing. Click to Delete removes an entire polyline;
-   Lasso selects whole intersecting polylines for Delete Selected. **Restore**
-   recovers original lines. Undo/Redo retain their operation relationships.
-   **Original**, **Photo**, zoom and Fit provide inspection; **Return to editing**
-   exits comparison explicitly, and opening an edit clears inherited comparisons.
-   Any disabled editor reports its local reason. A separate running Plotter has no
-   authority over Studio line editing. There is no drawing,
-   replacement or reshaping tool: every target is an exact subset of its basis.
-2. **Finish pruning** declares the current kept/removed mask to be the intended
-   training target. It is not a Save button: every preceding edit is already on
-   disk. An unfinished edit supplies explicit correction labels only; finishing
-   supplies target-membership supervision for the entire mask. Further edits create
-   a new unfinished revision.
-3. In **Rank**, request random sets from this round, this photo, the selected
-   drawing's revisions, or the whole portfolio. Rank 1 is the favorite. Equal ranks
-   are explicit ties; unranked items remain unknown. Each rank change is autosaved.
-   **Neither / none worth keeping** and **Skip** are distinct retained outcomes and
-   do not fabricate pairwise preferences. **Compare this set** freezes one current
-   version of each included panel drawing; it does not substitute older intermediate
-   masks. Random version sets deduplicate exact source/ordered-geometry/style/mask combinations, ignoring generated IDs and provenance.
-   Two-item sets prefer pairs with no current judgment; when exhausted, revise a
-   previous comparison or create another version. Previous comparisons reopen their
-   exact presentation and latest judgment.
-4. Under **Flow training**, **Fit portfolio** freezes a dataset revision, fits
-   the two historical components and retains the report and compatible checkpoint.
-   Activation preserves the historical model selection. Population scoring uses
-   its own explicit votes and has no dependency on these checkpoints.
+## Recover a drawing from the Flow archive
 
-Photo and portfolio coverage report effective choices/comparisons, artistic rankings,
-remove/keep labels and completed targets. Counts do not treat generated alternatives,
-undone edits or inherited masks as new approvals. Comparison counts precede numeric
-feature-degeneracy filtering; actual fit reports give usable observation counts.
-The most recent fit attempt, most recent usable checkpoint and currently active
-checkpoint remain distinct. Feedback changes are compared with exact frozen fit
-inputs, including withdrawals, exclusions and declared grouping changes; browsing,
-renaming and unrelated unlabelled photos do not make a model stale. A failed attempt
-never consumes pending feedback.
+While framing or reviewing a population in **Drawing**, choose **File → Flow
+archive** and a set. The menu is available for photos that have older Flow
+results. **Crop & draw** returns to framing. **Open drawing** opens a retained
+revision. **Save & open** promotes an archived preview using its latest recorded
+stroke selection. A result without a verified photo mapping opens in the global
+Drawings collection. Use the shared **Edit** action to make a child revision.
+
+The former **Earlier sets** were rounds of Flow recipe exploration. **Prune**
+recorded line membership, **Rank** collected preferences and **Flow training**
+fit two historical prediction heads. Their records and checkpoints remain in
+the catalog. These controls have been retired. Population scoring uses its
+own votes. A Codex comparison or a private corpus export does not train
+either model.
 
 The status bar distinguishes busy work, committed revision and persistence errors.
 A failed mutation never reports success; it retains pending intent and reconciles
@@ -455,7 +468,7 @@ after execution. Select a job-bound attempt and choose **Export Run Result** to
 write its Drawing Exchange ZIP with the retained staged, interrupted or terminal evidence. It does not create a new attempt. Missing/corrupt evidence
 produces a visible refusal while recovery and possible-ink facts stay retained.
 
-The retained drawing browser in **Photos** and **Drawing** offers **Import Result** and export of an exact mounted result. The read-only inspector shows job/attempt identity, recorded frontiers,
+Use **Import Result** in **Photos**. The retained drawing browser can export an exact mounted result. The read-only inspector shows job/attempt identity, recorded frontiers,
 missing reasons and separately attributed annotations. Open an original image
 explicitly to preview it; unsupported or oversized previews keep the retained
 original available for export. Unknown annotations do not invent a physical
@@ -466,8 +479,8 @@ activation. Existing sealed snapshots are immutable.
 
 Each genotype is a sorted set of whole path IDs in a shared immutable crop
 bank. Its phenotype is the corresponding ordered centerlines, drawn with one
-opaque pen. All active sources enter this same population engine and native
-Drawing path. They do not create separate authoring or save systems.
+opaque pen. All population sources enter this same engine and native Drawing path.
+Text and Codex author complete drawings outside this population.
 
 Mating combines observed paths contributed by live sources. Mutation can remove,
 restore or locally replace whole marks; it is not restricted to repeatedly
@@ -951,7 +964,10 @@ not require Python, a cloud API, pretrained weights or network access.
 
 ## Historical Flow fitting, evaluation and deployment
 
-Train freezes an exact feature-only task before fitting. It pins canonical human
+This section describes the retained Flow implementation and its evidence.
+These operations are no longer exposed as Studio controls.
+
+The Flow trainer freezes an exact feature-only task before fitting. It pins canonical human
 feedback, exact feature/label bytes, producer receipts, extractor and trainer versions,
 recipe, curation, seed/configuration and group/split assignments. The fitter reads only
 that manifest's dependencies; it does not look up a current UUID or re-extract geometry.
@@ -1020,8 +1036,8 @@ Fit readiness means the saved feedback can supply an optimization objective; it
 does not mean the fitted model will be useful. The October 31 genuine-feedback copy
 fit proposed none of the 78 intended removals on its only completed 306-stroke target,
 matching keep-all even in sample. More unlabelled generation cannot fix that evidence
-gap. Complete intentional pruning targets and rank alternatives on additional photos,
-then compare correction burden on excluded groups. The exact diagnostic and its
+gap. Establishing improvement would require more completed targets and a
+comparison of correction burden on independent groups. The exact diagnostic and its
 limits are recorded in [Current Evidence](CURRENT_EVIDENCE.md).
 
 ## Retain a private corpus
@@ -1180,11 +1196,12 @@ python3 Tools/DrawingExchange/recover_flow_learning.py \
 ```
 
 The recovered library includes the original choices, rankings and stroke edits.
-Studio uses those decisions in its current training inputs. The original fit
+These decisions belong to the historical Flow trainer. They do not supply
+population votes. The original fit
 reports, checkpoints and their frozen training documents retain their original
 bytes and provenance. The importer also freezes the recovered decisions, fits the
 current trainer and verifies that the task reopens. The receipt identifies the new
-fit. The artist controls activation in Studio. Open a recovered library with
+fit. The Studio archive exposes no activation control. Open a recovered library with
 `--library`. The
 importer’s `--export-flow-history LIBRARY ARCHIVE_ID NEW_DIRECTORY` command
 recreates the original portfolio from the recovered catalog. Use the archive
@@ -1207,10 +1224,10 @@ uses the pinned local SwiftSketch worker through the current shared population
 and native Drawing path; it does not replay those historical experiments.
 
 Native layout regression checks run with `make native-layout-test` (also included
-in `make journey-test`). The bounded-workspace fixture covers all authoring stages
-at both sizes, including fresh ranking pairs and pruning canvas bounds. Production
-hosts retain the minimum-size and larger-size geometry, photo/branch scrolling,
-workspace identity and render-count checks; shared sidebar OCR runs once per size.
+in `make journey-test`). The bounded-workspace fixture covers crop setup,
+population review and Flow archive recovery at both sizes. Production hosts
+check minimum-size and larger-size geometry, photo navigation, workspace
+identity and render counts.
 These owned offscreen windows do not establish attended interaction or camera use.
 Set `PORTRAIT_NATIVE_AX_CHECK=1` only on an AX-capable test host to include the
 native accessibility interaction checks. `make quick-test` excludes these native

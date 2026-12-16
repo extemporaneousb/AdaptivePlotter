@@ -10,7 +10,7 @@ import DrawingLibrary
 
 @Observable @MainActor
 package final class PortraitAuthoringModel {
-  package enum Stage: String, CaseIterable { case explore = "Population", history = "Earlier sets", prune = "Prune", rank = "Rank", fit = "Flow training" }
+  package enum Stage: String, CaseIterable { case explore = "Population", history = "Flow archive", prune = "Prune", rank = "Rank", fit = "Flow training" }
   package nonisolated static var defaultDirectory: URL {
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/PortraitStudio/DrawingLibrary", isDirectory: true)
   }
@@ -194,7 +194,6 @@ package final class PortraitAuthoringModel {
       do {
         let history = try await store.populationHistory()
         self.population.rounds = history.summaries
-        self.population.memberCounts = history.counts
         if history.unavailable > 0 {
           self.population.historyIssue = "\(history.unavailable) saved generations could not be read."
         }
