@@ -3,7 +3,6 @@ import CoreGraphics
 import DrawingLibrary
 import Foundation
 import ImageIO
-import os
 import PlotterModel
 import PlotterRuntime
 @testable import PortraitArtists
@@ -28,7 +27,7 @@ struct FlowArtistHostIntegrationTests {
       capturedAt: nil, importedAt: Date())
     let host = ArtistHost()
     let cache = PortraitFlowPreparationCache()
-    let producer = PortraitFlowDrawingProducer(host: host)
+    let producer = StudioArtists.flow.make(host: host)
     let style = try StrokeStyle(nominalLineWidth: 0.8,
       penProfileID: PenProfileID(UUID(uuidString: "D457EDB2-E655-4F6B-93E6-B7DFB596ED96")!))
     let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
@@ -36,20 +35,43 @@ struct FlowArtistHostIntegrationTests {
         manualRegion: .init(x: 0.125, y: 0.125, width: 0.75, height: 0.75)),
       strokeStyle: style, nominalPenWidthMM: 0.8)
     let input = PortraitFlowDrawingProducer.Input(data: bytes, photo: photo)
+    let firstAttempt = UUID(), secondAttempt = UUID()
     let coldBegan = ContinuousClock.now
-    let cold = try await producer.produce(input: input, settings: settings, preparationCache: cache)
+    let cold = try await producer.draw(input: input, settings: settings, preparationCache: cache, attempt: .sample(firstAttempt))
     let coldElapsed = coldBegan.duration(to: .now)
     let warmBegan = ContinuousClock.now
-    let warm = try await producer.produce(input: input, settings: settings, preparationCache: cache)
+    let warm = try await producer.draw(input: input, settings: settings, preparationCache: cache, attempt: .sample(secondAttempt))
     let warmElapsed = warmBegan.duration(to: .now)
     let statistics = await host.statistics()
     #expect(cold.drawing.program == warm.drawing.program)
+    #expect(cold.provenance.attempt == .sample(firstAttempt))
+    #expect(warm.provenance.attempt == .sample(secondAttempt))
+    #expect(cold.use == .executed && warm.use == .compilerReplay)
+    #expect(cold.dependencies.isEmpty && warm.dependencies.isEmpty)
     #expect(cold.drawing.producer.originalJSON == warm.drawing.producer.originalJSON)
     #expect(cold.artifacts.timings?.sourceCacheHit == false && warm.artifacts.timings?.sourceCacheHit == true)
     #expect(cold.artifacts.timings?.rasterCacheHit == false && warm.artifacts.timings?.rasterCacheHit == true)
     #expect(statistics.compilations == 1 && statistics.cacheHits == 1)
-    let frozen = try #require(cold.artifacts.drawingInput)
+    let frozen = try #require(cold.pendingInput)
     #expect(cold.artifacts.raster.analysisGeometry?.contrastApplied == true)
+    guard case .image(let hash, let geometry, let link) = cold.provenance.input else {
+      Issue.record("Missing pending input proof")
+      return
+    }
+    #expect(hash == .hash(bytes) && link == .present(frozen.reference))
+    #expect(geometry.encodedSourceToInput == frozen.record.sourceToInput)
+    #expect(geometry.inputToField == frozen.record.inputToField)
+    // An arbitrary ref cannot be attached to a fresh render or accepted as
+    // a validated source by the importer even if its digest looks plausible.
+    let forged = ImageInputRef(issuer: frozen.reference.issuer, revision: UUID(), digest: frozen.reference.digest)
+    let forgedInput = PortraitFlowDrawingProducer.Input(data: bytes, input: .present(forged), photo: photo)
+    await #expect(throws: DrawingExchangeError.self) {
+      try await producer.draw(input: forgedInput, settings: settings, preparationCache: cache)
+    }
+    #expect(throws: DrawingExchangeError.self) {
+      _ = try PortraitFlowDrawingProducer.validator(result: cold.artifacts,
+        input: forgedInput, settings: settings, expectedOrigin: .rendered)
+    }
     #expect(frozen.record.sourceToInput.values[1] < 0)
     #expect(frozen.record.sourceToInput.values[3] > 0)
     let baseRef = try await library.retain(cold.drawing, reason: "synthetic-flow-host",
@@ -65,19 +87,27 @@ struct FlowArtistHostIntegrationTests {
     let actual = provisional.capture.target
     let small = try await producer.redraw(parent: base, retainedInput: inputRecord, size: smallSize, target: actual)
     let large = try await producer.redraw(parent: base, retainedInput: inputRecord, size: largeSize)
-    let limited = try await producer.redraw(parent: base, retainedInput: inputRecord, size: largeSize, target: actual)
+    let beforeStale = await host.statistics()
+    let proofBeforeStale = await producer.redrawVerificationStatistics()
+    await #expect(throws: DrawingExchangeError.self) {
+      try await producer.redraw(parent: base, retainedInput: inputRecord, size: largeSize, target: actual)
+    }
+    let afterStale = await host.statistics()
+    let proofAfterStale = await producer.redrawVerificationStatistics()
+    #expect(beforeStale.compilations == afterStale.compilations && beforeStale.cacheHits == afterStale.cacheHits)
+    #expect(proofBeforeStale.replays == proofAfterStale.replays && proofBeforeStale.cacheHits == proofAfterStale.cacheHits)
     let count = { (drawing: Drawing) in drawing.cachedSummary.pointCount }
     #expect(count(small.drawing) != count(large.drawing))
-    #expect(count(limited.drawing) == count(small.drawing))
+    #expect(small.pendingInput == nil && small.dependencies == [baseRef])
     #expect(small.drawing.program.fieldExtent == base.program.fieldExtent)
     #expect(small.drawing.input == base.input && large.drawing.input == base.input)
     #expect(small.drawing.parent == .present(baseRef) && large.drawing.parent == .present(baseRef))
     let smallReceipt = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: small.drawing.producer.originalJSON)
     let invocation = try #require(smallReceipt.redraw)
-    #expect(smallReceipt.redrawRecipe == baseRef)
+    #expect(smallReceipt.redrawRecipe == baseRef && invocation == small.provenance)
     #expect(invocation.target == actual && actual.resolutionEvidence.source == .simulation)
     #expect(invocation.requestedSize == smallSize)
-    #expect(large.artifacts.artistProvenance?.target == nil)
+    #expect(large.provenance.target == nil)
     guard case let .image(digest, crop, reference) = invocation.input else {
       Issue.record("Missing exact original and crop"); return
     }
@@ -91,10 +121,11 @@ struct FlowArtistHostIntegrationTests {
     let archive = root.appendingPathComponent("resized.drawing.zip")
     try await reopened.exportDrawing(childRef, to: archive)
     let child = try await reopened.drawing(childRef)
-    let successor = try await producer.redraw(parent: child, retainedInput: inputRecord, size: largeSize,
+    let successor = try await producer.redraw(parent: child, retainedInput: inputRecord, size: smallSize,
       target: actual, loadDrawing: { try await reopened.drawing($0) })
     #expect(successor.drawing.parent == .present(childRef))
-    #expect(successor.drawing.program == limited.drawing.program)
+    #expect(successor.drawing.program == small.drawing.program)
+    #expect(successor.dependencies == [childRef, baseRef])
     let membership = base.program.strokes.dropLast().map(\.id)
     let edit = try base.applying(.membership(membership), to: baseRef, programID: ProgramID(UUID()))
     let editRef = try await reopened.retain(edit, reason: "synthetic-stroke-prune").reference
@@ -102,6 +133,7 @@ struct FlowArtistHostIntegrationTests {
     let redrawnEdit = try await producer.redraw(parent: editedParent, recipeLineage: [base],
       retainedInput: inputRecord, size: largeSize)
     #expect(redrawnEdit.drawing.parent == .present(editRef))
+    #expect(redrawnEdit.dependencies == [editRef, baseRef])
     #expect(redrawnEdit.drawing.program == large.drawing.program)
     #expect(try await reopened.drawing(editRef).program == edit.program)
     await #expect(throws: DrawingExchangeError.self) {
@@ -145,40 +177,14 @@ struct FlowArtistHostIntegrationTests {
       try PortraitDrawingPreview.png(large.drawing).write(to: URL(fileURLWithPath: destination).appendingPathComponent("flow-large.png"))
       try PortraitDrawingPreview.png(child).write(to: URL(fileURLWithPath: destination).appendingPathComponent("flow-small.png"))
     }
-    let catalog = CatalogDrawingProducer(host: host)
-    let catalogCompiles = OSAllocatedUnfairLock(initialState: 0)
-    let (procedural, repeatCatalog) = try await DrawingProgramCatalog.$observeDirectCompilation.withValue({
-      catalogCompiles.withLock { $0 += 1 }
-    }) {
-      let initial = try await catalog.produce(input: .circle, settings: .init(style: style))
-      let replay = try await catalog.produce(input: .circle, settings: .init(style: style))
-      return (initial, replay)
-    }
-    #expect(catalogCompiles.withLock { $0 } == 0)
-    #expect(procedural.drawing.program == repeatCatalog.drawing.program)
-    #expect(try procedural.drawing.program == DrawingProgramCatalog.program(for: .circle, style: style))
-    let catalogRecord = try DrawingExchangeCodec.freeze(procedural.drawing,
-      identity: .init(issuer: UUID()), createdAt: .now)
-    let catalogAssets = [ExchangeDigest.hash(catalogRecord.originalProgramJSON): catalogRecord.originalProgramJSON,
-      procedural.drawing.producer.record: procedural.drawing.producer.originalJSON]
-    let transferredCatalog = try DrawingProgramCatalog.$observeDirectCompilation.withValue({
-      catalogCompiles.withLock { $0 += 1 }
-    }) {
-      try DrawingExchangeCodec.decode(catalogRecord.originalJSON, objects: catalogAssets, expected: catalogRecord.reference)
-    }
-    guard case let .materialized(catalogDrawing) = transferredCatalog else {
-      Issue.record("Transferred catalog could not be independently admitted"); return
-    }
-    #expect(catalogDrawing.drawing.program == procedural.drawing.program)
-    #expect(catalogCompiles.withLock { $0 } == 1)
     let final = await host.statistics()
-    #expect(final.compilations == 5 && final.cacheHits == 7)
+    #expect(final.compilations == 3 && final.cacheHits == 6)
     let verification = await producer.redrawVerificationStatistics()
     #expect(verification.replays == 2 && verification.cacheHits >= 4)
     print("Flow recipe verification: \(verification.replays) exact replays, \(verification.cacheHits) memo hits, \(verification.elapsed)")
     print("Stroke Gate 4 Flow: cold \(coldElapsed), warm \(warmElapsed), compilation \(statistics.compilationTime), initial \(statistics.compilations) compile + \(statistics.cacheHits) hit; small \(small.drawing.cachedSummary.strokeCount) strokes/\(count(small.drawing)) points, large \(large.drawing.cachedSummary.strokeCount) strokes/\(count(large.drawing)) points, final \(final.compilations) compiles/\(final.cacheHits) hits; simulated target \(prepared.capture.target.axisResolution.xStepsPerMM) × \(prepared.capture.target.axisResolution.yStepsPerMM) steps/mm")
     let load: @Sendable (DrawingRef) async throws -> Drawing = { try await reopened.drawing($0) }
-    let coldProof = PortraitFlowDrawingProducer(host: host)
+    let coldProof = StudioArtists.flow.make(host: host)
     let missingTarget = DrawingExchangeError.unsupportedFeature("The previous redraw's target evidence is unavailable")
     for service in [producer, coldProof] {
       await #expect(throws: missingTarget) {
@@ -200,13 +206,50 @@ struct FlowArtistHostIntegrationTests {
       producer: unboundReceipt, units: large.drawing.units)
     let descendantRef = try await reopened.retain(unbound, reason: "synthetic-historical-unbound").reference
     let descendant = try await reopened.drawing(descendantRef)
-    _ = try await producer.redraw(parent: descendant, retainedInput: inputRecord, size: largeSize,
+    _ = try await producer.redraw(parent: descendant, retainedInput: inputRecord, size: smallSize,
       target: actual, loadDrawing: load)
     for service in [producer, coldProof] {
       await #expect(throws: missingTarget) {
         try await service.redraw(parent: descendant, retainedInput: inputRecord, size: largeSize, loadDrawing: load)
       }
     }
+    await reopened.closeLibrary()
+  }
+
+  @Test("A matched original and both redraw generations keep the exact externally prepared crop")
+  func matchedRedrawLineage() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bytes = FlowAuthoringFixture.image(4)
+    let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(),
+      capturedAt: nil, importedAt: Date())
+    let options = PortraitAnalysisOptions(cropToFace: false, removeBackground: false,
+      manualRegion: .init(x: 0.125, y: 0.125, width: 0.75, height: 0.75))
+    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+    let producer = StudioArtists.flow.make()
+    let original = try await producer.draw(input: .init(data: bytes, photo: photo),
+      settings: .init(recipe: .standard, analysisOptions: options, strokeStyle: style))
+    let input = try #require(original.pendingInput)
+    let size = try Size2<MachineSpace>(width: 60, height: 60)
+    let attempt = UUID()
+    let matched = try await producer.matchedFlow(retainedInput: input, raster: original.artifacts.raster,
+      style: style, size: nil, target: nil, budget: .standard, attempt: .sample(attempt))
+    #expect(matched.provenance.attempt == .sample(attempt))
+    #expect(matched.drawing.input == .present(input.reference))
+    let library = DrawingLibrary(directoryURL: root)
+    let base = try await library.retain(matched.drawing, reason: "matched-test", closure: .init(input: input)).reference
+    let first = try await producer.redraw(parent: library.drawing(base), retainedInput: input, size: size,
+      attempt: .sample(UUID()))
+    let child = try await library.retain(first.drawing, reason: "redraw-test").reference
+    await library.closeLibrary()
+    let reopened = DrawingLibrary(directoryURL: root)
+    let cold = StudioArtists.flow.make(host: ArtistHost())
+    let second = try await cold.redraw(parent: reopened.drawing(child), retainedInput: reopened.input(input.reference),
+      size: size, loadDrawing: { try await reopened.drawing($0) })
+    #expect(second.dependencies == [child, base])
+    #expect(second.drawing.program == first.drawing.program)
+    #expect(second.drawing.parent == .present(child) && second.drawing.input == .present(input.reference))
+    #expect(await cold.redrawVerificationStatistics().replays == 2)
     await reopened.closeLibrary()
   }
 

@@ -8,7 +8,7 @@ import PortraitLibrary
 import PortraitStudioUI
 import Testing
 
-@Suite("Flow authoring camera readiness and reuse", .serialized)
+@Suite("Studio camera readiness and reuse", .serialized)
 @MainActor
 struct FlowAuthoringCameraTests {
   @Test("Delayed first frames and a second portfolio capture reuse one camera session and save distinct originals")
@@ -18,17 +18,17 @@ struct FlowAuthoringCameraTests {
     let driver = AuthoringCameraDriver()
     let capture = CameraCapture(driver: driver)
     let camera = PortraitStudioModel(camera: capture, library: DrawingLibrary(directoryURL: directory.appendingPathComponent("camera")), photoAcquirer: AuthoringPhotoAcquirer())
-    let authoring = PortraitAuthoringModel(directory: directory.appendingPathComponent("portfolio"), purpose: .validationFixture)
+    let authoring = PortraitAuthoringModel(directory: directory.appendingPathComponent("portfolio"))
     do {
       await camera.discover(excluding: nil)
       #expect(camera.selectedDeviceID == camera.devices.first?.id && !camera.cameraIsRunning)
       #expect(await driver.starts == 0)
       camera.selectedDeviceID = try #require(camera.devices.first?.id)
       await camera.startCamera()
-      let pen = authoring.strokeStyle
-      let first = try #require(await camera.captureForPortfolio(strokeStyle: pen))
+      let first = try #require(await camera.capturePhoto())
       await authoring.open(); await authoring.addCapturedPhoto(first, title: authoring.nextPhotoTitle(capturedAt: first.capturedAt))
-      let second = try #require(await camera.captureForPortfolio(strokeStyle: pen))
+      let firstID = try #require(authoring.currentPhotoRef)
+      let second = try #require(await camera.capturePhoto())
       await authoring.addCapturedPhoto(second, title: authoring.nextPhotoTitle(capturedAt: second.capturedAt))
       await camera.discover(excluding: nil)
       await camera.startCamera() // Idempotent start and discovery also preserve the stream.
@@ -37,16 +37,16 @@ struct FlowAuthoringCameraTests {
       #expect(camera.cameraIsRunning && camera.preview.frame != nil)
       #expect(second.captureNanoseconds! > first.captureNanoseconds!)
       #expect(second.id != first.id && second.data != first.data)
-      #expect(authoring.document?.sources.count == 2)
-      let source = try #require(authoring.document?.sources.first)
-      #expect(source.captureProvenance?.photoID == first.id)
-      #expect(source.captureProvenance?.frameID == first.frameID)
-      #expect(source.captureProvenance?.captureNanoseconds == first.captureNanoseconds)
-      #expect(source.captureProvenance?.captureSessionID == first.captureSessionID)
-      #expect(source.captureProvenance?.selectionProvenance == first.selectionProvenance)
-      #expect(source.captureProvenance?.imageSHA256 == source.image.sha256)
-      let firstID = try #require(authoring.document?.sources.first?.id)
-      #expect(try await authoring.store?.sourceData(firstID) == first.data)
+      #expect(first.captureSessionID == second.captureSessionID)
+      let secondID = try #require(authoring.currentPhotoRef)
+      #expect(firstID != secondID)
+      let store = try #require(authoring.photoStore)
+      let proof = try await store.library.photo(firstID)
+      let facts = try #require(proof.assets.first { $0.descriptor.asset != proof.record.original })
+      #expect(try JSONDecoder().decode(StudioCaptureProvenance.self, from: facts.bytes) == StudioCaptureProvenance(photo: first))
+      #expect(try await store.load(firstID).data == first.data)
+      #expect(try await store.load(secondID).data == second.data)
+      #expect(try await store.library.photoMetadata(firstID).sessionID == store.library.photoMetadata(secondID).sessionID)
       let before = await capture.snapshot().diagnostics
       for _ in 0..<20 { _ = await capture.latestCaptureNanoseconds() }
       let after = await capture.snapshot().diagnostics
@@ -56,6 +56,36 @@ struct FlowAuthoringCameraTests {
       #expect(!camera.cameraIsRunning && camera.preview.frame == nil && !camera.screenIlluminationActive)
       await camera.shutdown(); await authoring.shutdown()
     } catch { await camera.shutdown(); await authoring.shutdown(); throw error }
+  }
+
+  @Test("Stream reuse preserves capture grouping until restart or device change")
+  func sessionBoundaries() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = CameraDevice(id: .init(rawValue: "a"), name: "First")
+    let other = CameraDevice(id: .init(rawValue: "b"), name: "Second")
+    let driver = AuthoringCameraDriver(devices: [first, other])
+    let model = PortraitStudioModel(camera: CameraCapture(driver: driver), library: DrawingLibrary(directoryURL: root),
+      photoAcquirer: AuthoringPhotoAcquirer(), frameSource: AuthoringMetadataFrames(stalled: false),
+      captureClock: AuthoringAdvancingClock())
+    await model.discover(excluding: nil)
+    model.selectedDeviceID = first.id
+    await model.startCamera()
+    let a = try #require(await model.capturePhoto())
+    await model.startCamera()
+    let b = try #require(await model.capturePhoto())
+    #expect(a.id != b.id && a.captureSessionID == b.captureSessionID)
+    await model.stopCamera()
+    await model.startCamera()
+    let c = try #require(await model.capturePhoto())
+    #expect(b.captureSessionID != c.captureSessionID)
+    model.selectedDeviceID = other.id
+    #expect(await model.capturePhoto() == nil)
+    await model.startCamera()
+    let d = try #require(await model.capturePhoto())
+    #expect(c.captureSessionID != d.captureSessionID)
+    #expect(await driver.starts == 3)
+    await model.shutdown()
   }
 
   @Test("FaceTime is preferred without acquisition; refresh preserves a valid explicit selection and excludes the plotter")
@@ -93,25 +123,24 @@ struct FlowAuthoringCameraTests {
     defer { try? FileManager.default.removeItem(at: directory) }
     let clock = AuthoringAdvancingClock(), frames = AuthoringMetadataFrames(stalled: true)
     let camera = PortraitStudioModel(library: DrawingLibrary(directoryURL: directory), photoAcquirer: AuthoringPhotoAcquirer(), frameSource: frames, captureClock: clock)
-    let pen = PortraitAuthoringModel(directory: directory.appendingPathComponent("unused")).strokeStyle
-    #expect(await camera.captureForPortfolio(strokeStyle: pen) == nil)
+    #expect(await camera.capturePhoto() == nil)
     #expect(camera.cameraStatus?.contains("fresh video") == true)
     #expect(!camera.screenIlluminationActive && !camera.isCapturing)
     #expect(await frames.materializations == 0)
     await frames.resume()
-    #expect(await camera.captureForPortfolio(strokeStyle: pen) != nil)
+    #expect(await camera.capturePhoto() != nil)
     #expect(camera.cameraStatus == nil)
     await camera.shutdown()
 
     let afterReady = AuthoringMetadataFrames(stalled: false, stallAfterReadiness: true)
     let interrupted = PortraitStudioModel(library: DrawingLibrary(directoryURL: directory.appendingPathComponent("interrupted")), photoAcquirer: AuthoringPhotoAcquirer(), frameSource: afterReady, captureClock: AuthoringAdvancingClock())
-    #expect(await interrupted.captureForPortfolio(strokeStyle: pen) == nil)
+    #expect(await interrupted.capturePhoto() == nil)
     #expect(interrupted.cameraStatus?.contains("Restart Camera") == true)
     #expect(interrupted.cameraStatus?.contains("after the face video appears") != true)
     await interrupted.shutdown()
 
     let waiting = PortraitStudioModel(library: DrawingLibrary(directoryURL: directory.appendingPathComponent("cancelled")), frameSource: AuthoringMetadataFrames(stalled: true))
-    let task = Task { await waiting.captureForPortfolio(strokeStyle: pen) }
+    let task = Task { await waiting.capturePhoto() }
     try await Task.sleep(for: .milliseconds(80))
     #expect(waiting.isCapturing && !waiting.screenIlluminationActive)
     await waiting.cancelRendering()
@@ -126,8 +155,7 @@ struct FlowAuthoringCameraTests {
     defer { try? FileManager.default.removeItem(at: directory) }
     let frames = AuthoringMetadataFrames(stalled: false), acquirer = AuthoringHeldAcquirer()
     let camera = PortraitStudioModel(library: DrawingLibrary(directoryURL: directory), photoAcquirer: acquirer, frameSource: frames)
-    let pen = PortraitAuthoringModel(directory: directory.appendingPathComponent("unused")).strokeStyle
-    let task = Task { await camera.captureForPortfolio(strokeStyle: pen) }
+    let task = Task { await camera.capturePhoto() }
     for _ in 0..<100 {
       if await acquirer.entered { break }
       try await Task.sleep(for: .milliseconds(20))
@@ -169,8 +197,7 @@ private actor AuthoringCameraDriver: CameraCaptureDriver {
   func stop() async { let old = frames; frames = nil; old?.cancel(); await old?.value }
 }
 private actor AuthoringPhotoAcquirer: PortraitPhotoAcquiring {
-  func acquire(_ input: PortraitPhotoInput) async throws -> PortraitAcquiredPhoto {
-    guard case .frame(let frame) = input else { throw CocoaError(.fileReadUnsupportedScheme) }
+  func acquire(_ frame: StampedFrame) async throws -> PortraitAcquiredPhoto {
     return .init(data: FlowAuthoringFixture.image(Int(frame.captureNanoseconds % 250)), sourcePixelExtent: nil)
   }
 }
@@ -207,7 +234,7 @@ private actor AuthoringMetadataFrames: PortraitFrameAcquiring {
 private actor AuthoringHeldAcquirer: PortraitPhotoAcquiring {
   private(set) var entered = false
   private var continuation: CheckedContinuation<Void, Never>?
-  func acquire(_ input: PortraitPhotoInput) async throws -> PortraitAcquiredPhoto {
+  func acquire(_ frame: StampedFrame) async throws -> PortraitAcquiredPhoto {
     entered = true
     await withCheckedContinuation { continuation = $0 }
     return .init(data: FlowAuthoringFixture.image(7), sourcePixelExtent: nil)

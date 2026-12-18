@@ -8,7 +8,6 @@ package struct FlowArtistMarks: Codable, Hashable, Sendable {
   package let loop: Double
   package let scale: Double
   package var isActive: Bool { wave > 0 || polygon > 0 || loop > 0 }
-  package var coordinates: [Double] { isActive ? [wave, polygon, loop, scale] : [0, 0, 0, 0] }
   package init(wave: Double = 0, polygon: Double = 0, loop: Double = 0, scale: Double = 0) {
     func bound(_ x: Double) -> Double { x.isFinite ? min(1, max(0, x)) : 0 }
     self.wave = bound(wave); self.polygon = bound(polygon); self.loop = bound(loop); self.scale = bound(scale)

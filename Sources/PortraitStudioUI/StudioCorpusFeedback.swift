@@ -194,6 +194,44 @@ final class StudioPopulationExposure {
     }
   }
 
+  /// Pair previews come from the exact displayed comparison, never a second
+  /// rendering of the gallery. These ephemeral samples have no saved attempt.
+  init(pair: StudioComparison, round: UUID, conditions: [String: String], writer: StudioCorpusWriter) {
+    let proof = pair.presentation
+    id = proof.id
+    targets = proof.candidates.map(\.id)
+    photo = proof.context.photo
+    self.round = round
+    capture = Task {
+      do {
+        let projection = try await Task.detached(priority: .userInitiated) {
+          let programs = pair.programs
+          let candidates = try proof.candidates.enumerated().map { index, candidate in
+            let geometry = try StudioPresentation.geometry(programs[index], context: proof.context)
+            let digest = ExchangeDigest.hash(try DrawingArtifactCoding.encoder().encode(geometry))
+            guard digest == proof.commitments[index].geometry else { throw CorpusError.invalid("Changed comparison geometry.") }
+            return CorpusPresentedCandidate(id: candidate.id, previewPNG: pair.images[index], source: proof.context.photo,
+              displayGeometry: geometry)
+          }
+          var facts = conditions
+          facts["round"] = round.uuidString.lowercased()
+          facts["renderer"] = proof.renderer
+          facts["rubric"] = proof.rubric
+          facts["presentation"] = proof.digest.description
+          facts["reference"] = proof.context.reference.description
+          facts["screenViewport"] = "Resizable A, prepared reference, B"
+          facts["appearance"] = proof.context.appearance.source.rawValue
+          return CorpusComparison(id: proof.id, candidates: candidates, prompt: proof.question, conditions: facts,
+            source: proof.context.photo)
+        }.value
+        return await writer.record(projection) ? writer : nil
+      } catch {
+        writer.status.reportWrite(error)
+        return nil
+      }
+    }
+  }
+
   func settle() async { _ = await capture.value }
 
   func record(_ event: PopulationDecision, superseding: UUID? = nil, restoringKill: Bool = false) async {
@@ -202,7 +240,7 @@ final class StudioPopulationExposure {
     switch event.vote {
     case .preferFirst, .preferSecond:
       answer = .selected(targets[event.vote == .preferFirst ? 0 : 1])
-    case .both: answer = .ranking(groups: [targets], unranked: [])
+    case .both: answer = .approved(targets)
     case .skip: answer = .abstained(reason: "Skip")
     case .reject, .neither: answer = .rejected(targets)
     case .clear where restoringKill: answer = .restored(event.targets)
@@ -216,7 +254,7 @@ final class StudioPopulationExposure {
 extension PortraitAuthoringModel {
   func populationExposure(id: UUID = UUID(), for members: [PopulationMember], sheet: PopulationSheet,
     prompt: String, conditions: [String: String], admission: CorpusAdmission? = nil) -> StudioPopulationExposure? {
-    guard let store, acceptsChanges, !members.isEmpty,
+    guard let store = populationStore, acceptsChanges, !members.isEmpty,
       currentPhotoRef == sheet.record.summary.photo else { return nil }
     guard let writer = StudioCorpusWriter.begin(store.library, status: corpusCaptureStatus, admission: admission) else { return nil }
     let basis = StudioPopulationPresentation(id: id, sheet: sheet,

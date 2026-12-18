@@ -178,3 +178,86 @@ struct DrawingLibraryFeedbackTests {
   }
 
 }
+
+extension DrawingLibraryFeedbackTests {
+  @Test("Cold replay completes a pending vote once and refuses a broken shared journal",
+    arguments: [LibraryExchangeCatalogBoundary.beforeSQLPublication, .afterSQLCommit])
+  func pendingVoteAtRestart(boundary: LibraryExchangeCatalogBoundary) async throws {
+    let fm = FileManager.default
+    let root = NeutralFeedbackFixture.root()
+    defer { try? fm.removeItem(at: root) }
+    let fixture = try NeutralFeedbackFixture(root: root.appendingPathComponent("fixture"))
+    let directory = root.appendingPathComponent("pending")
+    let writer = DrawingLibrary(directoryURL: directory)
+    let row = DrawingLibraryRecord(kind: "example.feedback-navigation/1", id: UUID(),
+      payload: Data("{\"selected\":1}".utf8))
+    let intent = DrawingLibraryCommitIntent()
+    try await writer.open()
+    try await writer.neutralFeedbackFault(boundary)
+    await #expect(throws: NeutralFeedbackFailure.self) {
+      try await writer.commitFeedback(fixture.publication, records: [row], intent: intent)
+    }
+    await writer.closeLibrary()
+
+    let broken = root.appendingPathComponent("broken")
+    try fm.copyItem(at: directory, to: broken)
+    let staging = broken.appendingPathComponent("exchange-staging")
+    let transactions = try fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)
+      .filter { UUID(uuidString: $0.lastPathComponent) != nil }
+    try #require(transactions.count == 1)
+    let journal = transactions[0].appendingPathComponent("journal.json")
+    let corrupt = Data("{".utf8)
+    try corrupt.write(to: journal)
+    if let output = ProcessInfo.processInfo.environment["STUDIO_BASELINE_ROOT"] {
+      let name = boundary == .afterSQLCommit ? "committed" : "unpublished"
+      let location = URL(fileURLWithPath: output).appendingPathComponent(name)
+      try fm.createDirectory(at: location, withIntermediateDirectories: false)
+      try JSONEncoder().encode(row).write(to: location.appendingPathComponent("vote.json"))
+      for path in [directory, broken] {
+        try fm.copyItem(at: path, to: location.appendingPathComponent(path.lastPathComponent))
+      }
+    }
+    let damaged = DrawingLibrary(directoryURL: broken)
+    await #expect(throws: (any Error).self) { try await damaged.open() }
+    #expect(try Data(contentsOf: journal) == corrupt)
+    await damaged.closeLibrary()
+
+    let fresh = DrawingLibrary(directoryURL: directory)
+    try await fresh.open()
+    #expect(try await fresh.record(row.key)?.payload == row.payload)
+    let first = try await fresh.commitFeedback(fixture.publication, records: [row], intent: intent)
+    #expect(try await fresh.commitFeedback(fixture.publication, records: [row], intent: intent) == first)
+    #expect(try await fresh.records(kind: row.kind).count == 1)
+    #expect(try NeutralFeedbackFixture.bytes(await fresh.feedback(first)) == NeutralFeedbackFixture.bytes(fixture.publication))
+    await fresh.closeLibrary()
+  }
+}
+
+extension DrawingLibraryFeedbackTests {
+  @Test("Previously frozen transaction clones recover exactly the pending decision",
+    .enabled(if: ProcessInfo.processInfo.environment["STUDIO_JOURNAL_REPLAY"] != nil))
+  func replayPinnedVote() async throws {
+    let base = try #require(ProcessInfo.processInfo.environment["STUDIO_JOURNAL_REPLAY"])
+    let root = NeutralFeedbackFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    for state in ["unpublished", "committed"] {
+      let source = URL(fileURLWithPath: base).appendingPathComponent(state)
+      let vote = try JSONDecoder().decode(DrawingLibraryRecord.self, from: Data(contentsOf: source.appendingPathComponent("vote.json")))
+      for variant in ["pending", "broken"] {
+        let copy = root.appendingPathComponent(state + variant)
+        try FileManager.default.copyItem(at: source.appendingPathComponent(variant), to: copy)
+        let library = DrawingLibrary(directoryURL: copy)
+        if variant == "broken" {
+          await #expect(throws: (any Error).self) { try await library.open() }
+        } else {
+          try await library.open()
+          try await library.recover()
+          #expect(try await library.record(vote.key)?.payload == vote.payload)
+          #expect(try await library.records(kind: vote.kind).count == 1)
+        }
+        await library.closeLibrary()
+      }
+    }
+  }
+}

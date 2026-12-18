@@ -47,24 +47,6 @@ package enum PortraitDrawingPreview {
     return image
   }
 
-  /// Replay of an older training item with no retained PNG. The former field
-  /// metric and bitmap dimensions remain part of that recorded presentation.
-  package static func historicalPNG(_ program: DrawingProgram, removed: Set<Int> = []) throws -> Data {
-    let scale = 640 / max(program.fieldExtent.width, program.fieldExtent.height)
-    let size = CGSize(width: max(1, ceil(program.fieldExtent.width * scale)),
-      height: max(1, ceil(program.fieldExtent.height * scale)))
-    let geometry = DrawingRenderGeometry.authored(program, physicalHeightMM: program.fieldExtent.height,
-      excluding: excludedIDs(program, removed))
-    let projected = DrawingViewportGeometry(geometry, point: { CGPoint(x: $0.x * scale, y: $0.y * scale) },
-      widthScale: scale, clipRect: CGRect(origin: .zero, size: size))
-    let context = try makeContext(viewport: size, backingScale: 1)
-    for line in projected.lines { line.stroke(in: context) }
-    guard let image = context.makeImage() else {
-      throw DrawingExchangeError.malformed("Cannot create a drawing preview.")
-    }
-    return try png(image)
-  }
-
   private static func excludedIDs(_ program: DrawingProgram, _ removed: Set<Int>) -> Set<StrokeID> {
     Set(removed.lazy.filter { program.strokes.indices.contains($0) }.map { program.strokes[$0].id })
   }

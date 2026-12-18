@@ -1867,19 +1867,14 @@ Studio's effective authoring style. Use Drawing Exchange for the complete
 revision, including its precise identities, ancestry and source. Device
 preparation and explicit Draw use the existing owners.
 
-The durable authoring catalog belongs to Portrait Studio. Source bytes, prepared
-inputs, retained Drawing revisions, recipes, round outcomes, choices, immutable
-pruning revisions, ranking features/previews, judgments, exclusions, frozen training
-snapshots, reports, checkpoints and activation history use that owner. Each
-operator mutation commits incrementally; no explicit Save is required for curation.
-A completed population commits its source reference, analyzed crop, exact line
-pool, seed, candidate memberships, ancestry, machine steps and presentation before
-display. Votes persist against that presentation. Saving a member commits the
-Drawing with its source and the save event together. Historical pruning and
-handoff retain the exact original Drawing revision. Rank retains exact features and previews for its
-judgments without promoting every unselected program into the gallery. Missing content,
-corruption or persistence failure is reported; uncertain mutations reconcile before
-retry. One writer owns a library. There is no separate portfolio head/delta writer.
+The Studio Library owns source bytes, prepared inputs, saved Drawings,
+population history and ordinary decisions. A generation commits its source,
+crop, bank, seed, membership, ancestry and selection policy before display.
+A learned birth also pins its training task. The isolated study accounts
+for each attempted proposal.
+Saving a member retains its exact Drawing, dependencies and save event.
+The Library admits a single writer and reconciles uncertain publication before
+retry. A broken archive cannot prevent work on an unrelated photo.
 
 Camera acquisition starts only from an explicit live-preview or capture action and
 a deliberately selected Studio device. Repeated live captures share the owned
@@ -1894,24 +1889,20 @@ and selection provenance; retrying the same identity cannot duplicate a source.
 Only the actual acquisition session supplies initial session grouping, never
 inferred subject identity. Required training assets are retained within the library.
 
-Photos are the navigation and training-coverage unit. Durable names and representative
-thumbnails identify sources and drawings. Browsing never creates a choice. Coverage
-uses the same effective-supervision projection as fitting; generated alternatives,
-undone edits and inherited masks do not count as new human labels. Exact frozen-data
-comparison distinguishes new/withdrawn supervision from navigation and distinguishes
-latest fit attempt, latest usable checkpoint and active checkpoint. Failed fitting
-does not consume pending feedback.
+Photos are the navigation unit. Manual crop and metadata changes preserve
+the original bytes and prior decisions. Browsing, saving, generating and
+receiving a result supply no preference labels. A/B requires two painted
+drawings in the same verified context. A correction supersedes the effective
+answer, Clear retracts it and Skip leaves prior answers intact. Private
+retention is optional. Erasing it cannot rewrite ordinary decisions.
 
-Population studies compare mark families or hold all but one class of strokes
-constant. Inspection, crop changes and reopening history supply no artistic
-judgment. A parent vote or comparison determines reproductive selection.
-Unanswered items stay unknown. Recombination and mutation use only whole
-lines from the selected parents. A single parent permits thinning alone.
-A bounded display clock advances through ranked descendants until paused,
-interrupted or at its step limit. Human votes alone supply training evidence.
-The optional local utility ranks automatic candidates when informative.
-Otherwise the fixed proxy ranks candidates. Neither establishes artistic quality.
-Navigation supersedes stale rendering and automatic playback.
+Kill and Undo govern the live roster. Every birth must satisfy the same
+geometry and diversity checks. Unscored and fixed ranking remain available.
+A local fit requires an explicit request, replayable operator decisions and a
+matching crop. It can affect future births only. Changing or invalid evidence
+blocks reuse. A failed fit leaves the fixed control available. The separate
+study cannot turn its result into a Studio default. No comparison, inference
+or simulation proves artistic quality or safe physical execution.
 
 A new population uses one opaque pen and a single field-space width. Review and
 retention require compatible, nondegenerate geometry. Historical unverified
@@ -1922,97 +1913,14 @@ from the saved crop. The ordinary drawing preflight applies the same machine
 and material policy to artwork from every producer. Nominal paper-space pen
 width remains optional.
 
-The following Flow authoring, pruning, ranking and fitting rules describe
-historical records and their retained implementation. The current Studio UI
-offers archive recovery and uses the ordinary Drawing editor. It does not
-offer historical training or collect new pruning targets and portfolio ranks.
-
-Earlier Flow authoring records keep their original storage semantics.
-A count/byte-bounded RAM hot tier
-rehydrates exact candidate Drawing/producer/units/links, complete prepared input,
-raster and preview from immutable Library CAS assets across multi-level branches,
-source/region navigation and cold reopen. Durable authored history grows with use;
-there is no lifetime entry or aggregate-byte generation quota. Candidate metadata,
-manifest and all part references publish atomically through the existing Library
-journal. Exact original Photo/input bytes are deduplicated, and bounded verified
-filesystem proofs avoid restaging or repeatedly hashing unchanged reused assets.
-Each closure remains bounded to 64 MiB/32 parts; RAM and selected-read materialization
-remain bounded independently of accumulated history. An exact-size refusal after
-round admission settles through the existing generation owner, without creating an
-uncertain-save recovery loop. Existing private-v1 history has a selected-only reader,
-with no global old-directory scan, automatic deletion or corruption fallback from
-marked CAS entries.
-Actual I/O failure retains normal persistence recovery. Private history adds no
-gallery Drawing, prepared-input browser entry or human judgment. Legacy missing material remains visibly
-unavailable and cannot cast a choice or open a nonfunctional editor.
-New generations never synthesize a Flow recipe or pruning mask to represent
-another artist. The historical renderer remains usable for exact evidence
-and diagnostics.
-
-Pruning removes/restores entire original polylines without changing surviving
-coordinates, order or pen style. Studio's local editing availability is independent
-of Plotter connection, calibration and motion. Comparison overlays state their
-read-only reason and provide a return-to-edit action; opening another edit clears
-inherited comparison state. Send availability derives from the visibly selected,
-loaded, supported and nonempty exact revision, its source/region and local
-persistence state. Photo-only, stale, loading, recovery and pending-region selections
-cannot send; a valid unplaced drawing may send regardless of Plotter readiness. Undo/Redo and operation provenance are retained.
-An autosaved unfinished edit supplies only its explicit corrections. **Finish
-pruning** declares a complete intended selection target, including target membership
-for retained lines; it is not required for persistence. Model-generated masks
-remain proposals rather than human labels. Empty results can remain portfolio
-evidence but cannot become executable drawing packages.
-
-Artistic ranking binds an exact randomized presentation and exact immutable output
-identities, including pruning masks. Equal ranks are ties, omitted items remain
-unknown, and Neither and Skip are distinct retained outcomes. A refinement choice
-is weaker evidence than an explicit ranking and does not label all unchosen items
-equal or rejected. Ranking revisions preserve the presentation and superseded
-judgments. Current-panel comparison freezes one current mask per included drawing;
-random version queries remove duplicate exact source/ordered-geometry/style/mask views without treating generated IDs or provenance as visual differences. Two-item
-queries prefer unjudged pairs and report exhaustion rather than claiming new feedback.
-Source/drawing exclusions affect future fitting without deleting their history or images. Subject identities require human declarations; photographic
-sessions may also retain unambiguous original acquisition metadata. Unknown identity
-is never inferred from pixels. Curated source-only collections retain exact image
-bytes and original provenance, import atomically and idempotently, and add no artistic
-preferences or completed targets.
-
-The historical Flow model describes Flow Edge generation and learned whole-line
-selection. Its fitting and evaluation guarantees below apply to earlier Flow records. A regularized image-conditioned pairwise utility learns recipe/output
-preferences. A contextual logistic head learns remove/restore/completed-target
-membership; explicit rankings of masks on an identical basis also constrain
-aggregate deletion utility. Different recipes or photos cannot identify a deletion
-effect. Output features include the actual retained geometry, so ranking pruned
-versions of one recipe does not collapse to a zero parameter difference. Photo
-interactions permit source-dependent preferences. This model cannot add geometry
-absent from the generated basis or alter mechanical calibration.
-
-Fitting freezes a portfolio revision, observation IDs and source/group partition.
-All exact-photo descendants and connected declared subject/session groups stay in
-one partition, including connections through excluded or unlabelled sources. Unused
-generated rows do not allocate training features or count as supervised coverage;
-Rank features and previews remain durable without retaining unused geometry.
-Comparisons crossing the split are excluded. Three or more groups
-permit a deterministic holdout; smaller fits remain explicitly experimental.
-Training/holdout losses, baseline losses, observation counts and group counts have
-distinct meanings. Deletion diagnostics also measure the deployed threshold and
-nonempty safeguard against keep-all correction burden where direct labels exist.
-Direct remove/keep label counts are reported separately for training and holdout;
-unknown or one-class holdout coverage keeps the checkpoint experimental. Readiness
-to fit is not evidence that deployment will reduce the artist's corrections.
-Fixtures and successful optimization do not establish the artist's human preference
-or cross-subject generalization.
-
-Checkpoints retain coefficients, exact data digests, feature/recipe/renderer and
-trainer revisions, optimization configuration, seed, inference threshold and
-nonempty policy. Known archived schemas remain readable without changing checkpoint
-identities; incompatible old models require refitting before current inference.
-Unsupported or malformed checkpoints are refused. No-label or
-one-class evidence cannot silently manufacture the missing component. Partial
-fits can be activated explicitly as experimental; absent deletion keeps the full
-basis. Activation and rollback preserve historical model selection and cannot
-change stroke populations. Cancellation cannot replace the active checkpoint. The [Studio guide](PORTRAIT_STUDIO.md) owns detailed
-operator steps, fitting limits and file layout.
+Flow archive recovery is explicit and read-only at the source. Inspect one
+candidate in its original session, resolve its verified materials and effective
+stroke mask, then confirm that selection. Recovery preserves the parent and
+retains the exact verified child where needed. Ambiguous, changed, oversized
+or incomplete evidence must fail visibly. No historical ranking, pruning,
+checkpoint or authoring interface runs during ordinary photo work. Historical
+records remain in place. See [Studio recovery](PORTRAIT_STUDIO.md#recover-a-drawing-from-the-flow-archive)
+for the operator procedure.
 
 Portrait Studio owns the authoring catalog at
 `~/Library/Application Support/PortraitStudio/DrawingLibrary/`. One absolute

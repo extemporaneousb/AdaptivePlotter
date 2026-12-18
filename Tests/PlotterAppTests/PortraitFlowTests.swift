@@ -61,7 +61,7 @@ struct PortraitFlowTests {
     var options = PortraitVectorOptions.flowDefaults
     options.tonalStrength = 0
     let restored = try JSONDecoder().decode(PortraitVectorOptions.self, from: JSONEncoder().encode(options))
-      .nativeOptions(rasterHeight: raster.height)
+      .resolved(rasterHeight: raster.height)
     #expect(restored.tonalStrength == 0)
     let cached = try PortraitFlowRenderer.layers(from: raster, options: restored, workspace: &workspace)
     let direct = try PortraitFlowRenderer.layers(from: raster, options: restored)

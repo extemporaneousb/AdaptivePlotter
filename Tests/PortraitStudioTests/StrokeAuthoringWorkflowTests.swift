@@ -134,7 +134,7 @@ struct StrokeAuthoringWorkflowTests {
       FIELD \(width) \(height)
       STROKE 0 0 \(width / 2) \(height / 2) \(width) \(height)
       """
-    let drawing = try await StrokeAuthoring.compile(text: source, exactBytes: nil, id: ProgramID())
+    let drawing = try await StrokeAuthoring.compile(text: source, exactBytes: nil, id: ProgramID()).drawing
     let stroke = try #require(drawing.program.strokes.first)
     let size = CGSize(width: 800, height: 520)
     let preview = PortraitPlanePreview.reference(drawing.program, physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height,
@@ -452,7 +452,7 @@ struct StrokeAuthoringWorkflowTests {
     let saving = browser.saveStroke(scratch, route: fixture.navigation)
     defer { gate.release() }
     try #require(await gate.waitUntilHeld())
-    let submitted = try #require(scratch.submitted)
+    let submitted = try #require(scratch.submitted).drawing
     browser.dismissStrokeAuthoring()
     gate.release()
     await saving.value
@@ -486,7 +486,7 @@ struct StrokeAuthoringWorkflowTests {
     let scratch = try #require(browser.beginStrokeAuthoring())
     try await library.editFault(boundary)
     await browser.saveStroke(scratch, route: fixture.navigation).value
-    let submitted = try #require(scratch.submitted)
+    let submitted = try #require(scratch.submitted).drawing
     let occurrence = try #require(await library.strokePendingReference(scratch.intentID))
     let resources = await library.pendingEditResources()
     #expect(resources.count == 1 && !resources.roots.isEmpty)

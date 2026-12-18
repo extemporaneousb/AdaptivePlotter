@@ -1714,12 +1714,12 @@ extension PlotterDrawingDraftEpisodeTests {
   @Test("active material revises exact plan identity without changing artwork or placement")
   func physicalMaterialPlanIdentity() async throws {
     let fixture = try await DrawingDraftAuthorityFixtureCache.load()
-    let candidate = try portraitPersistenceCandidate()
+    let sourceProgram = try portraitPersistenceProgram()
     let material = try PlotterModel.Digest(bytes: Array(repeating: 7, count: 32))
-    let ordinary = PlotterDrawingPlanningAdapter.buildDraft(program: candidate.program,
+    let ordinary = PlotterDrawingPlanningAdapter.buildDraft(program: sourceProgram,
       machineCenter: nil, uniformScale: 0.5, rotationDegrees: 15,
       drawableRegion: fixture.drawableRegion, registration: fixture.registration)
-    let adapted = PlotterDrawingPlanningAdapter.buildDraft(program: candidate.program,
+    let adapted = PlotterDrawingPlanningAdapter.buildDraft(program: sourceProgram,
       machineCenter: ordinary.center, uniformScale: 0.5, rotationDegrees: 15,
       drawableRegion: fixture.drawableRegion, registration: fixture.registration,
       materialContextHash: material)
@@ -1732,18 +1732,18 @@ extension PlotterDrawingDraftEpisodeTests {
     #expect(before.strokes.map(\.endingCheckpointID) != after.strokes.map(\.endingCheckpointID))
     #expect(ordinary.program == adapted.program)
     #expect(after.provenance.materialContextHash == material)
-    let model = DrawingFirstTestStorage.studio()
-    #expect(await model.acceptDrawingProjection(try drawingTestValue(program: candidate.program), operation: {}) == nil)
-    let bordered = PlotterDrawingPlanningAdapter.buildDraft(program: candidate.program,
+    let model = DrawingFirstTestStorage.received()
+    _ = try await model.receiveForInspection(drawingTestValue(program: sourceProgram))
+    let bordered = PlotterDrawingPlanningAdapter.buildDraft(program: sourceProgram,
       machineCenter: ordinary.center, uniformScale: 0.5, rotationDegrees: 15,
       drawableRegion: fixture.drawableRegion, registration: fixture.registration,
       drawBorder: true,
       materialContextHash: material)
     let program = try #require(bordered.program)
     let reference = try #require(model.projectedDrawing?.executionReference(for: program))
-    #expect(reference.sourceProgram == candidate.program)
+    #expect(reference.sourceProgram == sourceProgram)
     #expect(reference.matches(program))
-    #expect(program.contentHash != candidate.program.contentHash)
+    #expect(program.contentHash != sourceProgram.contentHash)
     #expect(bordered.plan?.provenance.materialContextHash == material)
     await model.shutdown()
   }

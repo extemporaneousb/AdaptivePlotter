@@ -7,15 +7,13 @@ import Observation
 final class PopulationPlayback {
   let id = UUID()
   let singleStep: Bool
-  let limit: Int
   private(set) var pending = Set<UUID>()
   @ObservationIgnored private var settled: CheckedContinuation<Void, Never>?
   @ObservationIgnored private var delay: Task<Void, Error>?
   @ObservationIgnored private var vacancies = [Int]()
 
-  init(singleStep: Bool, limit: Int) {
+  init(singleStep: Bool) {
     self.singleStep = singleStep
-    self.limit = limit
   }
 
   func beginKill(_ id: UUID) -> Bool { pending.insert(id).inserted }
@@ -67,12 +65,12 @@ extension PortraitAuthoringModel {
       try await Task.sleep(for: .seconds($0))
     }) {
     let state = population
-    guard !Task.isCancelled, acceptsChanges, !isBusy, !needsRecovery, stage == .explore,
-      !state.playing, !state.isReviewOnly, let current = state.current,
+    guard !Task.isCancelled, acceptsChanges, !isBusy, !needsRecovery,
+      state.fitting == nil, !state.playing, !state.isReviewOnly, let current = state.current,
       current.summary.photo == currentPhotoRef, !current.search.members.isEmpty else { return }
     let photo = current.summary.photo
     if !state.canContinue || state.runStep >= state.runLimit { state.runStep = 0 }
-    let run = PopulationPlayback(singleStep: singleStep || state.seconds == 0, limit: state.runLimit)
+    let run = PopulationPlayback(singleStep: singleStep || state.seconds == 0)
     state.playback = run
     var automatic = scheduled || (!run.singleStep && current.search.lineage != nil)
     state.clock = Task { @MainActor [weak self] in
@@ -80,7 +78,7 @@ extension PortraitAuthoringModel {
       while !Task.isCancelled {
         await run.waitForKills()
         guard !Task.isCancelled, state.playback === run, let self, self.acceptsChanges, !self.needsRecovery,
-          self.stage == .explore, self.currentPhotoRef == photo, !state.isReviewOnly, state.runStep < state.runLimit,
+          self.currentPhotoRef == photo, !state.isReviewOnly, state.runStep < state.runLimit,
           run.singleStep || state.seconds > 0 else { return }
         let before = state.selectedID
         await self.generatePopulation(evolving: true, clockID: run.id, automatic: automatic)

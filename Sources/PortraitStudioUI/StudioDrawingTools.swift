@@ -1,6 +1,7 @@
 import AppKit
 import PortraitCore
 import PortraitLibrary
+import PortraitArtists
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -21,29 +22,11 @@ package struct StudioDrawingTools: View {
     self.target = target
   }
 
-  private var canUseSelection: Bool {
-    if let drawing = route.drawing { return model.sketches.selected?.reference == drawing }
-    guard let photo = route.photo else { return true }
-    return authoring.hasLoadedPhoto(photo) && authoring.stage == .explore
-  }
-
   package var body: some View {
     HStack(spacing: 8) {
-      if model.codexTransport != nil {
-        Button("Prompt Codex", systemImage: "text.bubble") {
-          authoring.population.pause()
-          presenting = model.beginCodexForDrawing(authoring, route: route, observation: target) != nil
-        }
-        .disabled(!canUseSelection)
-        .help("Draft a Stroke drawing from a blank field or the selected crop. Review the input before sending.")
-        .accessibilityIdentifier("drawing.codex.author")
+      StudioDraftActions(model: model, route: $route, authoring: authoring, target: target) {
+        presenting = true
       }
-      Button("Author Stroke", systemImage: "chevron.left.forwardslash.chevron.right") {
-        authoring.population.pause()
-        presenting = model.beginStrokeAuthoring() != nil
-      }
-      .help("Type Stroke text or open a .stroke file.")
-      .accessibilityIdentifier("drawing.library.stroke.author")
     }
     .disabled(authoring.isBusy || authoring.needsRecovery || model.isBusy || model.editor != nil || model.isAuthoringStroke)
     .sheet(isPresented: $presenting) {
@@ -66,6 +49,58 @@ package struct StudioDrawingTools: View {
     presenting = false
     authoring.population.guidePresented = false
     if model.codexDraft != nil || model.strokeDraft != nil { model.dismissStrokeAuthoring() }
+  }
+}
+
+/// Both the embedded browser and the Drawing toolbar bind the same commands.
+/// Discovery only reads local state. It cannot prepare a crop or send a request.
+struct StudioDraftActions: View {
+  let model: DrawingLibraryBrowserModel
+  @Binding var route: DrawingLibraryRoute
+  let authoring: PortraitAuthoringModel?
+  let target: DrawingDestinationAuthoringTarget?
+  let presented: @MainActor () -> Void
+
+  struct Action: Identifiable {
+    let artist: StudioArtists.Descriptor
+    let context: StudioArtists.Context
+    let open: @MainActor () -> Bool
+    var id: String { artist.id }
+  }
+
+  private var context: StudioArtists.Context {
+    if let drawing = route.drawing, model.sketches.selected?.reference != drawing { return .verifying }
+    if let authoring, route.drawing == nil, let photo = route.photo, !authoring.hasLoadedPhoto(photo) { return .verifying }
+    return route.input == nil && route.photo == nil ? .blank : .photo
+  }
+
+  var actions: [Action] {
+    var result: [Action] = []
+    if model.codexTransport != nil {
+      result.append(.init(artist: StudioArtists.codex.descriptor, context: context) {
+        if let authoring { return model.beginCodexForDrawing(authoring, route: route, observation: target) != nil }
+        return model.beginCodexAuthoring(route: route, observation: target) != nil
+      })
+    }
+    result.append(.init(artist: StudioArtists.stroke.descriptor, context: .blank) {
+      model.beginStrokeAuthoring() != nil
+    })
+    return result
+  }
+
+  var body: some View {
+    ForEach(actions) { action in
+      Button(action.artist.title, systemImage: action.artist.symbol) {
+        guard let current = actions.first(where: { $0.id == action.id }),
+          current.artist.availability(current.context).ready else { return }
+        authoring?.population.pause()
+        if current.open() { presented() }
+      }
+      .disabled(model.isBusy || model.editor != nil || model.isAuthoringStroke ||
+        !action.artist.availability(action.context).ready)
+      .help(action.artist.help)
+      .accessibilityIdentifier(action.artist.accessibilityID)
+    }
   }
 }
 

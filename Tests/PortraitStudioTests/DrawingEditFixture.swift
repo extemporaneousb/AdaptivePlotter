@@ -74,7 +74,8 @@ enum DrawingEditFixture {
   }
   static func sourceFree() async throws -> Drawing {
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
-    return try await CatalogDrawingProducer().produce(input: .metricSquare40, settings: .init(style: style)).drawing
+    return try Drawing(program: DrawingProgramCatalog.program(for: .metricSquare40, style: style),
+      input: .none, parent: .none, producer: .init(id: "example.transfer", version: "1", recordJSON: Data("{}".utf8)))
   }
   static func json(_ object: Any) throws -> Data {
     try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])

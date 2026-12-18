@@ -148,9 +148,9 @@ make run-app-simulated
 
 `make drawing-app-test` runs the current-format browser, editing, Library and
 Plotter handoff suites on disposable data. Use it while changing Drawing workflows.
-`make quick-test` runs unit and component tests serially. Concurrent person
+`make quick-test` and `make test` run test cases serially. Concurrent person
 segmentation requests can stall in Apple Vision on the validation Mac. SwiftPM
-still compiles in parallel. The target excludes retained end-to-end Learning
+still compiles in parallel. The quick target excludes retained end-to-end Learning
 Path routes. `make journey-test` runs those routes
 sequentially. `make test` runs the complete suite. `make check` adds signed app,
 launcher, repository-contract, and diff validation; `make strict-check` repeats

@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import DrawingLibrary
+import PlotterModel
+import PlotterTestSupport
 import PortraitArtists
 import PortraitCore
 import PortraitLibrary
@@ -39,37 +41,27 @@ struct DrawingBrowserTests {
     browser.close(); await sketches.shutdown(); await library.closeLibrary()
   }
 
-  @Test("The photo-scoped Drawing detail restores exact saved revisions without browsing or changing the Flow selection")
+  @Test("The photo-scoped Drawing detail restores exact saved revisions without browsing or changing the photo selection")
   func exactPhotoDetailRoute() async throws {
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let authoring = PortraitAuthoringModel(directory: root, library: library, purpose: .validationFixture)
+    let authoring = PortraitAuthoringModel(directory: root, library: library)
     await authoring.open()
     let bytes = FlowAuthoringFixture.image(4)
     await authoring.addPhoto(data: bytes, title: "Photo A")
-    let store = try #require(authoring.store)
-    let source = try #require(authoring.selectedSource)
-    let photo = try #require(source.photo)
-    let frozenPhoto = try await store.sourcePhoto(source.id)
-    let options = PortraitAnalysisOptions(cropToFace: true, removeBackground: false,
-      manualRegion: .init(x: 0.125, y: 0.125, width: 0.75, height: 0.75))
-    let round = try await store.beginRound(sourceID: source.id, recipes: [.standard], analysisOptions: options)
-    let production = try await PortraitAuthoringRenderer().produce(data: bytes, recipe: .standard, strokeStyle: authoring.strokeStyle,
-      nominalPenWidthMM: nil, photo: frozenPhoto, analysisOptions: options)
-    try #require(production.artifacts.drawingInput?.photo.reference == photo)
-    try #require(production.drawing.program.strokes.count > 1)
-    let candidate = try await store.completeCandidate(roundID: round.id, slot: 0, production: production,
-      previewPNG: PortraitAuthoringRenderer.preview(production.drawing.program))
-    try await store.finishRound(round.id)
-    await authoring.browseCandidate(candidate.id, prune: true)
-    let original = try #require(try await authoring.retainedDrawing().reference)
-    let line = try #require(authoring.program?.strokes.first?.id)
-    await authoring.edit(.remove, ids: [line])
-    let pruned = try #require(try await authoring.retainedDrawing().reference)
+    let photo = try #require(authoring.currentPhotoRef)
+    authoring.population.options = .init(cropToFace: false, removeBackground: false)
+    await authoring.generatePopulation(seed: 47)
+    let member = try #require(authoring.population.members.max(by: { $0.lines.count < $1.lines.count }))
+    let original = try #require(await authoring.savePopulationMember(member.id))
+    let saved = try await library.drawing(original)
+    try #require(saved.program.strokes.count > 1)
+    let child = try saved.applying(.remove([saved.program.strokes[0].id]), to: original, programID: ProgramID())
+    let pruned = try await library.retain(child, reason: "committed-edit").reference
     try #require(original != pruned)
     let prunedValue = try await library.drawing(pruned)
     #expect(prunedValue.parent == .present(original))
-    let baseline = authoring.document
+    let baseline = try await library.recordRevision()
     let matching = try await library.drawings(in: .photo(photo)).entries.map(\.reference)
     #expect(matching.contains(original) && matching.contains(pruned))
     let sketches = PortraitSketchCollection(library: library)
@@ -80,7 +72,8 @@ struct DrawingBrowserTests {
       await browser.restore(DrawingLibraryRoute.restored(route.encoded), loadBrowseEntries: false)
       #expect(sketches.selected?.reference == reference)
       #expect(sketches.entries.isEmpty)
-      #expect(authoring.document == baseline)
+      #expect(try await library.recordRevision() == baseline)
+      #expect(authoring.currentPhotoRef == photo)
     }
     route.showDrawing(pruned, forPhoto: photo)
     let parentRoute = try await route.resolvingParent(original, in: library)
@@ -189,34 +182,18 @@ struct DrawingBrowserTests {
   private func descendants(_ view: NSView) -> [NSView] {
     [view] + view.subviews.flatMap { descendants($0) }
   }
-  private func accessibilityTree(_ root: any NSAccessibilityProtocol) -> [any NSAccessibilityProtocol] {
-    var pending: [any NSAccessibilityProtocol] = [root]
-    if let window = root as? NSWindow, let content = window.contentView {
-      pending.append(content)
-      pending += NSAccessibility.unignoredChildrenForOnlyChild(from: content).compactMap { $0 as? any NSAccessibilityProtocol }
-    }
-    var visited = Set<ObjectIdentifier>()
-    var result: [any NSAccessibilityProtocol] = []
-    while let element = pending.popLast(), result.count < 4096 {
-      guard visited.insert(ObjectIdentifier(element)).inserted else { continue }
-      result.append(element)
-      pending += (element.accessibilityChildren() ?? []).compactMap { $0 as? any NSAccessibilityProtocol }.reversed()
-    }
-    return result
-  }
-  private func action(_ identifier: String, label: String, in window: NSWindow) -> (any NSAccessibilityProtocol)? {
-    let buttons = accessibilityTree(window).filter { $0.accessibilityRole() == .button }
+  private func action(_ identifier: String, label: String, in window: NSWindow) -> HostedAccessibility? {
+    let buttons = HostedAccessibility.tree(window).filter { $0.accessibilityRole() == .button }
     return buttons.first { $0.accessibilityIdentifier() == identifier }
-      ?? buttons.first { $0.accessibilityLabel() == label || ($0 as? NSButton)?.title == label }
+      ?? buttons.first { $0.accessibilityLabel() == label || ($0.object as? NSButton)?.title == label }
   }
-  private func enabled(_ element: any NSAccessibilityProtocol) -> Bool {
-    if let control = element as? NSControl { return control.isEnabled }
-    if element.responds(to: NSSelectorFromString("isAccessibilityEnabled")) { return element.isAccessibilityEnabled() }
-    return true
+  private func enabled(_ element: HostedAccessibility) -> Bool {
+    if let control = element.object as? NSControl { return control.isEnabled }
+    return element.isAccessibilityEnabled()
   }
   private func actionDiagnostics(_ window: NSWindow) -> String {
-    accessibilityTree(window).filter { $0.accessibilityRole() == .button }.prefix(40).map {
-      "id=\($0.accessibilityIdentifier() ?? "nil") label=\($0.accessibilityLabel() ?? ($0 as? NSButton)?.title ?? "nil") enabled=\(enabled($0))"
+    HostedAccessibility.tree(window).filter { $0.accessibilityRole() == .button }.prefix(40).map {
+      "id=\($0.accessibilityIdentifier() ?? "nil") label=\($0.accessibilityLabel() ?? ($0.object as? NSButton)?.title ?? "nil") enabled=\(enabled($0))"
     }.joined(separator: "; ")
   }
   private func press(_ identifier: String, label: String, in window: NSWindow) throws {
@@ -242,38 +219,6 @@ struct DrawingBrowserTests {
     }
     view.layoutSubtreeIfNeeded(); view.window?.displayIfNeeded(); view.displayIfNeeded()
   }
-  private func hostElementDiagnostics(_ elements: [any NSAccessibilityProtocol]) -> String {
-    elements.prefix(64).map {
-      "role=\(String(describing: $0.accessibilityRole())) id=\($0.accessibilityIdentifier() ?? "nil") label=\($0.accessibilityLabel() ?? "nil")"
-    }.joined(separator: "; ")
-  }
-  private func diagnoseKnownHostedControl() async {
-    let identifier = "dx08.hostProbe.knownButton"
-    let host = NSHostingController(rootView: VStack {
-      Text("Independent DX08 host probe")
-      Button("Known DX08 Button") { }.accessibilityIdentifier(identifier)
-    }.padding(12).background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, .light))
-    host.sizingOptions = []
-    let window = NSWindow(contentRect: .init(x: -10000, y: -10000, width: 320, height: 160),
-      styleMask: [.borderless], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua)
-    window.backgroundColor = .windowBackgroundColor; window.contentViewController = host
-    window.setContentSize(.init(width: 320, height: 160)); window.orderFront(nil)
-    defer { window.orderOut(nil); window.contentViewController = nil; window.close() }
-    await settleHostedView(host.view)
-    let before = accessibilityTree(window)
-    print("DX08 independent host before initialization: found=\(before.contains { $0.accessibilityIdentifier() == identifier }) finished=\(NSRunningApplication.current.isFinishedLaunching) active=\(NSApp.isActive) key=\(window.isKeyWindow) elements=\(hostElementDiagnostics(before))")
-    // Complete only this test process's ordinary AppKit initialization. This
-    // launches no application process and neither activates nor keys a window.
-    if !NSRunningApplication.current.isFinishedLaunching {
-      NSApplication.shared.finishLaunching()
-      await settleHostedView(host.view)
-    }
-    let after = accessibilityTree(window)
-    print("DX08 independent host after initialization: found=\(after.contains { $0.accessibilityIdentifier() == identifier }) finished=\(NSRunningApplication.current.isFinishedLaunching) active=\(NSApp.isActive) key=\(window.isKeyWindow) elements=\(hostElementDiagnostics(after))")
-    // The probe is diagnostic only. Production route assertions below remain
-    // mandatory even if this host cannot expose the independent known button.
-  }
   private func eraseFirstLine(_ canvas: PortraitLineEditorNSView) throws {
     let program = try #require(canvas.program)
     let geometry = PortraitLineSelectionGeometry(program: program, size: canvas.bounds.size)
@@ -291,7 +236,7 @@ struct DrawingBrowserTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func standaloneNativeEditorRoute() async throws {
     _ = NSApplication.shared
-    await diagnoseKnownHostedControl()
+    HostedAccessibility.enable()
     let root = DrawingEditFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
     let acquisition = PortraitStudioModel(library: library)
@@ -321,7 +266,6 @@ struct DrawingBrowserTests {
     }
     window.orderFront(nil)
     await settleHostedView(host.view)
-    print("DX08 production browser host: finished=\(NSRunningApplication.current.isFinishedLaunching) elements=\(hostElementDiagnostics(accessibilityTree(window)))")
     do {
       try #require(await waitForUI {
         acquisition.sketches.scope == .all && !acquisition.sketches.isLoading && acquisition.sketches.selected?.reference == baseRef
@@ -343,20 +287,36 @@ struct DrawingBrowserTests {
       try #require(await waitForUI { self.action("drawing.membershipEditor.done", label: "Done", in: sheet).map(self.enabled) == true },
         "Done unavailable. Actions: \(actionDiagnostics(sheet))")
       try press("drawing.membershipEditor.done", label: "Done", in: sheet)
-      try #require(await waitForUI { window.attachedSheet == nil && acquisition.sketches.selected?.reference != baseRef })
+      try #require(await waitForUI {
+        guard let current = acquisition.sketches.selected?.reference else { return false }
+        return window.attachedSheet == nil && current != baseRef &&
+          self.action("drawing.library.edit", label: "Edit", in: window).map(self.enabled) == true
+      }, "The retained child did not become editable after Done.")
       let child = try #require(acquisition.sketches.selected)
       #expect(child.parent == .present(baseRef))
       #expect(child.program.strokes == Array(base.program.strokes.dropFirst()))
       let count = try await library.drawings().entries.count
       #expect(count == 2)
-      try press("drawing.library.edit", label: "Edit", in: window)
+      // The Library read above can yield to a refresh of the selection.
+      // Wait until the exact child is editable, and press that same control.
+      var editChild: HostedAccessibility?
+      try #require(await waitForUI {
+        guard !acquisition.sketches.isLoading, acquisition.sketches.selected?.reference == child.reference,
+          let control = self.action("drawing.library.edit", label: "Edit", in: window),
+          self.enabled(control) else { return false }
+        editChild = control
+        return true
+      }, "Child unavailable after refresh. Actions: \(actionDiagnostics(window))")
+      try #require(editChild?.accessibilityPerformPress() == true)
       #expect(window.attachedSheet == nil)
       let cancelledSheet = window
       if let content = cancelledSheet.contentView { await settleHostedView(content) }
       try #require(await waitForUI { self.action("drawing.membershipEditor.cancel", label: "Cancel", in: cancelledSheet).map(self.enabled) == true },
         "Cancel unavailable. Actions: \(actionDiagnostics(cancelledSheet))")
       try press("drawing.membershipEditor.cancel", label: "Cancel", in: cancelledSheet)
-      try #require(await waitForUI { window.attachedSheet == nil })
+      try #require(await waitForUI {
+        window.attachedSheet == nil && self.action("drawing.library.edit", label: "Edit", in: window).map(self.enabled) == true
+      })
       #expect(acquisition.sketches.selected?.reference == child.reference)
       #expect(try await library.drawings().entries.count == count)
       window.orderOut(nil); window.contentViewController = nil

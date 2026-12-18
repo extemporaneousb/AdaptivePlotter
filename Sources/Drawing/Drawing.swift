@@ -201,17 +201,6 @@ public enum DrawingStrokeMembership {
     return universe.strokes.filter { target.contains($0.id) }
   }
 }
-public struct DrawingProduction<Artifacts: Sendable>: Sendable {
-  public let drawing: Drawing
-  public let artifacts: Artifacts
-  public init(drawing: Drawing, artifacts: Artifacts) { self.drawing = drawing; self.artifacts = artifacts }
-}
-public protocol DrawingProducing: Sendable {
-  associatedtype Input: Sendable
-  associatedtype Settings: Sendable
-  associatedtype Artifacts: Sendable
-  func produce(input: Input, settings: Settings) async throws -> DrawingProduction<Artifacts>
-}
 
 struct DrawingMembershipReceipt: Codable {
   var profile = "adaptiveplotter.stroke-membership/1"

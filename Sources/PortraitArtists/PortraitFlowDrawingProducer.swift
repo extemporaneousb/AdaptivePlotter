@@ -5,21 +5,19 @@ import PlotterModel
 import PortraitCore
 
 /// Produces and admits a Drawing without retaining it.
-package struct PortraitFlowDrawingProducer: DrawingProducing {
+package struct PortraitFlowDrawingProducer: Sendable {
   package struct Input: Sendable {
     package let data: Data
     package let sourcePixelExtent: PortraitSourceCropExtent?
-    package let preparedSource: PortraitSourcePreparation?
     package let input: SourceLink<ImageInputRef>
     package let parent: SourceLink<DrawingRef>
     package let photo: FrozenPhotoRecord?
 
     package init(data: Data, sourcePixelExtent: PortraitSourceCropExtent? = nil,
-      preparedSource: PortraitSourcePreparation? = nil,
       input: SourceLink<ImageInputRef> = .unavailable(reason: "Transient Flow input has not been retained", knownRef: nil),
       parent: SourceLink<DrawingRef> = .none, photo: FrozenPhotoRecord? = nil) {
       self.data = data; self.sourcePixelExtent = sourcePixelExtent
-      self.preparedSource = preparedSource; self.input = input; self.parent = parent; self.photo = photo
+      self.input = input; self.parent = parent; self.photo = photo
     }
   }
 
@@ -29,6 +27,11 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
     package let strokeStyle: StrokeStyle
     package let nominalPenWidthMM: Double?
     package let materialContext: PortraitMaterialContext?
+    // Matched Flow receives the exact prepared raster. It never re-applies
+    // automatic cropping or background removal to those pixels.
+    fileprivate static func matched(_ style: StrokeStyle) -> Self {
+      .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false), strokeStyle: style)
+    }
     fileprivate var redrawNominalWidthMM: Double? {
       nominalPenWidthMM ?? materialContext.map {
         DrawingMaterialGeometryPolicy.selectWidth(profile: $0.profile, measurementIsApplicable: false).width
@@ -49,14 +52,9 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
     }
   }
 
-  /// External artifact admission explicitly does not assert a fresh render.
-  package enum Origin: String, Codable, Sendable {
-    case providedArtifacts, reusedArtifacts
-  }
-
   /// A validator's caller supplies the expected frozen origin. Recognizing a
   /// rendered receipt verifies artifact binding, not renderer authentication or
-  /// deterministic reproduction. Only produce invokes the live renderer.
+  /// deterministic reproduction. Fresh work always enters through the registry.
   package enum ReceiptOrigin: String, Sendable {
     case rendered, providedArtifacts, reusedArtifacts
   }
@@ -64,16 +62,23 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
   private let host: ArtistHost
   private let redrawProofs = RedrawProofCache()
 
-  package init(host: ArtistHost = .shared) { self.host = host }
+  init(host: ArtistHost) { self.host = host }
 
-  package func produce(input: Input, settings: Settings) async throws -> DrawingProduction<PortraitRenderResult> {
-    try await produce(input: input, settings: settings, preparationCache: nil)
-  }
-
-  package func produce(input: Input, settings: Settings,
-    preparationCache: PortraitFlowPreparationCache?) async throws -> DrawingProduction<PortraitRenderResult> {
+  package func draw(input: Input, settings: Settings, preparationCache: PortraitFlowPreparationCache? = nil,
+    attempt: ArtistAttempt = .replay)
+    async throws -> StudioArtistDraft<PortraitRenderResult> {
+    try Task.checkCancellation()
+    // A fresh request cannot assert a retained crop or a parent. Redraw and
+    // comparison own the checks for those exact, already published inputs.
+    guard case .unavailable(_, nil) = input.input, input.parent == .none else {
+      throw DrawingExchangeError.mismatchedParent
+    }
+    try input.input.validate()
+    if let photo = input.photo, photo.record.original.object != ExchangeDigest.hash(input.data) {
+      throw DrawingExchangeError.digestMismatch("Flow photo and original")
+    }
     let (rendered, initialClaim) = try await PortraitFlowProducerClaim.renderAndClaim(input: input,
-      settings: settings, preparationCache: preparationCache, host: host)
+      settings: settings, preparationCache: preparationCache, host: host, attempt: attempt)
     var result = rendered
     let boundInput: Input
     let claim: PortraitFlowProducerClaim
@@ -85,16 +90,15 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
         identity: .init(issuer: photo.reference.issuer))
     } else { frozen = nil }
     if let photo = input.photo, let frozen {
-      result.drawingInput = frozen
       result.artistProvenance = result.artistProvenance?.bindingImageInput(frozen.reference)
-      boundInput = Input(data: input.data, sourcePixelExtent: input.sourcePixelExtent, preparedSource: input.preparedSource,
+      boundInput = Input(data: input.data, sourcePixelExtent: input.sourcePixelExtent,
         input: .present(frozen.reference), parent: input.parent, photo: photo)
       // Only the ImageInput link changed. The concrete render's raster/program,
       // source/settings and validated proof remain the identical values.
       claim = initialClaim.bindingImageInput(frozen.reference)
     } else { boundInput = input; claim = initialClaim }
     do {
-      return try Self.admitBound(result: result, input: boundInput, settings: settings, claim: claim)
+      return try Self.admitBound(result: result, input: boundInput, settings: settings, claim: claim, pendingInput: frozen)
     } catch is CancellationError { throw CancellationError() }
     catch {
       guard let preparedSource = result.preparedSource else { throw error }
@@ -103,19 +107,14 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
     }
   }
 
-  package struct RedrawProduction: Sendable {
-    package let drawing: Drawing
-    package let artifacts: PortraitRenderResult
-    package let dependencies: [DrawingRef]
-  }
-
   /// Invoke the current Flow artist on the exact recorded source and crop.
   /// A same-input stroke edit can supply its verified chain back to its
   /// recipe. Every reference in that chain must match the retained parent link.
   package func redraw(parent: Drawing, recipeLineage: [Drawing] = [],
     retainedInput: FrozenImageInputRecord, size: Size2<MachineSpace>, target: DrawingTarget? = nil,
-    loadDrawing: (@Sendable (DrawingRef) async throws -> Drawing)? = nil, capture: ArtistCapture? = nil)
-    async throws -> RedrawProduction {
+    loadDrawing: (@Sendable (DrawingRef) async throws -> Drawing)? = nil, attempt: ArtistAttempt = .replay,
+    capture: ArtistCapture? = nil)
+    async throws -> StudioArtistDraft<PortraitRenderResult> {
     try Task.checkCancellation()
     var source = parent
     var editDependencies = [DrawingRef]()
@@ -147,6 +146,7 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
       throw DrawingExchangeError.unsupportedFeature("Exact Flow raster")
     }
     let field = try PortraitVectorizer.fieldExtent(for: raster)
+    try Self.checkTarget(target, field: field, size: size)
     let expectedWidth = size.height * field.width / field.height
     // The UI rounds entered physical dimensions. Preserve the original
     // framing within that rounding tolerance. Stretching is an explicit edit.
@@ -168,13 +168,11 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
     let settings = claim.settings.redrawSettings
     let sourceInput = Input(data: original, sourcePixelExtent: claim.sourcePixelExtent,
       input: .present(retainedInput.reference), parent: .present(parentRef), photo: retainedInput.photo)
-    var result = try await renderRetained(raster: raster, input: sourceInput, settings: settings,
-      size: size, target: target, workspace: proof.workspace, capture: capture)
-    result.drawingInput = retainedInput
+    let result = try await renderRetained(raster: raster, input: sourceInput, settings: settings,
+      size: size, target: target, workspace: proof.workspace, attempt: attempt, capture: capture)
     let checked = try PortraitFlowProducerClaim(result: result, input: sourceInput,
       settings: settings, origin: ReceiptOrigin.rendered.rawValue, redrawRecipe: recipeRef)
-    let admitted = try Self.admitBound(result: result, input: sourceInput, settings: settings, claim: checked)
-    return RedrawProduction(drawing: admitted.drawing, artifacts: admitted.artifacts,
+    return try Self.admitBound(result: result, input: sourceInput, settings: settings, claim: checked,
       dependencies: [parentRef] + editDependencies + proof.ancestors)
   }
 
@@ -182,37 +180,49 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
   /// The original image stays local and binds the Photo and ImageInput proof.
   package func matchedFlow(retainedInput: FrozenImageInputRecord, raster: PortraitRaster,
     style: StrokeStyle, size: Size2<MachineSpace>?, target: DrawingTarget?, budget: ArtistBudget,
-    capture: ArtistCapture? = nil) async throws -> DrawingProduction<PortraitRenderResult> {
+    attempt: ArtistAttempt = .replay, capture: ArtistCapture? = nil) async throws -> StudioArtistDraft<PortraitRenderResult> {
+    try Task.checkCancellation()
+    try raster.validateAnalysisEvidence()
     guard PortraitImageAnalyzer.cachedRasterIsCompatible(raster, with: .flowEdges),
       let data = retainedInput.photo.assets.first(where: { $0.descriptor.asset == retainedInput.photo.record.original })?.bytes else {
       throw DrawingExchangeError.unsupportedFeature("Matched Flow requires an exact retained Flow crop")
     }
-    let input = Input(data: data, input: .present(retainedInput.reference), photo: retainedInput.photo)
-    let settings = Settings(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false),
-      strokeStyle: style)
-    var result = try await renderRetained(raster: raster, input: input, settings: settings,
-      size: size, target: target, workspace: nil, capture: capture, budget: budget)
     let identity = ExchangeIdentity(issuer: retainedInput.reference.issuer, revision: retainedInput.reference.revision)
-    guard try PortraitDrawingImages.input(result: result, data: data, photo: retainedInput.photo,
-      identity: identity)?.reference == retainedInput.reference else {
+    let field = try PortraitVectorizer.fieldExtent(for: raster)
+    try Self.checkTarget(target, field: field, size: size)
+    guard let verified = try PortraitDrawingImages.input(raster: raster, field: field, data: data,
+      photo: retainedInput.photo, identity: identity), verified.reference == retainedInput.reference,
+      verified.record.originalJSON == retainedInput.record.originalJSON else {
       throw DrawingExchangeError.digestMismatch("Matched Flow crop and field")
     }
-    result.drawingInput = retainedInput
+    let input = Input(data: data, input: .present(retainedInput.reference), photo: retainedInput.photo)
+    let settings = Settings.matched(style)
+    let result = try await renderRetained(raster: raster, input: input, settings: settings,
+      size: size, target: target, workspace: nil, attempt: attempt, capture: capture, budget: budget)
     let claim = try PortraitFlowProducerClaim(result: result, input: input, settings: settings,
       origin: ReceiptOrigin.rendered.rawValue, matched: true)
     return try Self.admitBound(result: result, input: input, settings: settings, claim: claim)
   }
 
+  // Older receipts can record a size limited by a smaller device target.
+  // Replay their exact request, but never apply stale evidence to new work.
+  private static func checkTarget(_ target: DrawingTarget?, field: Size2<FieldSpace>,
+    size: Size2<MachineSpace>?) throws {
+    if let target, target.field != field || target.intendedSize != size {
+      throw DrawingExchangeError.unsupportedFeature("Refresh the drawing target before continuing.")
+    }
+  }
+
   private func renderRetained(raster: PortraitRaster, input: Input, settings: Settings,
     size: Size2<MachineSpace>?, target: DrawingTarget?, workspace: PortraitFlowRenderer.Workspace?,
-    capture: ArtistCapture? = nil, budget: ArtistBudget = .standard)
+    attempt: ArtistAttempt, capture: ArtistCapture? = nil, budget: ArtistBudget = .standard)
     async throws -> PortraitRenderResult {
     try Task.checkCancellation()
     return try await PortraitImageAnalyzer(artistHost: host).render(.init(data: input.data,
       pose: .front, style: .flowEdges, options: settings.analysisOptions, cachedRaster: raster,
       strokeStyle: settings.strokeStyle, vectorOptions: settings.vectorOptions,
       sourcePixelExtent: input.sourcePixelExtent, flowWorkspace: workspace, requestedSize: size,
-      target: target, inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM, capture: capture, budget: budget))
+      target: target, inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM, capture: capture, budget: budget, attempt: attempt))
   }
 
   package struct RedrawVerificationStatistics: Sendable {
@@ -310,16 +320,24 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
           prior.1.sourcePixelExtent == expected.sourcePixelExtent, size != nil else {
           throw DrawingExchangeError.invalidProducer("Retained Flow redraw recipe")
         }
+      } else if expected.matched != nil {
+        guard expected.origin == ReceiptOrigin.rendered.rawValue, expected.sourcePixelExtent == nil,
+          expected.settings == .matched(expected.settings.strokeStyle) else {
+          throw DrawingExchangeError.invalidProducer("Retained matched Flow recipe")
+        }
+      } else {
+        // Only the ordinary root requested analysis. Descendants inherit
+        // the verified crop, even when a matched root used an external crop.
+        try PortraitImageAnalyzer.validateRetainedOptions(expected.settings.analysisOptions, raster: raster)
       }
       prior = (ref, expected)
       guard replay else { continue }
       let input = Input(data: original, sourcePixelExtent: expected.sourcePixelExtent,
         input: expected.input, parent: expected.parent, photo: retainedInput.photo)
       do {
-        if expected.matched == nil { try PortraitImageAnalyzer.validateRetainedOptions(expected.settings.analysisOptions, raster: raster) }
         let reproduced = try await renderRetained(raster: raster, input: input, settings: expected.settings,
           size: size, target: expected.authoringContext?.target, workspace: workspace,
-          budget: expected.authoringContext?.budget ?? .standard)
+          attempt: expected.authoringContext?.attempt ?? .replay, budget: expected.authoringContext?.budget ?? .standard)
         let replayed = try PortraitFlowProducerClaim(result: reproduced, input: input, settings: expected.settings,
           origin: expected.origin, redrawRecipe: expected.redrawRecipe, matched: expected.matched != nil)
         guard reproduced.program.contentHash == programHash, replayed == expected else {
@@ -359,30 +377,20 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
     return claim
   }
 
-  package static func admit(result: PortraitRenderResult, input: Input, settings: Settings,
-    origin: Origin) throws -> DrawingProduction<PortraitRenderResult> {
-    if let photo = input.photo, let frozen = try PortraitDrawingImages.input(result: result, data: input.data, photo: photo,
-      identity: .init(issuer: photo.reference.issuer)) {
-      var bound = result; bound.drawingInput = frozen
-      bound.artistProvenance = result.artistProvenance?.bindingImageInput(frozen.reference)
-      let prepared = Input(data: input.data, sourcePixelExtent: input.sourcePixelExtent, preparedSource: input.preparedSource,
-        input: .present(frozen.reference), parent: input.parent, photo: photo)
-      return try admitBound(result: bound, input: prepared, settings: settings, origin: origin.rawValue)
-    }
-    return try admitBound(result: result, input: input, settings: settings, origin: origin.rawValue)
-  }
-
-  /// Validate the exact artifacts against the caller's expected origin.
-  package static func validator(result: PortraitRenderResult, input: Input,
-    settings: Settings, origin: Origin) throws -> DrawingProducerValidator {
-    try validator(result: result, input: input, settings: settings,
-      expectedOrigin: origin == .providedArtifacts ? .providedArtifacts : .reusedArtifacts)
-  }
-
+  /// Historical claims are verified against their supplied artifacts. This
+  /// reader does not mint drafts, invoke the artist or claim a new attempt.
   package static func validator(result: PortraitRenderResult, input: Input,
     settings: Settings, expectedOrigin: ReceiptOrigin, redrawRecipe: DrawingRef? = nil) throws -> DrawingProducerValidator {
     let claim = try PortraitFlowProducerClaim(result: result, input: input,
       settings: settings, origin: expectedOrigin.rawValue, redrawRecipe: redrawRecipe)
+    if case .present(let reference) = input.input {
+      guard let photo = input.photo,
+        let expected = try PortraitDrawingImages.input(result: result, data: input.data,
+          photo: photo, identity: .init(issuer: reference.issuer, revision: reference.revision)),
+        expected.reference == reference else {
+        throw DrawingExchangeError.invalidProducer("Flow claim does not describe the supplied image preparation")
+      }
+    }
     return boundValidator(claim: claim, program: result.program)
   }
 
@@ -407,13 +415,17 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
   }
 
   private static func admitBound(result: PortraitRenderResult, input: Input, settings: Settings,
-    origin: String) throws -> DrawingProduction<PortraitRenderResult> {
-    let claim = try PortraitFlowProducerClaim(result: result, input: input, settings: settings, origin: origin)
-    return try admitBound(result: result, input: input, settings: settings, claim: claim)
-  }
-
-  private static func admitBound(result: PortraitRenderResult, input: Input, settings: Settings,
-    claim: PortraitFlowProducerClaim) throws -> DrawingProduction<PortraitRenderResult> {
+    claim: PortraitFlowProducerClaim, pendingInput: FrozenImageInputRecord? = nil,
+    dependencies: [DrawingRef] = []) throws -> StudioArtistDraft<PortraitRenderResult> {
+    guard let provenance = result.artistProvenance, let use = result.artistUse,
+      case let .image(digest, geometry, reference) = provenance.input,
+      digest.description == claim.sourceSHA256, reference == input.input,
+      geometry.encodedSourceToInput != nil, geometry.inputToField != nil,
+      provenance.identity == ArtistIdentity(artist: PortraitFlowProducerClaim.producerID,
+        revision: claim.rendererRevision), claim.input == input.input, claim.parent == input.parent,
+      claim.settings == settings, claim.programHash == result.program.contentHash.description else {
+      throw DrawingExchangeError.invalidProducer(PortraitFlowProducerClaim.producerID)
+    }
     let receipt = try DrawingProducerReceipt(id: PortraitFlowProducerClaim.producerID,
       version: PortraitFlowProducerClaim.version,
       recordJSON: PortraitCandidateCoding.encoder().encode(claim))
@@ -422,7 +434,8 @@ package struct PortraitFlowDrawingProducer: DrawingProducing {
       producer: receipt, units: DrawingUnits(nominalPenWidthMM: settings.nominalPenWidthMM,
         intendedPhysicalFieldMM: claim.intendedPhysicalField),
       validator: validator)
-    return DrawingProduction(drawing: drawing, artifacts: result)
+    return try StudioArtistDraft(drawing: drawing, artifacts: result, provenance: provenance,
+      pendingInput: pendingInput, dependencies: dependencies, use: use)
   }
 }
 
@@ -470,6 +483,11 @@ package struct PortraitFlowProducerClaim: Codable, Equatable, Sendable {
       (claim.redraw == nil) == (claim.redrawRecipe == nil), claim.matched == nil || claim.redraw == nil else {
       throw DrawingExchangeError.invalidProducer(receipt.id)
     }
+    if claim.redrawRecipe == nil {
+      guard claim.parent == .none else { throw DrawingExchangeError.mismatchedParent }
+    } else {
+      guard case .present = claim.parent else { throw DrawingExchangeError.mismatchedParent }
+    }
     return claim
   }
 
@@ -488,18 +506,18 @@ package struct PortraitFlowProducerClaim: Codable, Equatable, Sendable {
   /// Neither path accepts arbitrary cached raster evidence from an Input.
   static func renderAndClaim(input: PortraitFlowDrawingProducer.Input,
     settings: PortraitFlowDrawingProducer.Settings,
-    preparationCache: PortraitFlowPreparationCache? = nil, host: ArtistHost) async throws -> (PortraitRenderResult, Self) {
+    preparationCache: PortraitFlowPreparationCache?, host: ArtistHost, attempt: ArtistAttempt) async throws -> (PortraitRenderResult, Self) {
     let result: PortraitRenderResult
     let cachedRasterDigest: String?
     if let preparationCache {
-      let rendered = try await preparationCache.render(input: input, settings: settings, host: host)
+      let rendered = try await preparationCache.render(input: input, settings: settings, host: host, attempt: attempt)
       result = rendered.0; cachedRasterDigest = rendered.1
     }
     else { cachedRasterDigest = nil; result = try await PortraitImageAnalyzer(artistHost: host).render(.init(data: input.data,
       pose: .front, style: .flowEdges, options: settings.analysisOptions, cachedRaster: nil,
       strokeStyle: settings.strokeStyle, vectorOptions: settings.vectorOptions,
-      sourcePixelExtent: input.sourcePixelExtent, preparedSource: input.preparedSource,
-      inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM)) }
+      sourcePixelExtent: input.sourcePixelExtent,
+      inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM, attempt: attempt)) }
     do {
       let claim = try Self(result: result, input: input, settings: settings, origin: "rendered",
         validation: .validated, rasterDigest: cachedRasterDigest)

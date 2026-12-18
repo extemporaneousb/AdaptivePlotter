@@ -4,15 +4,20 @@ import Observation
 import PlotterModel
 import PortraitCore
 import PortraitLibrary
+import PortraitArtists
 
 struct StudioCodexCandidate: Sendable {
   let attempt: UUID
-  let drawing: Drawing
-  let photo: StudioCodexPhoto?
-  let requestedSize: Size2<MachineSpace>?
-  let target: DrawingTarget?
+  let draft: StudioArtistDraft<StudioCodexPhoto?>
   let style: StrokeStyle
-  let budget: ArtistBudget
+  var drawing: Drawing { draft.drawing }
+  var photo: StudioCodexPhoto? { draft.artifacts }
+  var requestedSize: Size2<MachineSpace>? { draft.provenance.requestedSize }
+  var target: DrawingTarget? { draft.provenance.target }
+  var budget: ArtistBudget { draft.provenance.budget }
+  var preview: CorpusPreviewRecipe {
+    .init(physicalHeightMM: requestedSize?.height ?? CorpusPreviewRecipe(drawing).physicalHeightMM, appearance: appearance)
+  }
   var appearance: DrawingStrokeAppearance {
     guard let target else { return .unknown }
     return .placed(style, targetMaterial: target.material, unknownAuthoredWidth: true)
@@ -25,6 +30,7 @@ final class StudioCodexDraft {
   struct Candidate {
     let value: StudioCodexCandidate
     let capture: PortraitCorpusCapture?
+    let proof: StudioCodexProof?
     let parents: [UUID]
     let intent: DrawingLibraryRetentionIntent
     let lineageUnavailable: String?
@@ -50,7 +56,6 @@ final class StudioCodexDraft {
   private var admitted: Admission?
   private var usedCorrection = false
   private static let blankField = try! Size2<FieldSpace>(width: 100, height: 100)
-  private static let limits = ArtistBudget(maximumStrokes: 1_500, maximumPoints: 20_000, maximumFeedbackCalls: 0)
 
   private struct Admission: Sendable {
     let instructions: String
@@ -133,7 +138,8 @@ final class StudioCodexDraft {
         if change.usePhoto, let crop { photo = crop }
         else if change.usePhoto, let photoReference {
           photo = try await StudioCodexPhoto.load(photoReference, photo: photoOwner, from: library)
-        } else { photo = nil }
+        } else if change.usePhoto { throw StudioCodexError.cropUnavailable }
+        else { photo = nil }
         guard current() else { throw CancellationError() }
         let field = photo?.field ?? change.observation?.target.field ?? Self.blankField
         let target = change.observation?.target
@@ -144,6 +150,13 @@ final class StudioCodexDraft {
           status: status, admission: change.consent, draftInput: crop == nil ? nil : photo?.frozen)
         guard current() else { throw CancellationError() }
         let style = PortraitAuthoringModel.defaultStrokeStyle
+        // Establish the remote and comparison constraints before invocation.
+        // A blank or device-specific request cannot answer a no-target crop question.
+        let context: StudioComparisonContext?
+        if let photo, target == nil, PortraitImageAnalyzer.cachedRasterIsCompatible(photo.raster, with: .flowEdges) {
+          context = try StudioComparisonContext(input: photo.frozen, field: field, style: style, requestedSize: requestedSize)
+          guard context?.reference == .hash(photo.png) else { throw StudioCodexError.cropPixels }
+        } else { context = nil }
         let request = ArtistRequest(input: photo.map { .image($0.input) } ?? .blank,
           requestedSize: requestedSize, target: target, instructions: change.instructions,
           settings: CodexStrokeProfile.Settings(programID: ProgramID(), field: field, style: style,
@@ -151,9 +164,9 @@ final class StudioCodexDraft {
             refusedRaw: repair.map { .hash($0.raw) },
             refusedDiagnostics: try repair.map { .hash(try DrawingArtifactCoding.encoder().encode($0.diagnostics)) },
             preparedPNG: photo.map { .hash($0.png) }, targetObservation: try change.observation?.evidenceDigest()),
-          identity: .init(artist: CodexStrokeProfile.producer, revision: CodexStrokeProfile.revision,
+          identity: .init(artist: StudioArtists.codex.descriptor.id, revision: StudioArtists.codex.descriptor.revision,
             modelRevision: model.model + "/" + model.revision),
-          attempt: .sample(attempt), budget: Self.limits, capture: capture?.sink)
+          attempt: .sample(attempt), budget: context?.budget ?? StudioComparisonContext.limits, capture: capture?.sink)
         admittedRequest = request
         if let photo, let capture {
           await capture.sink.record(.artifact(.analysis, photo.luminance))
@@ -166,7 +179,7 @@ final class StudioCodexDraft {
         guard current() else { throw CancellationError() }
         let remote = try StudioCodexArtist.submission(for: request, repair: repair, preparedPNG: photo?.png)
         phase = .generating
-        let result = try await ArtistHost.shared.draw(StudioCodexArtist(transport: transport, remote: remote,
+        let result = try await StudioArtists.codex.make().draw(StudioCodexArtist(transport: transport, remote: remote,
           approvedIdentity: model, raw: raw), request: request)
         let cliVersion = await raw.cliVersion
         guard current() else { throw CancellationError() }
@@ -175,16 +188,18 @@ final class StudioCodexDraft {
             capture: capture, library: library, parents: parents, lineageUnavailable: lineageUnavailable, current: current)
           return
         }
-        let record = try DrawingArtifactCoding.encoder().encode(
-          StudioCodexArtist.Receipt(model: model.model, modelRevision: model.revision, cliVersion: cliVersion))
-        let receipt = try DrawingProducerReceipt(id: CodexStrokeProfile.producer,
-          version: CodexStrokeProfile.revision, recordJSON: record)
+        let proof: StudioCodexProof?
+        if let context, let photo { proof = try StudioCodexProof(context: context, photo: photo, result: result) }
+        else { proof = nil }
+        let receipt = try StudioCodexProof.producer(model: model.model, revision: model.revision,
+          cliVersion: cliVersion, proof: proof)
         let dimensions = try requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }
         let drawing = try Drawing(program: program, input: photo.map { .present($0.frozen.reference) } ?? .none,
           parent: .none, producer: receipt, units: DrawingUnits(intendedPhysicalFieldMM: dimensions))
-        candidate = .init(value: .init(attempt: attempt, drawing: drawing, photo: photo,
-          requestedSize: requestedSize, target: target, style: style, budget: Self.limits),
-          capture: capture, parents: parents, intent: .init(), lineageUnavailable: lineageUnavailable, corrected: correcting)
+        let draft = try StudioArtistDraft(drawing: drawing, artifacts: photo, provenance: result.provenance,
+          pendingInput: crop == nil ? nil : photo?.frozen, use: result.use)
+        candidate = .init(value: .init(attempt: attempt, draft: draft, style: style),
+          capture: capture, proof: proof, parents: parents, intent: .init(), lineageUnavailable: lineageUnavailable, corrected: correcting)
         refusal = nil
         phase = .compiled
       } catch let failure as ArtistInvocationFailure {

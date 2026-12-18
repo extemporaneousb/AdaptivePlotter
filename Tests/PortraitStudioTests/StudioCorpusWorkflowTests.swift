@@ -13,7 +13,7 @@ import Testing
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
     let library = DrawingLibrary(directoryURL: directory)
-    let model = PortraitAuthoringModel(directory: directory, library: library, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory, library: library)
     let controls = StudioCorpusReviewModel(library: library)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Private synthetic source")
@@ -44,31 +44,38 @@ import Testing
     #expect(captured.count == 1)
     #expect(exact.id == unanswered.id && exact.candidates.map(\.id) == unanswered.targets)
     #expect(exact.source == sheet.record.summary.photo && exact.conditions["sides"] == "A, B")
+    #expect(exact.conditions["birthPolicy"] == sheet.record.summary.policy?.description)
+    #expect(exact.conditions["birthTask"] == sheet.record.summary.task?.description)
+    #expect(exact.conditions["scoring"] == nil)
     #expect(exact.conditions["A.artistLabel"] == PopulationPairSession.Question.label(unanswered.a))
     #expect(exact.conditions["B.strokeCount"] == String(unanswered.b.lines.count))
     #expect(exact.conditions["screenViewport"]?.contains("Resizable") == true)
-    for (candidate, member) in zip(exact.candidates, [unanswered.a, unanswered.b]) {
-      let geometry = try #require(sheet.geometry(for: member))
-      let display = CorpusPresentedGeometry(field: sheet.field, geometry: geometry)
+    let pair = unanswered.display.pair
+    #expect(exact.conditions["presentation"] == pair.presentation.digest.description)
+    for (index, candidate) in exact.candidates.enumerated() {
+      let member = [unanswered.a, unanswered.b][index]
+      let selected = try #require(sheet.geometry(for: member))
+      let display = try StudioPresentation.geometry(pair.programs[index], context: pair.presentation.context)
+      #expect(selected.paths.map(\.points) == pair.programs[index].strokes.map(\.path.points))
       #expect(candidate.displayGeometry == display)
-      #expect(candidate.preview?.bytes == (try display.render()))
+      #expect(candidate.preview?.bytes == pair.images[index])
       #expect(candidate.program == nil)
     }
     await session.countdown(model, ticket: unanswered.id, wait: {})
     #expect(try await library.corpusHistory().count == 1)
-    session.restorePrevious(model)
+    await session.restorePrevious(model)
     let recalled = try #require(session.shown)
     #expect(recalled.targets == unanswered.targets && recalled.id != unanswered.id)
     await session.expose(model, sheet: sheet, ticket: recalled.id)
     await session.answer(.preferSecond, ticket: recalled.id, model: model)
     let choice = try #require(model.population.review?.events.last)
 
-    session.restorePrevious(model)
+    await session.restorePrevious(model)
     let corrected = try #require(session.shown)
     await session.expose(model, sheet: sheet, ticket: corrected.id)
     await session.answer(.preferFirst, ticket: corrected.id, model: model)
     let replacement = try #require(model.population.review?.events.last)
-    session.restorePrevious(model)
+    await session.restorePrevious(model)
     let skipped = try #require(session.shown)
     await session.expose(model, sheet: sheet, ticket: skipped.id)
     await session.answer(.skip, ticket: skipped.id, model: model)
@@ -103,7 +110,7 @@ import Testing
     #expect(answers.values.allSatisfy { $0.author == .human })
     #expect(answers.values.allSatisfy { $0.target != .comparison(unanswered.id) })
 
-    session.restorePrevious(model)
+    await session.restorePrevious(model)
     let revoked = try #require(session.shown)
     await session.expose(model, sheet: sheet, ticket: revoked.id)
     let beforeStale = model.population.review?.events.count
@@ -113,6 +120,12 @@ import Testing
     await controls.setRetention(true)
     await session.answer(.preferSecond, ticket: revoked.id, model: model)
     #expect(model.corpusCaptureStatus.issue == .consentChanged)
+    let ledger = try await StudioDecisionStore(library: library).history(for: sheet.record.summary.photo)
+    let recorded = try #require(ledger.events.last)
+    #expect(recorded.presentation?.id == revoked.id && recorded.vote == .preferSecond)
+    #expect(ledger.events.filter { $0.presentation?.id == revoked.id }.count == 1)
+    #expect(ledger.events.contains { $0.id == replacement.id && $0.predecessor == choice.id })
+    #expect(ledger.events.contains { $0.signal == .timeout && $0.presentation?.id == unanswered.id })
     let noRevokedAnswer = try await library.corpusHistory()
     #expect(!noRevokedAnswer.contains { record in
       if case .assessment(let value) = record { return value.target == .comparison(revoked.id) }
@@ -320,239 +333,6 @@ import Testing
     let siblings = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     #expect(!siblings.contains { $0.hasPrefix(".private-corpus-") })
     #expect(try await library.managedCorpusExports().map(\.digest) == [frozen.digest])
-    await library.closeLibrary()
-  }
-
-  @Test("Successive Flow pruning corrections preserve exact ordinary held masks through restore, Undo and Redo")
-  func successiveFlowPrunes() async throws {
-    let directory = DrawingEditFixture.root()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let library = DrawingLibrary(directoryURL: directory)
-    let model = PortraitAuthoringModel(directory: directory, library: library,
-      purpose: .validationFixture, render: FlowAuthoringFixture.render)
-    await model.open()
-    await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Synthetic Flow masks")
-    model.count = 3
-    await model.generate(refining: false)
-    let chosen = try #require(model.roundCandidates.first)
-    await model.selectCandidate(chosen.id, prune: true)
-    let original = try #require(model.program)
-    let first = original.strokes[0].id, second = original.strokes[1].id
-    _ = try await library.setCorpusRetentionEnabled(true)
-    let edits: [(FlowPruneAction, Set<StrokeID>, Set<StrokeID>)] = [
-      (.remove, [first], [first]), (.remove, [second], [first, second]),
-      (.restore, [first, second], []), (.undo, [], [first, second]), (.redo, [], [])
-    ]
-    var previous: UUID?
-    var completion: AssessmentRef?
-    var corrections: [UUID] = []
-    for (action, strokes, removed) in edits {
-      await model.edit(action, ids: strokes)
-      let revision = try #require(model.prune)
-      #expect(revision.action == action && revision.parentRevisionID == previous && model.removedIDs == removed)
-      let exchange = try #require(revision.feedback?.assessment)
-      let drawing = try #require(revision.drawing)
-      let current = try await library.drawing(drawing)
-      #expect(current.program.strokes.map(\.id) == original.strokes.filter { !removed.contains($0.id) }.map(\.id))
-      guard case .attempt(let captured)? = try await library.corpusRecord(revision.id) else {
-        Issue.record("Missing corrected attempt for an exact Studio prune revision")
-        return
-      }
-      #expect(captured.drawing == drawing && captured.program == current.program && captured.outcome == .corrected)
-      let base = try #require(captured.parents.first)
-      if let previous { #expect(base == previous) }
-      let answers = try await library.corpusHistory().compactMap { record -> CorpusAssessment? in
-        if case .assessment(let value) = record, value.answer == .correction(from: base, to: revision.id) { return value }
-        return nil
-      }
-      let retained = try #require(answers.first)
-      #expect(answers.count == 1 && retained.author == .human && retained.exchangeAssessment == exchange)
-      corrections.append(retained.id)
-      previous = revision.id
-      if action == .remove, removed == [first, second] {
-        await model.edit(.completeTarget)
-        let completed = try #require(model.prune)
-        #expect(completed.action == .completeTarget && completed.parentRevisionID == revision.id && completed.drawing == drawing)
-        #expect(try await library.corpusRecord(completed.id) == nil)
-        completion = try #require(completed.feedback?.assessment)
-        previous = completed.id
-      }
-      if action == .restore {
-        let exactCompletion = try #require(completion)
-        #expect(retained.flowPruneProof?.unchangedBasis?.map(\.reference) == [exactCompletion])
-      }
-    }
-    #expect(model.corpusCaptureStatus.issue == nil)
-    let frozen = try await library.freezeCorpus(includedAsOf: Date().addingTimeInterval(1))
-    let read = try CorpusSnapshot.verify(directory: frozen.directory, expected: frozen.digest)
-    #expect(Set(corrections).isSubset(of: Set(read.records.map(\.id))))
-    #expect(await model.shutdown())
-    await library.closeLibrary()
-  }
-
-  @Test("An uncaptured Flow predecessor keeps its exact revision when its mask repeats earlier captured artwork")
-  func repeatedFlowMask() async throws {
-    let directory = DrawingEditFixture.root()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let library = DrawingLibrary(directoryURL: directory)
-    let model = PortraitAuthoringModel(directory: directory, library: library,
-      purpose: .validationFixture, render: FlowAuthoringFixture.render)
-    await model.open()
-    await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Synthetic repeated Flow mask")
-    model.count = 3
-    await model.generate(refining: false)
-    let candidate = try #require(model.roundCandidates.first)
-    await model.selectCandidate(candidate.id, prune: true)
-    let original = try #require(model.program)
-    let first = original.strokes[0].id, second = original.strokes[1].id
-
-    _ = try await library.setCorpusRetentionEnabled(true)
-    await model.edit(.remove, ids: [first])
-    let earlier = try #require(model.prune)
-    guard case .attempt(let firstRemoval)? = try await library.corpusRecord(earlier.id) else {
-      Issue.record("The first removal should already be captured")
-      return
-    }
-    _ = try await library.setCorpusRetentionEnabled(false)
-    await model.edit(.restore, ids: [first])
-    await model.edit(.remove, ids: [first])
-    let exact = try #require(model.prune)
-    let exactRef = try #require(exact.drawing)
-    let exactDrawing = try await library.drawing(exactRef)
-    #expect(exact.id != earlier.id && exactDrawing.program.strokes == firstRemoval.program?.strokes)
-    #expect(try await library.corpusRecord(exact.id) == nil)
-
-    _ = try await library.setCorpusRetentionEnabled(true)
-    await model.edit(.remove, ids: [second])
-    let successor = try #require(model.prune)
-    #expect(successor.parentRevisionID == exact.id)
-    guard case .attempt(let normalized)? = try await library.corpusRecord(exact.id),
-      case .attempt(let captured)? = try await library.corpusRecord(successor.id) else {
-      Issue.record("The exact predecessor and corrected successor should be retained")
-      return
-    }
-    #expect(normalized.origin == .retainedBaseline && normalized.drawing == exactRef)
-    #expect(normalized.program == exactDrawing.program && captured.parents == [exact.id])
-    let frozen = try await library.freezeCorpus(includedAsOf: Date().addingTimeInterval(1))
-    let read = try CorpusSnapshot.verify(directory: frozen.directory, expected: frozen.digest)
-    let corrections = read.records.compactMap { record -> CorpusAssessment? in
-      guard case .assessment(let value) = record, case .correction(_, let next) = value.answer,
-        next == exact.id || next == successor.id else { return nil }
-      return value
-    }
-    let correction = try #require(corrections.first)
-    #expect(corrections.count == 1 && correction.answer == .correction(from: exact.id, to: successor.id))
-    #expect(correction.exchangeAssessment == successor.feedback?.assessment && correction.author == .human)
-
-    let forged = directory.appendingPathComponent("wrong-flow-predecessor")
-    try FileManager.default.copyItem(at: frozen.directory, to: forged)
-    let manifestURL = forged.appendingPathComponent("manifest.json")
-    var manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
-    var entries = try #require(manifest["entries"] as? [[String: Any]])
-    func replace(_ id: UUID, variant: String, dependencies: [UUID], apply: (inout [String: Any]) -> Void) throws {
-      let url = forged.appendingPathComponent("record-" + id.uuidString.lowercased() + ".json")
-      var record = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-      var wrapper = try #require(record[variant] as? [String: Any])
-      var value = try #require(wrapper["_0"] as? [String: Any])
-      apply(&value)
-      wrapper["_0"] = value
-      record[variant] = wrapper
-      let typed = try JSONDecoder().decode(CorpusRecord.self, from: JSONSerialization.data(withJSONObject: record))
-      let bytes = try DrawingArtifactCoding.encoder().encode(typed)
-      try bytes.write(to: url)
-      let row = try #require(entries.firstIndex { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) == id })
-      entries[row]["digest"] = ExchangeDigest.hash(bytes).description
-      entries[row]["byteCount"] = bytes.count
-      entries[row]["declaredDependencies"] = dependencies.map(\.uuidString).sorted()
-    }
-    try replace(successor.id, variant: "attempt", dependencies: [earlier.id]) {
-      $0["parents"] = [earlier.id.uuidString]
-    }
-    try replace(correction.id, variant: "assessment", dependencies: [earlier.id, successor.id]) {
-      $0["target"] = ["attempt": ["_0": earlier.id.uuidString]]
-      $0["answer"] = ["correction": ["from": earlier.id.uuidString, "to": successor.id.uuidString]]
-    }
-    func verifyRefusal(_ expected: String) throws {
-      manifest["entries"] = entries
-      let typed = try JSONDecoder().decode(CorpusSnapshotManifest.self, from: JSONSerialization.data(withJSONObject: manifest))
-      let bytes = try DrawingArtifactCoding.encoder().encode(typed)
-      try bytes.write(to: manifestURL)
-      do {
-        _ = try CorpusSnapshot.verify(directory: forged, expected: .hash(bytes))
-        Issue.record("An earlier Flow revision with the same mask replaced the actual predecessor.")
-      } catch CorpusError.invalid(let reason) {
-        #expect(reason == expected)
-      }
-    }
-    try verifyRefusal("Flow correction differs from its exact preceding prune revision.")
-
-    try FileManager.default.removeItem(at: forged)
-    try FileManager.default.copyItem(at: frozen.directory, to: forged)
-    manifest = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifestURL)) as? [String: Any])
-    entries = try #require(manifest["entries"] as? [[String: Any]])
-    let earlierURL = forged.appendingPathComponent("record-" + earlier.id.uuidString.lowercased() + ".json")
-    let earlierWire = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: earlierURL)) as? [String: Any])
-    let earlierVariant = try #require(earlierWire["attempt"] as? [String: Any])
-    let earlierValue = try #require(earlierVariant["_0"] as? [String: Any])
-    let earlierProgram = try #require(earlierValue["program"] as? [String: Any])
-    try replace(exact.id, variant: "attempt", dependencies: []) { value in
-      for key in ["drawing", "drawingProof", "program", "canonicalStroke", "preview", "previewRecipe", "custody", "sourceProof"] {
-        value[key] = earlierValue[key]
-      }
-      if var document = value["document"] as? [String: Any] {
-        document["id"] = earlierProgram["id"]
-        value["document"] = document
-      }
-    }
-    try verifyRefusal("The preceding Flow mask does not bind its exact producing revision.")
-
-    #expect(model.corpusCaptureStatus.issue == nil)
-    #expect(await model.shutdown())
-    await library.closeLibrary()
-  }
-
-  @Test("Reopened Flow history generates no label until new explicit feedback references its exact ordered bitmaps")
-  func flowReopen() async throws {
-    let directory = DrawingEditFixture.root()
-    defer { try? FileManager.default.removeItem(at: directory) }
-    let library = DrawingLibrary(directoryURL: directory)
-    let model = PortraitAuthoringModel(directory: directory, library: library,
-      purpose: .validationFixture, render: FlowAuthoringFixture.render)
-    await model.open()
-    await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "Synthetic Flow")
-    model.count = 3
-    await model.generate(refining: false)
-    let round = try #require(model.round)
-    await model.presentRanking(scope: .round(round.id), count: 2)
-    let original = try #require(model.presentation)
-    await model.compare(preferred: original.items[0].id)
-    let oldAnswer = try #require(model.document?.rankings.first { $0.presentationID == original.id })
-    #expect(try await library.corpusHistory().isEmpty)
-
-    let controls = StudioCorpusReviewModel(library: library)
-    await controls.setRetention(true)
-    await model.selectPresentation(original.id)
-    let history = try await library.corpusHistory()
-    guard case .comparison(let exposure) = try #require(history.first) else {
-      Issue.record("Expected one reopened comparison")
-      return
-    }
-    #expect(history.count == 1 && exposure.candidates.map(\.id) == original.items.map(\.id))
-    #expect(exposure.candidates.map { $0.preview?.bytes } == original.items.map { model.rankingPreviews[$0.id] })
-    try await library.feedbackFault(.afterSQLCommit)
-    await model.declineRanking(neither: true)
-    #expect(model.needsRecovery)
-    try await library.feedbackFault(nil)
-    await model.recoverAutosave()
-    #expect(!model.needsRecovery)
-    let comparable = try await library.corpusHistory()
-    let judgments = comparable.compactMap { if case .assessment(let value) = $0 { return value }; return nil }
-    let new = try #require(judgments.first)
-    #expect(judgments.count == 1 && new.id != oldAnswer.id && new.author == .human)
-    #expect(new.target == .comparison(exposure.id) && new.answer == .rejected(original.items.map(\.id)))
-    #expect(new.exchangeRanking != nil && new.exchangeAssessment == nil && new.supersedes == nil)
-    #expect(model.corpusCaptureStatus.issue == nil)
-    #expect(await model.shutdown())
     await library.closeLibrary()
   }
 }

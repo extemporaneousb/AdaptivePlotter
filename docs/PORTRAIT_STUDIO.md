@@ -38,6 +38,7 @@ cover previous formats.
 
 Camera capture retains frame identity, capture time, acquisition session and original
 pixels. Retries reuse the same capture identity. Independent captures remain distinct.
+A new camera stream starts a new acquisition session.
 
 The top row has **Photo Booth**, **Photos**, **Drawing**, and one right-aligned
 **Send to Plotter** action. **File → Import Photo…** imports one original;
@@ -61,7 +62,7 @@ Repeated captures reuse the owned session without refresh, freeze separate immut
 originals, and update the crop pane. **Stop camera**,
 leaving Photo Booth, and closing Studio cancel capture, clear illumination and release
 Studio's session. File-photo authoring works without a camera. Explicit capture uses the
-existing camera acquisition owner. Quit cancels and joins generation and fitting,
+existing camera acquisition owner. Quit cancels pending generation,
 stops capture and waits for durable work. The standalone app has no controller,
 calibration, motion, paper-clearance or mechanical Learning controls.
 
@@ -72,8 +73,8 @@ Drawing for the same editor, export and plotter handoff.
 
 | Action | Input | Output and feedback |
 | --- | --- | --- |
-| **Generate population** | Current crop and one of seven studies | Explore combinations of marks, evolve and save individual winners. Explicit eligible votes update a preference model for this photo. |
-| **Prompt Codex** | Instructions and a blank field or prepared crop | Review the compiled result before saving. A compatible just-saved photo result can be compared with a matched Flow drawing. Each remote request needs consent. |
+| **Generate population** | Current crop and one of seven studies | Explore combinations of marks, evolve and save individual winners. Choices are saved locally. Optional local ranking affects future births in this session. |
+| **Prompt Codex** | Instructions and a blank field or prepared crop | Review the compiled result before saving. A compatible saved photo result can be compared with native Flow. Each remote request needs consent. |
 | **Author Stroke** | Text or a local .stroke file | Check and save a source-free Drawing. Diagnostics identify invalid input. |
 
 **Artists** selects a study by the marks it can use. The catalog has fourteen
@@ -180,21 +181,32 @@ permits. The portable producer receipt records model and profile identity.
 The ordinary photo-backed Drawing Exchange still includes its verified
 source dependencies.
 
-For the just-saved selected photo-backed result, while its exact crop is
-still loaded in the Studio session, **Save matched Flow and compare**
-creates a second retained Drawing from the same prepared crop, field, requested
-size, historical target when selected, and shared stroke and point ceilings.
-Studio shows A and B in randomized order with the same appearance and
-renderer. You may recognize artwork that you saw before the comparison.
-Your selection or **Skip** is recorded separately from any model judgment.
-Choose or skip to reveal the model outcome and reopen the private corpus.
-If you close first, the private corpus can preserve a completed assessment with
-the human judgment still unanswered. A pair missing an exact native or Codex attempt stays available
-for inspection only in the private corpus.
-After choosing or skipping, open either side for editing or preparation.
-**Ask Codex to judge** requires its own authorization to send the ordered
-reference images. A failed request, explicit abstention, and unanswered
-presentation are distinct evidence.
+### Compare two drawings
+
+Choose **Compare** on a population member or a saved Codex drawing with
+verified photo context. The reference sits between drawings A and B. The
+order varies. You may recognize work you saw before opening the pair.
+Comparing alone creates no Drawing or image variant. **Save Flow** is a
+separate local action. Close the comparison to save the original member.
+
+Once both drawings and the photo appear, **Prefer A**, **Prefer B** and
+**Skip** record local responses even with private capture off. Opening the
+same comparison again recalls your current choice and its exact alternatives.
+Choose again to correct it or **Clear** to retract it. Skip leaves the prior
+answer intact. Identical previews are for inspection only. Changing a
+preference leaves saved drawings and the breeding roster untouched.
+
+The pair shares the prepared pixels, mask, transforms, field, requested size,
+display width and reference renderer. Both sides must fit 1,500 strokes and
+20,000 points with zero artist feedback calls. The display uses field units.
+Physical pen width stays unknown and no device target is assumed. Results with
+a target, blank-field drafts and earlier Codex drawings lacking a verified
+context stay available for inspection outside this comparison.
+
+A new eligible Codex save commits its prompt-free context with the Drawing.
+Reopening and comparing it needs no private collection or new model request.
+The older private assessment format retains its own rubric and verification.
+The comparison view no longer offers remote judging.
 
 Studio uses the OpenAI-signed Codex CLI bundled with the ChatGPT app and the
 `gpt-6.2-astra` high-reasoning profile. It verifies the running executable and
@@ -330,8 +342,9 @@ process/log/XML/refusal artifacts and scope are in
    **Retry photo** after restoring it, or choose another photo.
    Choose **Face**, **Whole photo** or **Custom**.
    Drag a new rectangle, move it from inside or resize a corner. **Previous** shows
-   thumbnails of that exact photo's earlier crops, including older Flow sessions,
-   with their background setting. The draft stays local until generation. Without a
+   crops from the loaded generations and the last committed settings for this
+   photo, including the background setting. Load earlier generations to see
+   more crops. The draft stays local until generation. Without a
    detected face, automatic framing uses the whole image. **Draw background** off
    uses the person mask when available. Check the warning if segmentation fails.
 2. Open **Artists** and select a source to see its role, input, runtime and
@@ -371,12 +384,16 @@ process/log/XML/refusal artifacts and scope are in
    Choose **Manual** or an interval of 1, 3, 6 or 10 seconds. A run pauses at the
    displayed step limit. **Evolution history** lists sessions for this photo.
    Open a session to resume its latest generation or inspect an earlier step.
+   **Load earlier generations** fetches another page. If an older Library
+   needs an index, choose **Index earlier generations** for this photo.
+   An interrupted pass can resume. A missing or damaged history entry
+   does not prevent framing the original.
    Reopening uses the stored order with rejected drawings filtered out.
    Resampling is local to the current view.
    For a review-only archive, **Crop** starts a checked population from its frame.
-5. **Train A/B** asks which drawing you prefer. Choose a drawing or press **A**
+5. **Compare A/B** asks which drawing better captures the prepared photo. Press **A**
    or **B**. Both stay eligible. **Skip** or Space retires the question without
-   training. With no response, a new question appears after 10, 20 or 30 seconds.
+   a preference. With no response, a new question appears after 10, 20 or 30 seconds.
    An unanswered question can return. The last remaining unanswered pair stays
    available. Use **Hold** or **H** to stop the timer. **Previous** recalls the
    last question and holds it for inspection or correction. Answering restarts
@@ -387,23 +404,13 @@ process/log/XML/refusal artifacts and scope are in
    audition this requires opting in to evolution. Reopening a fully reviewed
    generation alone never triggers a birth.
    **Compare source** lets you judge a scored drawing against its fixed original.
-6. The training row shows eligible examples, informative comparisons, the
-   smoothed preference for denser drawings when available, and the scoring policy
-   for the next step. Studio learns separately for each exact Photo. Different
-   crops of the same Photo share its votes. Excluded photos retain their judgments
-   outside the fit. **Fitness** plots current scores against stroke count for
-   the gallery. The line varies only the first card’s stroke count and holds its
-   other features fixed. A drawing with different geometry can fall far from it.
-   During A/B these dots continue to describe the gallery. The card detail view
-   retains the historical score at creation.
-   **Adaptive** starts unscored, then uses one round when a preference signal
-   exists. It adds a round at 4, 12, 24 and 48 comparisons with different measured
-   features. The playback limit is 12 replacements per round, with a minimum of
-   12 and a maximum of 60. The limit is fixed at playback start so a correction
-   that changes the fit cannot shorten a running session. These are effort settings. They do not estimate
-   predictive accuracy. To set 0–5 rounds yourself, turn off **Adaptive**.
-   **Learn** then chooses between learned and fixed scoring. With no usable
-   signal, scored rounds use fixed scoring. Matched starting pairs stay unscored.
+6. **Rounds** runs zero to five optional optimization passes. Zero starts
+   unscored. Positive values use fixed geometry scores by default. In a paused
+   generation, **Try local ranking** fits verified choices for this photo and
+   crop. The status shows the informative pair count. **Use fixed** discards
+   the active experiment. Resuming a saved session leaves learned scoring off.
+   An invalid fit, excluded photo or changed decision returns to fixed scoring
+   with a reason. Only future births can change. Playback pauses after 12 steps.
 7. **Save** publishes the reviewed paths as a native Drawing and opens **Edit**,
    **Export Drawing** or **Send to Plotter**. Check the actual pen, placement and
    approved plan before running. Studio cannot certify physical ink from an image.
@@ -426,26 +433,29 @@ one chosen member. **Open** reuses its saved revision.
 
 ## Recover a drawing from the Flow archive
 
-While framing or reviewing a population in **Drawing**, choose **File → Flow
-archive** and a set. The menu is available for photos that have older Flow
-results. **Crop & draw** returns to framing. **Open drawing** opens a retained
-revision. **Save & open** promotes an archived preview using its latest recorded
-stroke selection. A result without a verified photo mapping opens in the global
-Drawings collection. Use the shared **Edit** action to make a child revision.
+Choose **File → Flow archive…** to browse the historical session in the open
+Library. Use **Next page** or **First page** to find a candidate. Selecting it
+checks the original source and artwork, then verifies the recorded stroke edits.
+Inspect the preview and the original and removed stroke counts. Choose **Open
+saved Drawing** to reuse the exact retained revision or **Recover Drawing**
+to keep the verified result. Both routes open the ordinary Drawing editor.
+A result without a prepared input mapping appears in the global collection.
+A selection with every stroke removed is available for inspection only.
 
-The former **Earlier sets** were rounds of Flow recipe exploration. **Prune**
-recorded line membership, **Rank** collected preferences and **Flow training**
-fit two historical prediction heads. Their records and checkpoints remain in
-the catalog. These controls have been retired. Population scoring uses its
-own votes. A Codex comparison or a private corpus export does not train
-either model.
+The reader requires one unambiguous session. A missing referenced edit,
+unverifiable mask or damaged original can block recovery. Studio never silently
+substitutes an earlier edit or the unpruned root. Verification covers the
+history present in this Library. Proving that no unreferenced final record was
+lost would require an independent inventory. Recovery preserves the historical
+records and reuses a prior successful recovery of the same selection. Opening a
+photo, browsing saved Drawings and generating populations do not read this archive.
 
-The status bar distinguishes busy work, committed revision and persistence errors.
-A failed mutation never reports success; it retains pending intent and reconciles
-the durable library state before retrying when the commit outcome is uncertain. The
-acknowledged in-memory state stays unchanged until reconciliation succeeds.
-Originals, generation history and judgments are autosaved. Save promotes a
-population member to the Drawing gallery. Source identity declarations and training exclusions are also retained.
+## Manage photo metadata and returned results
+
+Originals, generations and judgments are autosaved. An interrupted publication
+may already be durable. Studio checks the original operation on retry, including
+the exact generation or saved Drawing. It blocks further changes while recovery
+is required.
 
 In **Photos**, choose a Photo to edit its optional title, subject/session
 and training exclusion. These fields replace the Curate popover and use the same
@@ -475,7 +485,7 @@ original available for export. Unknown annotations do not invent a physical
 interpretation. A returned result cannot authorize local retry, redraw or model
 activation. Existing sealed snapshots are immutable.
 
-## What the artist learns
+## How evolution uses choices
 
 Each genotype is a sorted set of whole path IDs in a shared immutable crop
 bank. Its phenotype is the corresponding ordered centerlines, drawn with one
@@ -490,16 +500,15 @@ Flow endpoint-continuation alternatives. Continuations add new coordinates trace
 from cached luminance before breeding. The existing vertices remain exact, and a
 source and its alternative cannot coexist as duplicate ink. Birth does not rerun
 a vectorizer, fabricate landmark geometry or recruit an arbitrary unrelated style.
-Structural bounds stay attached to fixed founder references, rather than
-ratcheting downward after each automatic selection. Repeated explicit human
-choices for materially lighter drawings can establish a lighter baseline; merely
-surviving, waiting or skipping cannot. These are geometric safeguards, not a
-reliable detector of likeness, pupils or glasses.
+Structural bounds stay attached to fixed founder references. They limit
+changes in stroke count, ink and coverage. They cannot establish likeness or
+detect a lost pupil or eyeglass rim.
 
-Only explicit decisions train the local preference model. Excluding a photo
-removes its examples from future fits without erasing history. A saved or
-edited Drawing retains its own provenance. Edits never retroactively change
-the population's training targets.
+Studio stores explicit choices, skips and saves with the generation. It uses
+the current roster to select parents and recorded pairs to avoid repeating
+questions. Edits produce new Drawing revisions. Old preference fits and scores
+remain historical evidence. The archive never contributes training labels.
+Only an explicitly requested local fit can influence the population.
 
 ### Research basis
 
@@ -529,9 +538,6 @@ the population's training targets.
 - [DiPaola's Evolving Darwin's Gaze](https://www.darwinsgaze.com/artwork.php)
   illustrates the difference between targeting resemblance and exploring
   alternative portraits. Fixed scoring here measures only visual and path proxies.
-- [Christiano et al., Deep reinforcement learning from human preferences](https://arxiv.org/abs/1706.03741)
-  learns an objective from explicit human comparisons. Studio instead fits a small
-  linear drawing utility, without their deep reward predictor or RL policy.
 - [Vinker et al., CLIPasso](https://arxiv.org/abs/2202.05822) optimizes Bézier curves
   through a differentiable rasterizer and CLIP perceptual loss. Live population
   breeding does not optimize that loss or continuous curve parameters. Its optional
@@ -539,20 +545,21 @@ the population's training targets.
 - [Lin et al., Preference Exploration](https://proceedings.mlr.press/v151/jerry-lin22a.html)
   alternates pairwise preference elicitation with optimization of expensive outcomes.
   Studio's bounded question heuristic has no Bayesian outcome model or
-  acquisition-function guarantee. Learned utility proximity is not posterior uncertainty.
+  acquisition-function guarantee.
 
 ### Author an artist
 
-[PopulationArtist.swift](../Sources/PortraitArtists/PopulationArtist.swift) owns
-the compiled registry. **Artists** in Studio and the Markdown guide use its live
-entries. The bundler runs the newly built executable with `--artist-guide`
+[StudioArtists.swift](../Sources/PortraitArtists/StudioArtists.swift) registers
+whole artwork operations. [PopulationArtist.swift](../Sources/PortraitArtists/PopulationArtist.swift)
+defines the mark sources and studies within that registry. **Artists** shows
+live components. The linked guide covers both levels. The bundler runs the newly built executable with `--artist-guide`
 before signing and includes `Contents/Resources/Artists.md`. That command
 exits before creating a window, library or camera. To inspect the same document
 from a SwiftPM checkout, run `swift run PortraitStudio --artist-guide`.
 
-1. Add an immutable registration next to its peers. Supply a permanent archive
+1. For a new mark source, add an immutable registration next to its peers. Supply a permanent archive
    key, title, method, supported studies, input scope, requirements, stroke limit,
-   initial regional fractions and renderer. Append its key to `allCases`.
+   initial regional fractions and renderer. Append its key to `StudioArtists.components`.
    Preserve existing keys and order. Mark a discontinued entry `.archived`
    with no studies so its saved strokes still decode.
 2. Pick the renderer that describes the work. A native kernel declares its
@@ -573,7 +580,7 @@ from a SwiftPM checkout, run `swift run PortraitStudio --artist-guide`.
    and verify the generated guide. The registry is compiled into the product.
    It does not load third-party executables from a plug-in directory.
 
-### Implementation and experiments
+### Source preparation and local inference
 
 The renderer caches one oriented source and crop at a maximum analysis dimension
 of 320 pixels. Matching studies share a bank and index. A new vocabulary can
@@ -630,26 +637,11 @@ A runtime, protocol or geometry failure stays explicit. Native studies remain
 independent of this optional runtime. Each uncached inference reloads the model
 weights. Warm calls reuse admitted results while the runtime evidence matches.
 
-The [research artist contract](../Tools/PortraitCurves/ARTISTS.md) owns the
-offline names and their count semantics. The live catalog maps to it as follows.
-Similar source names do not establish identical preprocessing, parameters or output.
-
-| Research family | Recorded behavior and source | Relationship to the live catalog |
-| --- | --- | --- |
-| Flow Edge | The native renderer traces structure and emits an ordered rich-program prefix. | Core Flow shares its kernel, with current crop, salience and geometry admission. It does not reproduce every historical recipe or count prefix. |
-| Contour Coverage and conditional Flow hybrids | [Whole-crop conditional coverage](../Tools/PortraitCurves/continuity/README.md#whole-crop-conditional-coverage) scores oriented luminance/chroma targets, discounts repeated ink and can lock an exact Flow prefix. | Native coverage founders use simple sampled cells. They do not execute this offline objective, locked-prefix policy or exact-count sequence. |
-| Frozen Stroke Fusion | The [local attention model](../Tools/PortraitCurves/fusion/README.md) reads native proposals, DINO embeddings, parser labels and photometric features to copy, redraw or add paths. | Not integrated into the live population. Combining native stroke memberships is not Fusion inference. |
-| Flow and scene | The [whole-crop study](../Tools/PortraitCurves/continuity/README.md#whole-crop-review) uses registered lighting plates, semantic evidence and count-dependent composition. | Fine/Broad Flow and face/scene mixtures do not reproduce that full pipeline or its observed-feature eyewear repair. |
-| DINO curve head | The [fixed-count head](../Tools/PortraitCurves/model/README.md) uses frozen image features with move, trim and new-trace proposals and a finite-bank solver. Its preset coefficients are fixed. | Not integrated into live breeding or utility. DINO patch features are not a trained portrait reward. |
-| SwiftSketch | The local pretrained diffusion/refinement worker returns ordered open cubics under a pinned protocol. | Model studies uses the real worker, canonical converter and shared geometry bank. Its analyzed luminance input differs from the historical pilot's original color input. |
-
-Stippling, wave, facet and generic engraving remain decodable historical layers,
-not current core sources. Pools lacking a field-space width are review-only.
-Existing native Drawings still open. No image-depth estimator currently supplies
-geometry, utility, occlusion or surface normals. Model studies includes a neural
-generator, while the live preference utility remains a linear model. There is no
-neural reward model, Gaussian-process prior or joint Bayesian posterior over artist
-parameters. The marginal Beta summaries described below are separate from such a model.
+Stippling, wave, facet and generic engraving remain decodable historical
+layers. Pools lacking a field-space width are review-only. Existing native
+Drawings still open. No image-depth estimator supplies geometry, occlusion or
+surface normals. The optional SwiftSketch worker generates paths from the
+prepared crop. It does not train on the operator's choices.
 
 ### From candidate geometry to the machine
 
@@ -705,15 +697,7 @@ The live population includes current positions and displaced individuals not kil
 by the operator. The viewport remains bounded while the roster grows. Birth chooses
 live sources without replacement, with a preference for unlike mark vocabularies
 when choosing a second source, and bounded retries when no valid variation is found.
-With a fit, two positions out of six favor utility. Four favor a dominant
-family missing from the visible cards and combine utility with minimum
-Jaccard distance on stroke IDs. In Style auditions the sixth position ranks
-potential sources by visual contrast within that family policy. Its proposals
-still compete on fitness. Contrast also guides the replacement after a kill.
-It combines weighted Jaccard distance on the 6 × 6 ink map (50%), relative
-ink length difference (30%) and stroke ID distance (20%). The candidate
-sample includes the strongest member of each family. The second parent can come from outside this shortlist.
-An untrained audition uses family rotation and novelty. Other untrained studies
+Style auditions uses family rotation and novelty. Other studies
 use random mating. A child records both parents only if each contributes
 distinct observed geometry. One survivor can mutate. Zero survivors
 triggers migration from the frozen crop bank. Migration omits founders with fewer
@@ -725,18 +709,14 @@ Candidate geometry must retain a fixed contributing root's structure: approximat
 80–125% of its stroke count and ink, at least 85% of its occupied cells and 90% of
 its feature cells. Small-root integer bounds preserve a nonempty variation space.
 Local compatible additions and root restoration can recover marks without allowing
-unbounded density growth. A structural-reference reset requires three qualifying
-human-reviewed turns. A pair winner must have at least 10% fewer strokes to count,
-and an equal or denser winner resets the accumulated direction. An explicit kill
-pattern can also qualify when at least two fresh kills leave only materially
-lighter survivors. Waiting, Skip and automatic selection never qualify. These
-bounds measure geometry, not anatomical correctness. A feature-classification
-error can still lose a pupil.
+unbounded density growth. A feature-classification error can still lose a
+pupil. The current policy keeps those structural references fixed across
+votes and kills.
 
-A trained birth starts by comparing up to five admissible proposals. Each
-optional scored round compares up to eight more for the changed slot. Other
-positions stay untouched. The learned utility supplies ranking when informative.
-The fixed score supplies the fallback and breaks exact learned-utility ties.
+A birth proposes a bounded set of compatible candidates before ranking.
+Unscored selection takes the first admissible proposal. Fixed or experimental
+ranking takes the highest score, breaking ties by proposal order. Optional
+refinement rounds apply to the changed slot. Other positions stay untouched.
 For mutation the closest contributing root supplies the structural bounds,
 independent of archive order.
 
@@ -757,50 +737,11 @@ question coverage and exploration. In initial auditions the second question
 in each group of three seeks a within-style contrast in detail. Every third
 question seeks an unseen pair
 with the same dominant artist and stroke counts within 10% of each other.
-If none is found, sampling continues across styles. With a fitted model, nearby
-utilities receive an ambiguity preference. This is a query heuristic, not a
-calibrated uncertainty estimate or validated active-learning benefit. When all
-distinct live pairs have been reviewed or skipped, Train A/B can request one birth
-within its budget. Hold prevents that request.
-
-The optional local ranker uses direct positive and negative votes and pairwise
-feature differences under a regularized logistic loss. Features include ink
-share by family and region, a 6 × 6 density map, straightness, vertical travel,
-coverage, salience and lift burden. A relative win produces one difference row.
-For a pair with counts a and b, a separate coefficient acts on
-`2 × log((a + 1) / (b + 1))`. This gives doubling similar leverage across
-drawing sizes. Direct labels supply no gradients on that coefficient. Older
-records reconstruct the count from the capped lift feature up to 4,000.
-
-A drawing that beats at least three distinct feature vectors can contribute
-a similarity feature. Up to eight of the most repeated winners supply radial
-basis functions `2 × exp(−2 × squared feature distance)`. These omit count
-features so the count plot stays exact. The model fits their coefficients
-on pairs. This lets a preference peak at a particular combination of style
-and ink features instead of extrapolating toward an extreme.
-Historical Both and Neither events remain interpretable as direct labels.
-Current Train A/B exposes A, B and Skip, while Kill provides a direct rejection.
-Skip, automatic steps and saves give none.
-Correcting the same pair supersedes its earlier comparison. Comparisons against
-different opponents remain separate. The fit takes 24 full-batch steps with
-weight decay. An informative model supplies the ranking utility, with the
-fixed score breaking ties. Weights and observation count are frozen with the
-search. The earlier Flow model has a different feature space and remains
-associated with its historical evidence. No generalization result is implied.
-
-A separate marginal direction summary counts decisive pair wins for materially
-higher versus lower stroke count, coverage, feature coverage, face ink and
-continuity. Differences must exceed 5% of the larger feature value. Each direction
-uses a Beta(2,2) smoothing prior. The displayed **Denser preference** percentage is the
-smoothed marginal frequency of higher-count wins, not a causal effect or calibrated
-prediction for the next pair. Correlated drawing differences can explain the vote.
-With Learn enabled, these summaries bias the stochastic choice between migration
-proposals. After at least three material comparisons, a smoothed denser win
-rate of at least 70% or at most 30% can bias mutations in the corresponding
-direction if the learned log-count coefficient agrees. One in five attempts
-then tries larger additions or removals within the original geometric bounds.
-No direction guarantees a monotonic count. Direct kills and automatic
-selections supply no pair-direction observations.
+If none is found, sampling continues across styles. When all distinct live
+pairs have been reviewed or skipped, Compare A/B can request one birth within
+its budget. Hold prevents that request. Correcting a pair preserves the
+earlier event and records the new answer. Skipping a recalled pair leaves
+its earlier preference intact.
 
 ### Durability and evaluation
 
@@ -817,16 +758,21 @@ stroke sets from future births. Only live IDs enter the parent sampler. Saved
 Drawing links persist across births. Children reference the same pool. A branch
 records which review event IDs existed when it was created. Only the selected
 pool needs to be opened.
-`adaptiveplotter.portrait-review/1` records the offered order, feature vectors,
-dated actions, exact targets and saved Drawing references. Additional features for
-older or offscreen specimens are retained only when a judgment needs them.
+`adaptiveplotter.portrait-review/1` freezes the starting roster and any earlier
+actions. New choices append to `studio.decision/1` in Library commit order.
+Each comparison records the question, ordered presentation, exact targets and
+the receipt for the displayed images. A correction identifies its predecessor.
+Private copies share the original event ID and contribute no additional votes.
+Deleting a private capture leaves the independent local decisions in place.
+Earlier reviews, skips, timeouts, direct roster changes, saves, agent responses
+and incomplete evidence contribute no ranking labels.
 A save and its event commit atomically. The native producer binds the member,
 pool digest, crop and generation. Edits produce immutable native children. No plotter operation is
-part of generation, review, retention or fitting.
+part of generation, review or retention.
 
 For a prospective evaluation, reserve unseen people and lighting conditions
 before tuning. Sample crops with and without glasses. Randomize pair sides and
-compare the fixed score, learned utility and unscored panels at equal review
+compare fixed scoring and unscored panels at equal review
 budgets. Record time to first keeper, the fraction of panels with no keeper,
 repeat-vote agreement, strokes and pen travel. Report per-person results and
 separate ties, skips and rejections. Hold out all versions of the same original
@@ -855,40 +801,66 @@ each visible card’s metrics so the report can track mean and maximum stroke
 count and the number of dominant families through kills and resamples. The summary records
 these under each round’s **panels** and counts resamples separately from births
 and judgments. Questions log ordered IDs. Timeouts
-are separate from decisions. Decisions include the resulting fit when available.
-An automated step cannot create a preference. The trace omits photo bytes, names
-and path coordinates. It still contains judgments, identifiers and model weights.
-Keep it private. A trace write failure disables tracing for that run and logs an
-error without changing the library transaction.
+are separate from decisions. Decisions record the action and its targets.
+An automated step cannot create a preference. The trace omits photo bytes,
+names and path coordinates. It still contains judgments and identifiers.
+Keep it private. A trace write failure disables tracing for that run and logs
+an error without changing the Library transaction.
 
 Follow previous IDs to separate branches. Compare stroke diversity and coverage
 as depth increases, then examine matched versus broad questions. Decision counts
-include corrections. Use the fit’s informative comparison count for the current
-effective evidence. A score increase alone is insufficient evidence of better
+include corrections. A score increase alone is insufficient evidence of better
 drawing. The summarizer reports unlinked rounds separately and returns a nonzero
 status for malformed rows. Run `python3 -B Scripts/test_summarize_population_trace.py`
 for its fixture checks.
 
-### Replaying preference steering
+### Experimental local ranking
 
-Place three authorized crops named `p104.png`, `p106.png` and `p201.png` in a
-private scratch directory. The opt-in experiment writes `steering.json` there,
-including reconstructible vector paths. It does not read or change Library
-judgments. Keep these outputs private.
+A fit freezes one exact crop, question and rendering policy. The training
+rows are effective operator choices backed by replayed displays. The split
+registry connects source bytes, occurrences, ancestry, capture and declared
+sessions, declared subjects, pools and comparisons before curation. An
+excluded bridge or conflicting reservation blocks the affected component.
+Ordinary fits work with private retention off. They cannot use study
+responses, historical ratings or private-only assessments.
+
+The ranker fits a regularized logistic model on differences in log stroke
+count, length normalized by the field diagonal, crowding, contour coverage
+and orientation agreement. The last two compare rendered geometry with a
+32 × 32 grid of the prepared image. The experimental eye, rim and face
+contour features are an ablation only. No feature identifies an artist.
+Population proposals share the same ancestry, geometry and diversity checks
+in every mode. A birth using the ranker records the task and policy hashes.
+
+For an engineering rehearsal only, run
 
 ```sh
-PORTRAIT_STEERING_DIRECTORY="/absolute/path/to/trial" swift test --no-parallel --filter PopulationSteeringExperiment
+scratch="$(mktemp -d)"
+STUDIO_SYNTHETIC_STUDY_OUTPUT="$scratch/output" swift test --no-parallel --filter StudioStudyTests/rehearsal
 ```
 
-Compare fixed scoring, more strokes, fewer strokes and repeated preference
-for the first reserve founder on identical starting populations. Each arm
-uses 12 births and one scoring round per birth. Set
-`PORTRAIT_STEERING_EXTENDED=1` in a second directory to use 36 births and
-three rounds per birth in every arm, matching the Adaptive budget after
-16 informative pairs. Questions are frozen before training. The result isolates steering at a fixed budget. Studio can adjust
-its next question and scoring budget after each choice. Mean Dice against
-the reference uses occupied centerline cells on a 96-high grid. Pairwise
-one minus Dice estimates spatial variety. Neither metric measures likeness.
+This uses twenty generated inputs and simulated responses. It reserves
+groups inside a disposable Library. It measures implementation behavior.
+The [earlier steering pilot](CURRENT_EVIDENCE.md) and simulated responses
+supply no evidence of benefit to the operator.
+
+The separate study entry point requires a dedicated study Library, a pinned
+version 1 manifest and a fresh output path. It remains dormant in ordinary
+Studio. A study manifest records a UUID, seed and twenty entries, each with
+a Photo reference, initial generation ID and exact stroke style. Each subject
+and session must be declared. Use previously unseen disconnected groups,
+one bank per group, at least 24 distinct candidates and two same-family
+pairs within 10% of one another in stroke count. Starting the study reserves
+these groups. A failed run cannot silently replace an assigned group.
+
+The study locks eight support questions, two broad queries, two matched
+queries and a reversed repeat per group. Only the support prefix fits a
+temporary policy. The fixed proxy substitutes when fewer than four pairs
+are informative or fitting fails. Each arm gets twelve births with five
+attempts each. The local output contains the schedule and its digest, the
+frozen support tasks, per-group results and a report. Treat it as private.
+The study never activates a policy. The comparison with fixed requires
+separate human evaluation and review.
 
 ### Local performance checks
 
@@ -897,148 +869,32 @@ Run a single-crop trial on a local image with
 ```sh
 PORTRAIT_POPULATION_IMAGE="/absolute/path/to/photo.jpg" swift test -c release --no-parallel --filter PortraitPopulationBenchmark
 # Also exercise the installed SwiftSketch worker and repeat the exact study from cache.
-PORTRAIT_LOCAL_MODEL_REPLAY="/absolute/path/to/crop.png" swift test -c release --no-parallel --filter PopulationPreferenceExperiment/localModel
+PORTRAIT_LOCAL_MODEL_REPLAY=synthetic swift test -c release --no-parallel --filter StudioLocalModelTests/localModel
 ```
 
 The first test creates a disposable Library. The first panel timer begins after
 photo retention and includes analysis, mark construction, the Library commit
 and vector preview preparation. The restore step reads the stored pool, verifies
-the exact member order and geometry indices, then branches with learning and
-three automatic rounds enabled. It records retention, switching the warm crop
+the exact member order and geometry indices, then branches with three fixed
+scoring rounds. It records retention, switching the warm crop
 to Line variations and a subsequent birth separately. The one-image
-trial supplies synthetic votes only within its temporary Library.
+trial supplies synthetic votes only within its temporary Library. The second
+test uses a generated image in a disposable Library and checks the pinned
+worker, warm reuse, deterministic offspring, saved model and native members
+and corpus evidence.
 
 Measure release builds on the target machine. Debug geometry validation has
 a substantially different cost. These measurements exclude display compositing
 and physical plotting.
 
-Run the focused suites with `swift test --no-parallel --filter 'Population|SidebarCollapseTests|FlowExplorationTreeTests'`.
+Run the focused suites with `swift test --no-parallel --filter 'Population|SidebarCollapseTests|StudioHistoryNavigationTests'`.
+The separate `StudioArchiveRecoveryTests` suite requires `STUDIO_BASELINE_ROOT`
+pointing to a frozen synthetic fixture directory and `STUDIO_ARCHIVE_PIN`
+containing the independently recorded SHA-256 of `archive/manifest.json`.
+Run that filter separately. The tests verify and copy the fixture before opening it.
 Opt-in offscreen shell checks use `PORTRAIT_NATIVE_AX_CHECK=1` and
 `--filter PortraitStudioShellTests`. They use a disposable catalog, fake driver
 and fake destination.
-
-### Historical Flow reports
-
-Earlier Flow Edge recipes use spacing, minimum line length, simplification,
-tone density, coherence, edge threshold, rectilinearity, tone support, structure
-support, evidence scale, seed irregularity and angularity. Their optional mark
-recipe includes wave, polygon, loop and scale coordinates. Frozen historical
-drawings remain readable with their original geometry.
-
-The fitted artist has two components:
-
-- **Drawing preference:** regularized Bradley–Terry logistic utility over recipe,
-  photo evidence and actual output geometry. Rankings train score differences.
-  Features include quadratic parameter terms, photo interactions, stroke/path
-  burden, straightness, turning and spatial coverage of the exact retained mask.
-  Two differently pruned versions of one recipe therefore have different features.
-- **Line deletion:** regularized logistic prediction using stroke geometry,
-  sampled image evidence, landmark-relative support, local neighbors, recipe and
-  photo interactions. Explicit remove/restore decisions and completed target masks
-  supply direct supervision. Explicitly ranked masks on the same exact basis also
-  train pairwise aggregate stroke utility. Comparisons across different bases
-  cannot identify which deletion caused a preference and do not supply this loss.
-
-A choice made to refine is weaker evidence than an explicit artistic ranking.
-Only the chosen item is compared with the offered alternatives; no ties among
-unchosen items are inferred. Ranked lists are weighted per presentation rather than
-pretending all their pairwise comparisons are independent judgments. Observations
-are reweighted by source-group burden. Single-source observations receive equal
-aggregate group weight; arbitrary cross-photo comparisons do not guarantee exact
-balance between their source groups. Generated model removals are proposals,
-not human labels, until corrected or explicitly completed as a target.
-
-The version-two implementation uses 153 drawing features and 106 stroke features with fixed
-normalization. Photo interactions matter: additive photo features alone would
-cancel when comparing two drawings of the same photo. These are small generalized
-linear models, not a trained image encoder or a claim of complete artistic
-understanding. The model can select Flow Edge constructions and exact subsets;
-it cannot invent a line absent from the generated basis.
-
-The score-difference formulation follows the
-[Bradley–Terry preference likelihood described by Park et al.](https://proceedings.mlr.press/v37/park15.pdf).
-[Regularized logistic regression](https://scikit-learn.org/stable/modules/linear_model.html#logistic-regression)
-and [grouped evaluation](https://scikit-learn.org/stable/modules/cross_validation.html)
-provide the statistical basis; the runtime implementation is local Swift and does
-not require Python, a cloud API, pretrained weights or network access.
-
-## Historical Flow fitting, evaluation and deployment
-
-This section describes the retained Flow implementation and its evidence.
-These operations are no longer exposed as Studio controls.
-
-The Flow trainer freezes an exact feature-only task before fitting. It pins canonical human
-feedback, exact feature/label bytes, producer receipts, extractor and trainer versions,
-recipe, curation, seed/configuration and group/split assignments. The fitter reads only
-that manifest's dependencies; it does not look up a current UUID or re-extract geometry.
-Later edits or grouping/exclusion changes affect only future fits. Missing, corrupt or
-unsupported frozen dependencies produce an unavailable result, not regeneration.
-There is no additional setup, width declaration or required field.
-
-The coverage display and freeze use the same effective-supervision resolver. Explicit
-rankings, partial ranks, Neither and Skip remain distinct; unranked is unknown. Choose
-records only the selected direction against offered alternatives, not loser-versus-loser
-judgments. Remove/Restore and Finish pruning retain their existing explicit-label rules.
-Choose/prune retains the requested Drawing first, then commits canonical feedback and
-navigation atomically; acknowledgement waits for both. A failed feedback phase can leave
-that explicitly requested Drawing retained without claiming a saved judgment. Rank
-retains features and optional display previews, not compared Drawing geometry. The
-portable training task excludes those previews, source photos and the UI portfolio view.
-
-Connectivity is frozen across every source before exclusions, including unlabelled
-bridges: exact encoded-source-byte identity and connected declared subject/session
-groups stay together. Equal decoded pixels across different encodings are not established
-as equivalent here. Three or more groups reserve a deterministic held-out subset;
-smaller fits remain experimental. Comparisons crossing the split are excluded. Source
-counts, observation counts, training loss, held-out loss and baseline loss remain separate.
-Mostly one person's photographs cannot establish generalization to new subjects.
-
-A missing component remains inactive. In particular, remove-only corrections do
-not create a deletion classifier by labeling all untouched lines as positive.
-The user must provide keep evidence through Restore, a completed target, or
-attributable ranked mask alternatives. A preference-only checkpoint can recommend
-results while leaving every generated line available. If neither component can be
-fit, the report is retained without a deployable checkpoint.
-
-The retained fitting configuration includes trainer/renderer/feature/recipe
-revisions, regularization, iteration limit, convergence tolerance, seed and the
-inference policy. Training uses L2 regularization 0.015, at most 700 full-batch
-iterations and gradient tolerance 1e-7. Checkpoints bind the ordered digests of
-training examples and rankings rather than duplicating the complete dataset in a
-second giant JSON allocation. The frozen task reader and local trainer accept up to
-ten million logical feature values and 20,000 comparisons or deletion observations.
-Examples that share verified stroke features reuse the same backing storage. If a
-selection exceeds the limit, the full portfolio remains available for a smaller fit.
-
-Deployment proposes removal at probability 0.65 or above. If that would remove
-every line, it retains the line with the lowest deletion probability, breaking
-exact ties by original order. Probabilities, threshold, policy and checkpoint
-identity are retained with the proposal. The ranker evaluates the actual masked
-output; it recommends a result without deleting the exploration alternatives.
-Cancellation returns no new active model. Invalid or incompatible checkpoints
-are refused before activation. Archived version-one checkpoints remain readable
-with their original identities and reports, but require a new fit for version-two
-inference. Reopening a portfolio never relabels or rerenders its old artwork.
-
-Deletion reports retain precision/recall and correction rate for the actual
-deployment threshold and nonempty safeguard, alongside the keep-all correction
-baseline where held-out direct labels exist. Reports also show explicit remove/keep
-counts separately for training and holdout; old reports without these fields display
-unknown coverage. A checkpoint remains experimental unless both heads improve their
-holdout losses, the deletion holdout includes both classes, and deployed correction
-burden improves on keep-all. A remove-only holdout cannot measure false deletions.
-Pairwise and binary log losses measure prediction, not physical ink or artistic acceptance. A successful fixture fit and
-activation prove the complete software loop; a human preference improvement still
-requires held-out human judgments. Validation-fixture portfolios are visibly marked
-and cannot masquerade as the artist's real preferences.
-
-Fit readiness means the saved feedback can supply an optimization objective; it
-does not mean the fitted model will be useful. The October 31 genuine-feedback copy
-fit proposed none of the 78 intended removals on its only completed 306-stroke target,
-matching keep-all even in sample. More unlabelled generation cannot fix that evidence
-gap. Establishing improvement would require more completed targets and a
-comparison of correction burden on independent groups. The exact diagnostic and its
-limits are recorded in [Current Evidence](CURRENT_EVIDENCE.md).
 
 ## Retain a private corpus
 
@@ -1051,16 +907,9 @@ Studio records Author Stroke checks, authorized Codex attempts, Flow redraws, Po
 Available records distinguish a new execution, cached work, retained edits,
 compiler diagnostics, human decisions and agent assessments. A comparison can
 remain unanswered. Explicit Skip represents an abstention. Corrections and
-replacements keep their earlier evidence. A Flow mask change can reuse the
-original Drawing when it restores every stroke. Studio retains the actual
-preceding prune revision as the correction basis, including a Drawing-only
-projection if that revision was already present when corpus retention began.
-A completed target can reuse its previous Drawing. The private proof follows
-an exact unchanged-mask completion back to the revision that produced its
-Drawing. A Flow decision to remove every stroke remains in the ordinary curation
-history. The empty mask has no Drawing geometry. A correction and the next
-restore require actual Drawing geometry at both ends, so neither of those
-transitions produces a Drawing-backed corpus correction.
+replacements keep their earlier evidence. Earlier corpus snapshots can
+contain Flow pruning decisions. Opening the archive creates no new vote or
+training target.
 Known returned controller outcomes
 and admitted ink observations have separate records and carry their reported
 execution environment. An ink record requires a positive, validated ink frontier.
@@ -1106,35 +955,51 @@ The Drawing Library uses SQLite schema 12 (`adaptiveplotter.drawing-library/1`)
 for transactional metadata, and `objects/sha256/<digest>` for immutable assets.
 Copy the entire closed directory to back it up. The database alone omits its objects.
 
-One writer owns publication and restart recovery. The app verifies its selected
-catalog before writes and refuses authoring when the Flow graph fails admission.
-Generated drawings retain bounded private closures in the shared object store.
-Closing or navigating does not evict durable history. Older pre-CAS closures
-remain readable on selection. Missing or corrupt geometry stays unavailable.
-
-One live Flow graph has one session header and a unique order within each history
-category. Multiple session headers can also mean overlapping history ordinals.
-Deleting just the extra headers does not repair those ordinals. Reconciliation
-requires closed catalogs with resolved publication journals and at most one
-compatible Flow graph. Archive conflicting graphs before selecting one to keep
-active. Catalog Photos, retained Drawings and canonical assessments have separate
-identities from Flow navigation.
+One writer owns publication and restart recovery. Studio verifies the selected
+catalog before writes. Missing or corrupt historical geometry stays unavailable
+without requiring every photo to pass a historical Flow check. Back up older
+private files with the Library. A selected legacy candidate may still depend
+on them.
 
 A curated `.flowphotos` folder contains `photo-collection.json` and original bytes
-at `images/<sha256>.asset`. Its schema-one entries retain names, image hashes/sizes,
-original JSON provenance and optional known acquisition-session keys. Loading
-checks bounded counts/sizes, safe paths, image decoding and all hashes. Import is
-one atomic source-only transaction, deduplicated by exact image hash and idempotent
-on retry. Existing sources, names, grouping, selections and judgments are preserved.
-The original manifest is retained as a hash-addressed portfolio object, so the
-source collection is not required after import.
+at `images/<sha256>.asset`. Its schema-one entries retain names, image hashes and
+sizes, original JSON provenance and optional acquisition-session keys. Loading
+checks sizes, counts, paths, image decoding and hashes. Import commits the new
+originals, metadata, occurrence receipts and manifest together. Two entries can
+share bytes and remain distinct photos. Repeating a collection and entry ID
+requires the same original and provenance. A matching retry preserves the
+photo's current title and metadata. Independent single-file imports get separate
+identities.
+
+### Index earlier acquisitions
+
+An older Library may require an acquisition index before retrying a collection
+import or replaying a prior capture. New live captures and single-file imports
+remain independent. This index is separate from **Index earlier generations**.
+
+1. Open the original Library in Studio to establish its catalog identity,
+   then quit Studio. Make a complete copy of the closed Library. Keep the
+   original closed and unchanged through adoption.
+2. Set `library` to the absolute path of the original, `copy` to the copy and
+   `index` to a new file outside both directories. Keep the file private.
+   Run from the repository checkout.
+
+```sh
+swift run HistoricalDrawingImport --export-acquisition-index "$copy" "$index"
+swift run HistoricalDrawingImport --adopt-acquisition-index "$library" "$index"
+```
+
+3. Reopen the original in Studio and retry the import. Export can resume from
+   its `.partial` file on the same copy. Adoption verifies the original catalog
+   identity, revision and inventory before committing the receipts together.
+   If the Library changed, start again with a fresh closed copy and index.
 
 ## Drawing exchange and physical evidence
 
 **Export Drawing** writes the immutable revision and its required dependencies as
 a Drawing Exchange ZIP. See [Drawing Exchange](DRAWING_EXCHANGE.md) for the
 carrier, optional physical width and exact-reference rules. Use a full Library
-backup to preserve training data.
+backup to preserve authoring history and private evidence.
 
 Placement and explicit **Draw** happen in AdaptivePlotter. The raw DrawingEvidence
 archive owns execution, possible-ink and no-redraw authority. Selecting, editing or
@@ -1175,9 +1040,15 @@ empty masks. A missing preparation stays explicitly unavailable.
 
 ### Recover an existing artist portfolio
 
-For the two catalogs created by the earlier apps, quit both apps and reconcile
-their contents into a new directory. Then recover the original Flow Edge
-decisions against the photo and drawing references from the first conversion.
+For catalogs created by the earlier apps, quit both apps and resolve any
+pending publications before reconciling into a new directory. The command
+checks compatibility of historical sessions. Keep the complete original
+folders because reconciliation copies catalog rows and shared objects only.
+Reconciliation refuses incompatible or incompletely indexed histories and
+private evidence or study reservations that cannot travel with ordinary
+rows. Even a reserved group with no answers can make a merge unsafe.
+Keep both Libraries intact if refused. Removing a session header, a private
+registry or a receipt can destroy the evidence needed to interpret a drawing.
 
 ```sh
 recovery_dir="$HOME/Documents/Studio Catalog Recovery"
@@ -1186,30 +1057,27 @@ python3 Tools/DrawingExchange/reconcile_catalogs.py \
   --authoritative "$app_data/PortraitStudio/DrawingLibrary" \
   --received "$app_data/AdaptivePlotter/DrawingLibrary" \
   --output "$recovery_dir/DrawingLibrary"
-swift build -c release --product HistoricalDrawingImport
-python3 Tools/DrawingExchange/recover_flow_learning.py \
-  --archive "$HOME/Documents/Flow Edge Portfolio.flowportfolio" \
-  --references "$HOME/Documents/Recovered Drawing Archive/conversion.json" \
-  --library "$recovery_dir/DrawingLibrary" \
-  --importer "$(swift build -c release --show-bin-path)/HistoricalDrawingImport" \
-  --receipt "$recovery_dir/flow-recovery.json"
 ```
 
-The recovered library includes the original choices, rankings and stroke edits.
-These decisions belong to the historical Flow trainer. They do not supply
-population votes. The original fit
-reports, checkpoints and their frozen training documents retain their original
-bytes and provenance. The importer also freezes the recovered decisions, fits the
-current trainer and verifies that the task reopens. The receipt identifies the new
-fit. The Studio archive exposes no activation control. Open a recovered library with
-`--library`. The
-importer’s `--export-flow-history LIBRARY ARCHIVE_ID NEW_DIRECTORY` command
-recreates the original portfolio from the recovered catalog. Use the archive
-ID in the recovery receipt.
+Use `--library` to open the reconciled catalog. **File → Flow archive…**
+can recover individual drawings from a session already in that Library.
+For a standalone portfolio, use the [historical converter](#recover-historical-photos-and-plotted-drawings)
+to recover photos and selected drawings. Conversion does not recreate a
+writable session, import votes for population scoring or fit a model.
 
-## Offline curve judging experiment
+If an earlier recovery preserved the complete original portfolio in the
+catalog, the offline exporter can reproduce its byte tree. Use the archive
+ID from that recovery receipt, the closed Library and a new output directory
+outside it with an existing parent.
 
-The offline portrait curve tool creates matched native drawings at an exact stroke count from a registered photo and Flow Edge guides. Its expanded head can shorten, move or originate curves. A separate local review session saves blind preferences and exports examples for fitting the head. See the [curve model and judging workflow](../Tools/PortraitCurves/README.md).
+```sh
+swift run HistoricalDrawingImport --export-flow-history "$library" "$archive_id" "$new_directory"
+```
+
+The exporter verifies the archived inventory, file digests and history chain.
+It recreates the administrative writer lock separately. Checkpoints remain
+opaque. An ordinary session without a preserved original inventory cannot
+supply this export.
 
 ## Historical research and baseline
 
@@ -1225,7 +1093,7 @@ and native Drawing path; it does not replay those historical experiments.
 
 Native layout regression checks run with `make native-layout-test` (also included
 in `make journey-test`). The bounded-workspace fixture covers crop setup,
-population review and Flow archive recovery at both sizes. Production hosts
+population review and the absence of archive controls at both sizes. Production hosts
 check minimum-size and larger-size geometry, photo navigation, workspace
 identity and render counts.
 These owned offscreen windows do not establish attended interaction or camera use.

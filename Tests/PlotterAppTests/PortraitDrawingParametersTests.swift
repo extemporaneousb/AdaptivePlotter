@@ -43,7 +43,7 @@ struct PortraitDrawingParametersTests {
   func cachedFlow(shared: Bool) async throws {
     let parameters = PortraitDrawingParameters(detail: 0.8, tone: 1.4, smoothness: 0.2, minimumLine: 0.01)
     let options = shared ? PortraitVectorOptions(drawingParameters: parameters)
-      : PortraitVectorOptions.nativeDefaults(for: .flowEdges)
+      : PortraitVectorOptions.flowDefaults
     let pen = try portraitTestStyle()
     let result = try await PortraitImageAnalyzer().render(.init(data: portraitTestImage(), pose: .front,
       style: .flowEdges, options: .init(cropToFace: false, removeBackground: false), cachedRaster: nil,
@@ -53,27 +53,6 @@ struct PortraitDrawingParametersTests {
     #expect(result.program == direct)
   }
 
-  @Test("Next varies shared coordinates while regional Next freezes global drawing intent")
-  func proposals() throws {
-    let raster = try regionalFixture()
-    let options = PortraitVectorOptions(drawingParameters: .init())
-    for style in [PortraitStyle.contours, .flowEdges] {
-      let recipe = PortraitStyleRecipe(id: "shared", title: "Shared", seed: 0, style: style,
-        vectorOptions: options, analysisOptions: .init())
-      let program = try PortraitVectorizer.program(from: raster, pose: .front, style: style,
-        strokeStyle: portraitTestStyle(), vectorOptions: options)
-      let center = try PortraitCandidate(sourceData: Data([1]), sourcePixelExtent: nil, raster: raster,
-        recipe: recipe, program: program, photoID: UUID(), captureSessionID: UUID(), pose: .front)
-      let next = PortraitExplorationPolicy.recipe(around: center, seed: 918)
-      #expect(next.vectorOptions.drawingParameters != options.drawingParameters)
-      #expect(next.vectorOptions.contourLevels == options.contourLevels)
-      #expect(next.vectorOptions.tonalStrength == options.tonalStrength)
-      let regional = PortraitExplorationPolicy.regionalRecipe(around: center, region: .eyes, seed: 918, attempt: 0)
-      #expect(regional.vectorOptions.drawingParameters == options.drawingParameters)
-      #expect(regional.vectorOptions.treatment(for: .eyes) != options.treatment(for: .eyes))
-    }
-  }
-
   @Test("Historical shared geometry survives conversion to independent native controls",
     arguments: [PortraitStyle.contours, .flowEdges])
   func nativeConversion(style: PortraitStyle) throws {
@@ -81,7 +60,8 @@ struct PortraitDrawingParametersTests {
     var original = PortraitVectorOptions(drawingParameters: .init(detail: 0.65, tone: 1.2,
       smoothness: 0.35, minimumLine: 0.02))
     original.setTreatment(.init(scope: .eyes, angularity: 0.3))
-    let converted = original.nativeOptions(rasterHeight: raster.height)
+    var converted = original.resolved(rasterHeight: raster.height)
+    converted.drawingParameters = nil
     #expect(converted.drawingParameters == nil)
     #expect(converted.regionalAdjustments == original.regionalAdjustments)
     let shared = try PortraitVectorizer.program(from: raster, pose: .front, style: style,
@@ -90,79 +70,5 @@ struct PortraitDrawingParametersTests {
       strokeStyle: portraitTestStyle(), vectorOptions: converted)
     #expect(native.strokes.map(\.path) == shared.strokes.map(\.path))
     #expect(original.drawingParameters != nil)
-  }
-
-
-
-
-
-  @Test("Native Next and recovery vary only controls used by their renderer",
-    arguments: [PortraitStyle.contours, .flowEdges, .sketch])
-  func nativeProposals(style: PortraitStyle) throws {
-    let raster = portraitTestRaster()
-    let options = PortraitVectorOptions(drawingParameters: .init(detail: 0.6))
-    let native = options.nativeOptions(rasterHeight: raster.height)
-    let recipe = PortraitStyleRecipe(id: "shared-center", title: "Shared", seed: 0, style: style,
-      vectorOptions: options, analysisOptions: .init())
-    let center = try PortraitCandidate(sourceData: Data([1]), sourcePixelExtent: nil, raster: raster,
-      recipe: recipe, program: PortraitVectorizer.program(from: raster, pose: .front, style: style,
-        strokeStyle: portraitTestStyle(), vectorOptions: options), photoID: UUID(), captureSessionID: UUID(), pose: .front)
-    var proposals: [PortraitVectorOptions] = []
-    for seed in 0..<96 {
-      let next = PortraitExplorationPolicy.nativeRecipe(around: center, seed: UInt64(seed))
-      #expect(next.vectorOptions.drawingParameters == nil)
-      let recovery = PortraitExplorationPolicy.nativeRecoveryRecipe(around: center, failed: next,
-        rejection: .noLines, neighbor: 0, seed: UInt64(seed), variation: 0.35)
-      #expect(recovery.vectorOptions.drawingParameters == nil)
-      for value in [next.vectorOptions, recovery.vectorOptions] {
-        if style == .contours {
-          #expect(value.hatchSpacing == native.hatchSpacing)
-          #expect(value.sketchThreshold == native.sketchThreshold)
-        } else {
-          #expect(value.contourLevels == native.contourLevels)
-          if style == .flowEdges { #expect(value.simplificationTolerance == native.simplificationTolerance) }
-        }
-      }
-      proposals.append(next.vectorOptions)
-    }
-    if style == .contours { #expect(proposals.contains { $0.contourLevels != native.contourLevels }) }
-    if style == .flowEdges {
-      #expect(proposals.contains { $0.hatchSpacing != native.hatchSpacing })
-      #expect(proposals.contains { $0.sketchThreshold != native.sketchThreshold })
-    }
-    #expect(center.recipe == recipe)
-  }
-
-
-
-}
-
-private actor ApplicablePortraitRasterRenderer: PortraitRendering {
-  private var holdsNext = false
-  private var releaseWaiter: CheckedContinuation<Void, Never>?
-
-  func holdNext() { holdsNext = true }
-  func waitUntilHeld() async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while releaseWaiter == nil {
-      try #require(ContinuousClock.now < deadline, "Renderer did not reach the held analysis.")
-      try await Task.sleep(for: .milliseconds(1))
-    }
-  }
-  func release() { releaseWaiter?.resume(); releaseWaiter = nil }
-
-  func render(_ request: PortraitRenderRequest) async throws -> PortraitRenderResult {
-    if holdsNext {
-      holdsNext = false
-      await withCheckedContinuation { releaseWaiter = $0 }
-    }
-    let landscape = request.data == Data([2]) || !request.options.cropToFace
-    let width = landscape ? 200 : 80, height = landscape ? 60 : 100
-    let raster = PortraitRaster(width: width, height: height,
-      luminance: (0..<(width * height)).map { Double($0 % width) / Double(width - 1) },
-      provenance: "applicable-source-crop-fixture", analysisSummary: "Synthetic matching raster")
-    return .init(raster: raster, program: try PortraitVectorizer.program(from: raster,
-      pose: request.pose, style: request.style, strokeStyle: request.strokeStyle,
-      vectorOptions: request.vectorOptions))
   }
 }

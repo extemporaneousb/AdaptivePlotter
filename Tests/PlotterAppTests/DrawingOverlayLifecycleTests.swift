@@ -58,19 +58,14 @@ struct DrawingOverlayLifecycleTests {
       let raster = portraitTestRaster()
       let program = try PortraitVectorizer.program(from: raster, pose: .front,
         style: .contours, strokeStyle: app.drawingStrokeStyle)
-      let candidate = try PortraitCandidate(sourceData: portraitTestImage(),
-        sourcePixelExtent: .init(widthPixels: 60, heightPixels: 80), raster: raster,
-        recipe: .init(id: "overlay-contours", title: "Overlay fixture", seed: 0, style: .contours,
-          vectorOptions: .init(), analysisOptions: .init()),
-        program: program, photoID: UUID(), captureSessionID: UUID(), pose: .front)
 
       let projection = app.plotterUIProjection(selectedItemID: app.testCurrentLearningPathItemID,
         manualDraft: ManualMotionDraft(), includesLearningPath: true, pendingDrawingProgram: program)
       let select = try #require(projection.semantic.request(matching: .drawingDraft(.selectProgram(program))))
       #expect(await app.submitPlotterUIRequest(select) == .accepted(requestID: select.id))
-      let handoffFailure = await app.projectDrawing(try drawingTestValue(program: candidate.program))
+      let handoffFailure = await app.projectDrawing(try drawingTestValue(program: program))
       try #require(handoffFailure == nil)
-      #expect(studio.projectedDrawing?.program == candidate.program && studio.projectedDrawing?.reference != nil)
+      #expect(studio.projectedDrawing?.program == program && studio.projectedDrawing?.reference != nil)
       #expect(app.drawingDraftSnapshot.authoredProgram == program)
       try await f.submit(.fitInDrawableRegion)
       try await f.submit(.assertPaperCoverage)

@@ -180,10 +180,10 @@ struct PortraitPlanePreviewTests {
 
   @Test("Reference preview retains the display context without inventing a placed drawing height")
   func referenceContext() throws {
-    let candidate = try portraitPersistenceCandidate()
-    let preview = PortraitPlanePreview.reference(candidate.program)
+    let sourceProgram = try portraitPersistenceProgram()
+    let preview = PortraitPlanePreview.reference(sourceProgram)
     let presentation = try #require(preview.presentationContext)
-    try presentation.validateDisplayEvidence(program: candidate.program)
+    try presentation.validateDisplayEvidence(program: sourceProgram)
     #expect(preview.actualDrawingHeightMM == nil)
     #expect(presentation.displayEvidence?.mode == .reference)
     #expect(presentation.rendererRevision == PortraitPresentationContext.sharedPlaneRendererRevision)

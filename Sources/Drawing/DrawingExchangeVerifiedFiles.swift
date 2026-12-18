@@ -2,6 +2,21 @@ import Foundation
 import CryptoKit
 import Darwin
 
+/// Opt-in process totals across short-lived staging and catalog resolvers.
+/// Only successful regular-file opens and actual hash/materialization reads.
+package final class ExchangeVerifiedFileDiagnostics: @unchecked Sendable {
+  package static let baseline = ProcessInfo.processInfo.environment["STUDIO_BASELINE_ROOT"]?.isEmpty == false
+    ? ExchangeVerifiedFileDiagnostics() : nil
+  private let lock = NSLock()
+  private var opens: UInt64 = 0
+  private var bytes: UInt64 = 0
+  fileprivate func opened() { lock.withLock { opens += 1 } }
+  fileprivate func read(_ count: Int) { lock.withLock { bytes += UInt64(count) } }
+  package var snapshot: [String: UInt64] {
+    lock.withLock { ["verifiedFileOpens": opens, "verifiedReadBytes": bytes] }
+  }
+}
+
 public struct ExchangeCarrierLimits: Sendable {
   public var maximumEntries = 100_000
   public var maximumEntryBytes: UInt64 = 32 * 1024 * 1024 * 1024
@@ -224,6 +239,7 @@ final class ExchangePinnedFile: @unchecked Sendable {
     var info = stat()
     guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { Darwin.close(fd); throw DrawingExchangeError.malformed("Staged regular file") }
     initial = info
+    ExchangeVerifiedFileDiagnostics.baseline?.opened()
   }
   deinit { Darwin.close(fd) }
   func check() throws {
@@ -240,7 +256,9 @@ final class ExchangePinnedFile: @unchecked Sendable {
       var offset = 0
       while offset < raw.count {
         let n = pread(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset, off_t(offset))
-        guard n > 0 else { throw DrawingExchangeError.malformed("Staged read") }; offset += n
+        guard n > 0 else { throw DrawingExchangeError.malformed("Staged read") }
+        ExchangeVerifiedFileDiagnostics.baseline?.read(n)
+        offset += n
       }
     }
     try check(); return result
@@ -309,6 +327,7 @@ final class ExchangeFileFingerprint: @unchecked Sendable {
         let n = Darwin.read(pinned.fd, &buffer, buffer.count)
         guard n >= 0 else { throw DrawingExchangeError.malformed("Catalog verification read") }
         if n == 0 { break }
+        ExchangeVerifiedFileDiagnostics.baseline?.read(n)
         guard UInt64(n) <= length - min(length, count) else { throw DrawingExchangeError.limit("Catalog file grew") }
         count += UInt64(n); hasher.update(data: Data(buffer.prefix(n)))
         counters?.update { $0.verificationBytesRead += UInt64(n); $0.hashedBytes += UInt64(n) }

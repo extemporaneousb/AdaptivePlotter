@@ -1,3 +1,4 @@
+import DrawingLibrary
 import AppKit
 import PortraitArtists
 import PortraitCore
@@ -8,7 +9,7 @@ import Testing
 
 @Suite("Population source framing")
 struct PopulationCropTests {
-  @Test("Crop history includes every alias of one exact photo and preserves background alternatives")
+  @Test("Crop history isolates equal-byte occurrences and preserves committed background alternatives")
   func history() {
     let digest = ExchangeDigest.hash(Data("same pixels".utf8))
     let ref = PhotoRef(issuer: UUID(), revision: UUID(), digest: digest)
@@ -20,24 +21,14 @@ struct PopulationCropTests {
     background.removeBackground = false
     let face = PortraitAnalysisOptions(faceCropMargin: 0.17)
     let hidden = PortraitAnalysisOptions(faceCropMargin: 0.77)
-    func source(_ photo: PhotoRef, options: PortraitAnalysisOptions?) -> FlowPortfolioSource {
-      .init(id: UUID(), createdAt: Date(), title: "Photo", image: .init(sha256: digest.description,
-        byteCount: 10, mediaType: "image/png"), photo: photo, authoringOptions: options)
+    func round(_ photo: PhotoRef, _ options: PortraitAnalysisOptions) -> PopulationSummary {
+      .init(id: UUID(), photo: photo, title: "Fixture", previous: nil, createdAt: Date(), options: options)
     }
-    func round(_ source: FlowPortfolioSource, _ options: PortraitAnalysisOptions) -> FlowPortfolioRound {
-      .init(id: UUID(), createdAt: Date(), sourceID: source.id, parentCandidateID: nil, recipes: [],
-        analysisOptions: options, seed: 1, modelID: nil, status: .completed, candidateIDs: [],
-        displayedCandidateIDs: [], failures: [])
-    }
-    let a = source(ref, options: legacyFull)
-    let alias = source(ref, options: nil)
-    let b = source(other, options: hidden)
-    var document = FlowPortfolioSnapshot.empty(purpose: .validationFixture)
-    document.sources = [a, b, alias]
-    document.rounds = [round(a, legacyFull), round(alias, face), round(a, custom), round(b, hidden)]
-    let choices = PopulationCrop.history(photo: ref, document: document, previous: [background, full, background])
+    let history = [round(ref, background), round(ref, full), round(ref, background), round(other, hidden),
+      round(ref, legacyFull), round(ref, custom)]
+    let choices = PopulationCrop.history(photo: ref, generations: history, committed: face)
     #expect(choices == [background, full, custom, face])
-    #expect(PopulationCrop.history(photo: other, document: document, previous: []) == [hidden])
+    #expect(PopulationCrop.history(photo: other, generations: history, committed: nil) == [hidden])
   }
 
   @Test("Automatic framing uses the analyzer's exact top-left pixel crop and manual framing wins")
@@ -60,13 +51,15 @@ struct PopulationCropTests {
     _ = NSApplication.shared
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(2), title: "Framing fixture")
-    let original = try #require(model.document)
+    let original = try #require(model.loadedPhoto)
+    let library = try #require(model.drawingLibrary)
+    let before = try await library.recordRevision()
     var draft = PortraitAnalysisOptions(cropToFace: false, removeBackground: false)
     let host = NSHostingController(rootView: PopulationCropView(model: model,
-      options: Binding(get: { draft }, set: { draft = $0 }), previous: []).frame(width: 360, height: 340))
+      options: Binding(get: { draft }, set: { draft = $0 })).frame(width: 360, height: 340))
     host.sizingOptions = []
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 360, height: 340),
       styleMask: [.titled], backing: .buffered, defer: false)
@@ -102,7 +95,9 @@ struct PopulationCropTests {
     #expect(abs(selected.x - 0.25) < 0.005 && abs(selected.y - 0.1) < 0.005)
     #expect(abs(selected.width - 0.5) < 0.005 && abs(selected.height - 0.8) < 0.005)
     #expect(!draft.cropToFace && !draft.removeBackground)
-    #expect(model.document == original)
+    #expect(model.loadedPhoto?.reference == original.reference)
+    #expect(model.loadedPhoto?.options == original.options)
+    #expect(try await library.recordRevision() == before)
     #expect(model.population.rounds.isEmpty)
     if let path = ProcessInfo.processInfo.environment["PORTRAIT_WORKSPACE_SNAPSHOT_DIR"] {
       try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)

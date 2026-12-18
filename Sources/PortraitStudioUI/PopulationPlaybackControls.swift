@@ -6,7 +6,7 @@ import PortraitLibrary
 struct PopulationPlaybackControls: View {
   let model: PortraitAuthoringModel
   @Bindable var workspace: PopulationWorkspace
-  let train: () -> Void
+  let compare: () -> Void
   let browse: (_ removed: Bool) -> Void
 
   var body: some View {
@@ -38,12 +38,12 @@ struct PopulationPlaybackControls: View {
       }.font(.callout).foregroundStyle(.secondary).controlSize(.small).disabled(model.isBusy)
       if !workspace.isReviewOnly {
         HStack(spacing: 10) {
-          Button("Train A/B", systemImage: "rectangle.split.2x1", action: train)
+          Button("Compare A/B", systemImage: "rectangle.split.2x1", action: compare)
             .disabled(model.isBusy || survivors < 2).accessibilityIdentifier("population.compare")
           if workspace.sheet?.record.search.study == .audition, workspace.sheet?.record.summary.previous == nil {
             let accepted = workspace.unconfirmedPanel
             Button(gallery.more.isEmpty ? "Keep panel" : "Keep & next", systemImage: "checkmark") {
-              let admission = model.store?.library.corpusAdmissionSnapshot()
+              let admission = model.populationStore?.library.corpusAdmissionSnapshot()
               Task { await model.keepAudition(accepted, admission: admission) }
             }.disabled(model.isBusy || workspace.playing || accepted.isEmpty)
               .help("Keep only unjudged cards and advance. Existing A/B choices stand. No breeding.")
@@ -71,7 +71,7 @@ struct PopulationPlaybackControls: View {
               if delay == 0 { workspace.pause() }
             }
           Button("Step", systemImage: "forward.frame.fill") { model.startEvolution(singleStep: true) }
-            .disabled(model.isBusy || workspace.playing).accessibilityIdentifier("population.step")
+            .disabled(model.isBusy || workspace.playing || workspace.fitting != nil).accessibilityIdentifier("population.step")
             .help("Replace exactly one drawing and remain paused.")
           Button {
             if workspace.playing { workspace.pause() }
@@ -80,12 +80,22 @@ struct PopulationPlaybackControls: View {
             Label(workspace.playing ? "Pause" : workspace.canContinue ? "Resume" : "Evolve",
               systemImage: workspace.playing ? "pause.fill" : "play.fill").frame(width: 88)
           }.buttonStyle(.borderedProminent).controlSize(.large)
-            .disabled(!workspace.playing && (model.isBusy || workspace.seconds == 0))
+            .disabled(!workspace.playing && (model.isBusy || workspace.fitting != nil || workspace.seconds == 0))
             .accessibilityIdentifier(workspace.playing ? "population.pause" : "population.evolve")
             .help(workspace.seconds == 0 ? "Choose an interval to start playback, or use Step." :
-              "Breed one drawing per tick. This run pauses at step \(workspace.runLimit). Killing a drawing updates scoring without changing that limit.")
+              "Breed one drawing per tick. This run pauses at step \(workspace.runLimit). Removing a drawing takes it out of the breeding pool.")
         }
       }
     }
+  }
+}
+
+struct PopulationScoring: View {
+  @Bindable var workspace: PopulationWorkspace
+
+  var body: some View {
+    Stepper(value: $workspace.fixedRounds, in: 0...5) {
+      Text("Rounds \(workspace.fixedRounds)").monospacedDigit()
+    }.fixedSize().accessibilityIdentifier("population.fixedRounds")
   }
 }

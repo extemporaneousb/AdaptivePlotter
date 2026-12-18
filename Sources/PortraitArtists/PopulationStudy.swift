@@ -3,6 +3,7 @@ import PortraitCore
 
 package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
   case styles, audition, flowVariants, linework, models, restraint, accents
+  package static var allCases: [Self] { StudioArtists.studies }
   package var paired: Bool { self == .restraint || self == .accents }
   package var title: String {
     switch self {
@@ -30,7 +31,7 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
 
   package var setupDescription: String {
     if self == .audition {
-      return "Start with different line styles and levels of detail. Kill weak drawings, keep the rest or pick favorites in Train A/B. Start evolution when ready."
+      return "Start with different line styles and levels of detail. Kill weak drawings, keep the rest or pick favorites in Compare A/B. Start evolution when ready."
     }
     if paired { return "\(question) Requires a visible face." }
     guard self == .styles else { return question }
@@ -72,6 +73,7 @@ extension PortraitLinePool {
     temporaryParent: URL? = nil, inference: SwiftSketchInference = .shared,
     capture: ArtistCapture? = nil) async throws -> Self {
     try Task.checkCancellation()
+    try StudioArtists.validateComponents()
     let cached = previous.flatMap { $0.fieldWidth == width && $0.raster == raster ? $0 : nil }
     // A fresh bank with no reusable model marks relies on the inference
     // service's initial and terminal checks.

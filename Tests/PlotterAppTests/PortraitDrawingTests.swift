@@ -67,25 +67,22 @@ struct PortraitDrawingTests {
     let gridImage = try #require(ImageRenderer(content: grid).cgImage)
     try PortraitImageAnalyzer.encodedImage(gridImage)
       .write(to: URL(fileURLWithPath: "/tmp/adaptiveplotter-portrait-marker-presets.png"))
-    let recipes = PortraitStyle.allCases.map {
-      PortraitStyleRecipe(id: "algorithm-\($0.rawValue)", title: $0.rawValue, seed: 0,
-        style: $0, vectorOptions: PortraitVectorPreset.broadMarker.options, analysisOptions: .init())
-    }
+    let styles = PortraitStyle.allCases
     let results = try await Task.detached(priority: .userInitiated) {
       var results: [PortraitRenderResult] = []
-      for recipe in recipes {
+      for style in styles {
         results.append(try await PortraitImageAnalyzer().render(.init(data: data,
-          pose: .front, style: recipe.style, options: recipe.analysisOptions,
-          cachedRaster: nil, strokeStyle: portraitTestStyle(), vectorOptions: recipe.vectorOptions)))
+          pose: .front, style: style, options: .init(),
+          cachedRaster: nil, strokeStyle: portraitTestStyle(), vectorOptions: PortraitVectorPreset.broadMarker.options)))
       }
       return results
     }.value
     let recipeGrid = ImageRenderer(content: VStack(spacing: 8) {
       Text("Drawing Studio · reproducible recipes · 1.2 mm marker at 180 mm height").font(.headline)
       HStack(alignment: .top, spacing: 8) {
-        ForEach(recipes.indices, id: \.self) { index in
+        ForEach(styles.indices, id: \.self) { index in
           VStack {
-            Text(recipes[index].title).font(.headline)
+            Text(styles[index].rawValue).font(.headline)
             PortraitPlaneProgramPreview(preview: PortraitPlanePreview.reference(results[index].program))
               .frame(width: 220, height: 300)
             Text("\(results[index].program.strokes.count) strokes").font(.caption)

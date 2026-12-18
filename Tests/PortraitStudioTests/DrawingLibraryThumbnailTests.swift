@@ -21,7 +21,7 @@ struct DrawingLibraryThumbnailTests {
     let raster = PortraitRaster(width: 2, height: 2, luminance: [0, 0.25, 0.75, 1], provenance: "synthetic-thumbnail-fixture",
       analysisSummary: "Explicit numerical fixture", sourceCropExtent: extent, analysisGeometry: geometry)
     let photo = try PortraitDrawingImages.photo(data: sourceBytes, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: Date())
-    let program = try FlowPortfolioTests.program()
+    let program = try StudioDrawingFixture.program()
     let prepared = try PortraitDrawingImages.input(result: .init(raster: raster, program: program),
       data: sourceBytes, photo: photo, identity: .init(issuer: photo.reference.issuer, revision: UUID()))
     let input = try #require(prepared)

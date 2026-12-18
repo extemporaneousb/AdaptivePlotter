@@ -67,6 +67,7 @@ package struct PopulationIndex: Sendable {
   let occupied: Int
   let featureCells: Int
   let families: [PopulationArtist]
+  let raster: PortraitRaster
   let aspect: Double
   let penWidth: Double
   let historical: Bool
@@ -74,6 +75,7 @@ package struct PopulationIndex: Sendable {
   let alternatives: [Int: Int]
 
   init(pool: PortraitLinePool) throws {
+    raster = pool.raster
     aspect = pool.raster.sourceCropExtent?.aspectRatio ?? Double(pool.raster.width) / Double(pool.raster.height)
     penWidth = pool.fieldWidth ?? 0.4
     historical = pool.isHistorical
@@ -192,7 +194,7 @@ package struct PopulationIndex: Sendable {
 
   /// Coverage follows the visible centerlines. No RGB, opacity or pressure
   /// variable can affect either the descriptor or the retained program.
-  func evaluate(_ ids: [Int]) -> PopulationMetrics {
+  package func evaluate(_ ids: [Int]) -> PopulationMetrics {
     var cells = [Double](repeating: 0, count: 144)
     var featureTiles = Set<Int>()
     var salience = 0.0, ink = 0.0, face = 0.0
@@ -277,8 +279,24 @@ package struct PopulationSearch: Codable, Sendable {
   package let seed: UInt64
   package let study: PopulationStudy
   package let steps: [[PopulationMember]]
-  package var preference: PortraitPreference? = nil
-  package var breederPreference: PortraitPreference? = nil
+  // Retain the original wire bytes on canonical re-encoding of old searches.
+  // New births cannot accept either historical model as input.
+  private struct HistoricalScore: Codable, Sendable {
+    struct Direction: Codable, Sendable { let more, less: Int }
+    let weights: [String: Double]
+    let count: Int
+    let exemplars: [[String: Double]]?
+    let informativePairs: Int?
+    let directions: [String: Direction]?
+  }
+  private var preference: HistoricalScore?
+  private var breederPreference: HistoricalScore?
+
+  package init(seed: UInt64, study: PopulationStudy, steps: [[PopulationMember]]) {
+    self.seed = seed
+    self.study = study
+    self.steps = steps
+  }
   package var lineage: PopulationLineage? = nil
   package var additionalFounders: [PopulationMember]? = nil
   package var members: [PopulationMember] { steps.last ?? [] }

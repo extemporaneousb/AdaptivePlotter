@@ -39,9 +39,8 @@ package struct PortraitStudioBooth: View {
       }.padding(20).frame(minWidth: 410, idealWidth: 580, maxWidth: .infinity, maxHeight: .infinity)
       VStack(alignment: .leading, spacing: 16) {
         Text("Last photo").font(.title2.bold())
-        if showsSource, let ref = model.currentPhotoRef {
-          PopulationCropView(model: model, options: Binding(get: { model.population.options }, set: { model.population.setup($0) }),
-            previous: model.population.rounds.filter { $0.photo == ref }.map(\.options))
+        if showsSource, model.currentPhotoRef != nil {
+          PopulationCropView(model: model, options: Binding(get: { model.population.options }, set: { model.population.setup($0) }))
             .disabled(model.isBusy || model.needsRecovery || savingCapture)
           Button("Draw this photo", systemImage: "pencil.and.outline") {
             model.newPopulation()
@@ -54,7 +53,6 @@ package struct PortraitStudioBooth: View {
             description: Text("After capture, choose a crop here or take another photo."))
         }
         if let error = model.error { Text(error).foregroundStyle(.red) }
-        if model.needsRecovery { Button("Recover autosave") { Task { await model.recoverAutosave() } } }
       }.padding(20).frame(minWidth: 410, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
     }
     .onDisappear { stopCamera() }
@@ -70,12 +68,12 @@ package struct PortraitStudioBooth: View {
   }
   private func capturePhoto() {
     if camera.isCapturing { Task { await camera.cancelRendering() }; return }
-    guard camera.cameraIsRunning, !camera.cameraIsStarting, !savingCapture, !model.needsRecovery else { return }
+    guard model.acceptsChanges, camera.cameraIsRunning, !camera.cameraIsStarting, !savingCapture, !model.needsRecovery else { return }
     savingCapture = true
     cameraTask = Task {
       defer { savingCapture = false; cameraTask = nil }
       let result = await PortraitPhotoAcquisition.capture(model: model, isStillCurrent: presentationIsCurrent) {
-        await camera.captureForPortfolio(strokeStyle: model.strokeStyle)
+        await camera.capturePhoto()
       }
       if result.presentationIsCurrent(), let reference = result.adopted { photoSelected(reference) }
     }

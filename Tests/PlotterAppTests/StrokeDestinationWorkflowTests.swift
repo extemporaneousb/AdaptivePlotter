@@ -178,10 +178,10 @@ struct StrokeDestinationWorkflowTests {
       try #require(CGImageDestinationFinalize(png))
       let bytes = data as Data
       let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: .now)
-      let native = try await PortraitFlowDrawingProducer().produce(input: .init(data: bytes, photo: photo),
+      let native = try await StudioArtists.flow.make().draw(input: .init(data: bytes, photo: photo),
         settings: .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false),
           strokeStyle: PortraitAuthoringModel.defaultStrokeStyle))
-      let input = try #require(native.artifacts.drawingInput)
+      let input = try #require(native.pendingInput)
       _ = try await studioLibrary.retain(native.drawing, reason: "synthetic contrast variant", closure: .init(input: input))
       route.focusPhoto(photo.reference)
       route.input = input.reference
@@ -334,23 +334,26 @@ struct StrokeDestinationWorkflowTests {
           name: "substituted-device-fact", replacement: substituted, provenanceTarget: target)
 
         #expect(savedRef != reference)
-        let compareTask = try #require(browser.compareCodex(saved, route: navigation, flowFirst: true))
-        await compareTask.value
-        let comparison = try #require(browser.agentComparison)
-        let pair = try #require(comparison.pair, Comment(rawValue: comparison.failure ?? "No target-bearing Flow comparison"))
-        let match = try #require(pair.presentation.matched)
-        #expect(match.target == observation.target && match.requestedSize == observation.target.intendedSize)
-        #expect(match.budget == candidate.value.budget && match.input == prepared.reference)
-        #expect(pair.presentation.candidates.allSatisfy { $0.attempt != nil })
-        await comparison.expose(pair.id)
-        await comparison.answer(.abstain)
-        comparison.approveRemote = true
-        await comparison.judge().value
-        #expect(comparison.judgeState == .chosen(.a, "Fixture geometry is clearer."))
-        let native = pair.drawings[0]
-        let nativeRef = try #require(native.reference)
-        await browser.openComparedDrawing(native, route: navigation)
-        #expect(browser.agentComparison == nil && studio.selected?.reference == nativeRef)
+        #expect(!browser.canCompareCodex(saved))
+        await #expect(throws: (any Error).self) {
+          _ = try await StudioComparison.prepare(in: studioLibrary, codex: savedRef, epoch: UUID(), flowFirst: true)
+        }
+        // The current crop question explicitly has no device target. Exercise
+        // target-aware native authoring and destination delivery separately.
+        let source = try #require(candidate.value.photo)
+        let nativeID = UUID()
+        let capture = try #require(await PortraitCorpusCapture.begin(studioLibrary, id: nativeID,
+          source: prepared.photo.reference))
+        await capture.sink.record(.artifact(.preparedInput, source.png))
+        let produced = try await StudioArtists.flow.make().matchedFlow(retainedInput: prepared, raster: source.raster,
+          style: candidate.value.style, size: observation.target.intendedSize, target: observation.target,
+          budget: candidate.value.budget, attempt: .sample(nativeID), capture: capture.sink)
+        let nativeRef = try await studioLibrary.retain(produced.drawing, reason: "synthetic target control").reference
+        await capture.finish(drawing: nativeRef, boundInput: produced.drawing.input,
+          previewRecipe: .init(physicalHeightMM: observation.target.intendedSize.height, appearance: candidate.value.appearance))
+        route.showDrawing(nativeRef, forPhoto: prepared.photo.reference)
+        await browser.restore(route)
+        #expect(studio.selected?.reference == nativeRef)
         let nativeEditor = try #require(browser.beginEdit())
         await nativeEditor.load()
         #expect(nativeEditor.canSave && nativeEditor.base.reference == nativeRef)
@@ -376,7 +379,7 @@ struct StrokeDestinationWorkflowTests {
         let agentAttempt = try #require(targetedAttempts.first { $0.provenance?.identity.artist == CodexStrokeProfile.producer })
         #expect(agentAttempt.targetBasisAttempt == basisID)
         #expect(agentAttempt.evidence.first { $0.role == .targetObservation }?.blob.digest == (try observation.evidenceDigest()))
-        #expect(targetedAttempts.allSatisfy { $0.provenance?.budget == match.budget && $0.provenance?.requestedSize == match.requestedSize })
+        #expect(targetedAttempts.allSatisfy { $0.provenance?.budget == candidate.value.budget && $0.provenance?.requestedSize == observation.target.intendedSize })
         let frozen = try await studioLibrary.freezeCorpus(includedAsOf: Date().addingTimeInterval(1))
         let isolated = root.appendingPathComponent("TargetComparisonFreeze")
         try FileManager.default.copyItem(at: frozen.directory, to: isolated)
@@ -597,9 +600,9 @@ struct StrokeDestinationWorkflowTests {
     let bytes = data as Data
     let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: .now)
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID(UUID()))
-    let production = try await PortraitFlowDrawingProducer().produce(input: .init(data: bytes, photo: photo),
+    let production = try await StudioArtists.flow.make().draw(input: .init(data: bytes, photo: photo),
       settings: .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false), strokeStyle: style))
-    let input = try #require(production.artifacts.drawingInput)
+    let input = try #require(production.pendingInput)
     let baseRef = try await studioLibrary.retain(production.drawing, reason: "synthetic", closure: .init(input: input)).reference
     var route = DrawingLibraryRoute()
     route.workspace = .drawingStudio
@@ -715,9 +718,6 @@ private actor PreparedTargetStudioFixture: CodexModelTransport {
 
   func invoke(_ request: CodexModelRequest) async throws -> CodexModelResponse {
     requests.append(request)
-    if request.purpose == .assessment {
-      return .init(bytes: Data(#"{"choice":"A","reason":"Fixture geometry is clearer."}"#.utf8), identity: identity)
-    }
     if shouldHoldAuthoring {
       shouldHoldAuthoring = false
       await withCheckedContinuation { heldAuthoring = $0 }

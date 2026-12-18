@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PlotterModel
 import PortraitCore
 
 /// The production Model study owns one process slot and one bounded replay.
@@ -212,6 +213,7 @@ package actor SwiftSketchInference {
     let request = SwiftSketchRequest(inputPNG: input, seed: Int(seed))
     let result: SwiftSketchWorkerResult
     do {
+      DrawingWorkDiagnostics.record("localWorkerRequests")
       result = try await SwiftSketchClient(configuration: configuration).generate(request: request)
     } catch SwiftSketchError.unavailable(let reason) {
       throw SwiftSketchError.unavailable("Model studies require the proven local SwiftSketch CPU runtime at \(runtime.path). \(reason) Install or repair that runtime and its matching proof receipt, or choose a native study.")

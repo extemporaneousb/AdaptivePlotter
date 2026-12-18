@@ -18,7 +18,6 @@ enum DrawingFirstTestStorage {
   static func library() -> DrawingLibrary {
     DrawingLibrary(directoryURL: root.appendingPathComponent(UUID().uuidString, isDirectory: true))
   }
-  static func studio() -> PortraitStudioModel { PortraitStudioModel(library: library()) }
   static func received() -> ReceivedDrawingStore { ReceivedDrawingStore(library: library()) }
 }
 

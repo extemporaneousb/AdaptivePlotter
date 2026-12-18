@@ -4,88 +4,137 @@ import PortraitCore
 
 /// Freezes a selected population member. Its reviewed paths are authoritative.
 /// Saving never runs the artist again, including after an algorithm update.
-package struct PopulationNativeProducer: DrawingProducing {
-  package struct Input: Sendable {
-    let inputID: UUID?
-    let photo: FrozenPhotoRecord
-    let source: Data
-    let raster: PortraitRaster
-    let paths: [[CGPoint]]
-
-    package init(photo: FrozenPhotoRecord, source: Data, raster: PortraitRaster, paths: [[CGPoint]],
-      inputID: UUID? = nil) {
-      self.inputID = inputID
-      self.photo = photo
-      self.source = source
-      self.raster = raster
-      self.paths = paths
+package struct PopulationNativeProducer: Sendable {
+  package struct Evidence: Sendable {
+    package struct Mark: Equatable, Sendable {
+      package let index: Int
+      package let displayed: StrokeID
+      package let stroke: StrokeID
     }
+    package static func displayedID(pool: ExchangeDigest, index: Int) -> StrokeID {
+      StrokeID(PortraitVectorizer.stableID("population|\(pool)|mark=\(index)"))
+    }
+    package let candidateID: UUID
+    package let pool: ExchangeDigest
+    // Array position is the ordinal for both the reviewed and saved paths.
+    package let marks: [Mark]
   }
 
-  package struct Settings: Codable, Sendable {
+  private struct Settings: Codable, Sendable {
     let candidateID: UUID
     let style: StrokeStyle
     let nominalPenWidthMM: Double?
     let provenance: Data
-    let populationSeed: UInt64?
+    let populationSeed: UInt64
+  }
 
-    package init(candidateID: UUID, style: StrokeStyle, nominalPenWidthMM: Double?, provenance: Data,
-      populationSeed: UInt64? = nil) {
-      self.candidateID = candidateID
-      self.style = style
-      self.nominalPenWidthMM = nominalPenWidthMM
-      self.provenance = provenance
-      self.populationSeed = populationSeed
-    }
+  // Read the durable producer identity. Never accept unbound paths or a
+  // separate candidate, input or seed override alongside the receipt.
+  private struct Membership: Decodable {
+    struct Round: Decodable { let root: UUID; let photo: PhotoRef }
+    let round: Round
+    let member: PopulationMember
+    let pool: ExchangeDigest
+    let seed: UInt64
+    let style: StrokeStyle?
+    let nominalPenWidthMM: Double?
   }
 
   private let host: ArtistHost
+  init(host: ArtistHost) { self.host = host }
 
-  package init(host: ArtistHost = .shared) { self.host = host }
-
-  package func produce(input: Input, settings: Settings) async throws -> DrawingProduction<FrozenImageInputRecord> {
-    try await produce(input: input, settings: settings, capture: nil)
-  }
-
-  package func produce(input: Input, settings: Settings, capture: ArtistCapture?) async throws
-    -> DrawingProduction<FrozenImageInputRecord> {
+  package func produce(photo: FrozenPhotoRecord, source: Data, pool: PortraitLinePool,
+    index: PopulationIndex, provenance: Data, budget: ArtistBudget = .standard,
+    attempt: ArtistAttempt = .replay, capture: ArtistCapture? = nil)
+    async throws -> StudioArtistDraft<Evidence> {
     try Task.checkCancellation()
-    try input.raster.validateAnalysisEvidence()
-    // The image factory below also checks the supplied bytes against the exact
-    // retained Photo. Reject a stale analysis from another source before use.
-    guard input.raster.provenance.hasPrefix("image=\(input.photo.record.original.object)|"),
-      input.raster.sourceCropExtent != nil, input.raster.analysisGeometry != nil else {
+    let selection = try JSONDecoder().decode(Membership.self, from: provenance)
+    let raster = pool.raster
+    try raster.validateAnalysisEvidence()
+    guard selection.round.photo == photo.reference, ExchangeDigest.hash(source) == photo.record.original.object,
+      raster.provenance.hasPrefix("image=\(photo.record.original.object)|"),
+      raster.sourceCropExtent != nil, raster.analysisGeometry != nil else {
       throw DrawingExchangeError.digestMismatch("Population analysis and photo")
     }
-    let receipt = try DrawingProducerReceipt(id: "adaptiveplotter.population", version: "1",
-      recordJSON: settings.provenance)
-    let extent = try Self.fieldExtent(for: input.raster)
-    let request = ArtistRequest(input: try PortraitDrawingImages.artistInput(data: input.source,
-      raster: input.raster, fieldExtent: extent), settings: settings,
-      identity: ArtistIdentity(artist: "adaptiveplotter.population", revision: "1"), seed: settings.populationSeed,
-      capture: capture)
-    if let capture, let analysis = try? PortraitCandidateCoding.encoder().encode(input.raster) {
+    guard let style = selection.style, style.nominalLineWidth == pool.fieldWidth else {
+      throw PopulationError.invalidHistory
+    }
+    let paths = try Self.reviewedPaths(selection, pool: pool, index: index)
+    let settings = Settings(candidateID: selection.member.id, style: style, nominalPenWidthMM: selection.nominalPenWidthMM,
+      provenance: provenance, populationSeed: selection.seed)
+    let route = StudioArtists.population.descriptor
+    guard route.availability(.photo).ready else { throw DrawingExchangeError.invalidProducer(route.id) }
+    let receipt = try DrawingProducerReceipt(id: route.id, version: route.revision, recordJSON: provenance)
+    let extent = try Self.fieldExtent(for: raster)
+    let request = ArtistRequest(input: try PortraitDrawingImages.artistInput(data: source,
+      raster: raster, fieldExtent: extent), settings: settings,
+      identity: ArtistIdentity(artist: route.id, revision: route.revision), seed: selection.seed,
+      attempt: attempt, budget: budget, capture: capture)
+    if let capture, let analysis = try? PortraitCandidateCoding.encoder().encode(raster) {
       await capture.record(.artifact(.analysis, analysis))
     }
-    let authored = try await host.draw(Selection(raster: input.raster, paths: input.paths), request: request)
+    let authored = try await host.draw(Selection(raster: raster, paths: paths), request: request)
     let program = try authored.requireProgram()
-    guard let prepared = try PortraitDrawingImages.input(result: .init(raster: input.raster, program: program),
-      data: input.source, photo: input.photo,
-      identity: .init(issuer: input.photo.reference.issuer, revision: input.inputID ?? settings.candidateID)) else {
+    guard program.id == authored.document.id, program.fieldExtent == authored.document.fieldExtent,
+      program.source == authored.document.source, program.strokes == authored.document.strokes else {
+      throw PopulationError.invalidHistory
+    }
+    guard let prepared = try PortraitDrawingImages.input(result: .init(raster: raster, program: program),
+      data: source, photo: photo, identity: .init(issuer: photo.reference.issuer, revision: selection.round.root)) else {
       throw DrawingExchangeError.missingAsset("Population image input")
     }
     // Genetic parents are transient candidates recorded in the producer JSON.
     // A Drawing parent is reserved for a real retained revision.
     let drawing = try Drawing(program: program, input: .present(prepared.reference), parent: .none,
       producer: receipt, units: DrawingUnits(nominalPenWidthMM: settings.nominalPenWidthMM))
-    return .init(drawing: drawing, artifacts: prepared)
+    let proof = Evidence(candidateID: selection.member.id, pool: selection.pool,
+      marks: zip(selection.member.lines, program.strokes).map {
+        .init(index: $0, displayed: Evidence.displayedID(pool: selection.pool, index: $0), stroke: $1.id)
+      })
+    return try .init(drawing: drawing, artifacts: proof,
+      provenance: authored.provenance.bindingImageInput(prepared.reference), pendingInput: prepared, use: authored.use)
   }
 
-  /// The editor, preview and retained output share one coordinate conversion.
-  package static func program(raster: PortraitRaster, paths: [[CGPoint]], style: StrokeStyle,
-    candidateID: UUID, provenance: Data) throws -> DrawingProgram {
-    try StrokeCompiler.compile(document(raster: raster, paths: paths, style: style,
-      candidateID: candidateID, provenance: provenance))
+  private static func reviewedPaths(_ selection: Membership, pool: PortraitLinePool, index: PopulationIndex)
+    throws -> [[CGPoint]] {
+    guard try ExchangeDigest.hash(DrawingArtifactCoding.encoder().encode(pool)) == selection.pool else {
+      throw PopulationError.invalidHistory
+    }
+    let paths = try index.checkedPaths(for: selection.member)
+    let marks = pool.order.flatMap { pool.bank.layers[$0] ?? [] }
+    for (line, path) in zip(selection.member.lines, paths) {
+      guard marks.indices.contains(line), marks[line].points == path else { throw PopulationError.invalidHistory }
+    }
+    return paths
+  }
+
+  /// Verify an existing publication without compiling it or running a kernel.
+  /// Old receipts predate explicit style fields. The retained program supplies
+  /// their uniform style and the original receipt bytes still derive every ID.
+  package static func verify(_ drawing: Drawing, photo: FrozenPhotoRecord, pool: PortraitLinePool, index: PopulationIndex) throws {
+    let bytes = drawing.producer.originalJSON
+    let selection = try JSONDecoder().decode(Membership.self, from: bytes)
+    let program = drawing.program, route = StudioArtists.population.descriptor
+    guard drawing.producer.id == route.id, drawing.producer.version == route.revision, drawing.parent == .none,
+      selection.round.photo == photo.reference,
+      let source = photo.assets.first(where: { $0.descriptor.asset == photo.record.original })?.bytes,
+      let prepared = try PortraitDrawingImages.input(raster: pool.raster, field: fieldExtent(for: pool.raster),
+        data: source, photo: photo, identity: .init(issuer: photo.reference.issuer, revision: selection.round.root)),
+      drawing.input == .present(prepared.reference),
+      let style = selection.style ?? program.strokes.first?.style, style.nominalLineWidth == pool.fieldWidth,
+      selection.style == nil || drawing.units.nominalPenWidthMM == selection.nominalPenWidthMM else {
+      throw PopulationError.invalidHistory
+    }
+    let expected = try document(raster: pool.raster, paths: reviewedPaths(selection, pool: pool, index: index),
+      style: style, candidateID: selection.member.id, provenance: bytes)
+    guard expected.id == program.id, expected.fieldExtent == program.fieldExtent,
+      expected.source == program.source, expected.strokes == program.strokes else {
+      throw PopulationError.invalidHistory
+    }
+  }
+
+  package static func fieldPath(_ path: [CGPoint], field: Size2<FieldSpace>) throws -> [Point2<FieldSpace>] {
+    try path.map { try Point2(x: $0.x * field.width, y: (1 - $0.y) * field.height) }
   }
 
   package static func fieldExtent(for raster: PortraitRaster) throws -> Size2<FieldSpace> {
@@ -122,9 +171,7 @@ package struct PopulationNativeProducer: DrawingProducing {
       remainingPoints -= path.count
       // Population marks already span normalized pixel edges with Y down.
       // The field uses Y up, with the same aspect as the full-resolution crop.
-      let points = try path.map {
-        try Point2<FieldSpace>(x: $0.x * extent.width, y: (1 - $0.y) * extent.height)
-      }
+      let points = try fieldPath(path, field: extent)
       return try LogicalStroke(id: StrokeID(PortraitVectorizer.stableID("\(identifier)|stroke=\(index)")),
         path: Polyline(points: points), style: style, ordering: UInt32(index))
     }

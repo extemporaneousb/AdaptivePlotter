@@ -102,33 +102,13 @@ struct StudioRedrawWorkflowTests {
   func editedRedrawRoundTrip() async throws {
     let fixture = RedrawFixture()
     defer { fixture.removeRoot() }
-    let store = FlowPortfolioStore(directory: fixture.directory, purpose: .validationFixture, library: fixture.library)
-    try await store.loadRecords()
-    let image = try fixture.sourceBytes()
-    let source = try await store.addSource(data: image, title: "Synthetic EXIF crop", mediaType: "image/jpeg")
-    let photo = try await store.sourcePhoto(source.id)
-    var different = FlowArtistRecipe.standard.values
-    different[0] = 0.35
-    let options = fixture.options
-    let round = try await store.beginRound(sourceID: source.id,
-      recipes: [.standard, .init(values: different)], analysisOptions: options)
-    var candidates: [FlowPortfolioCandidate] = []
-    for (slot, recipe) in round.recipes.enumerated() {
-      let production = try await fixture.produce(photo: photo, bytes: image, recipe: recipe, nominalWidthMM: 0.8)
-      let preview = try PortraitDrawingPreview.png(production.drawing)
-      candidates.append(try await store.completeCandidate(roundID: round.id, slot: slot, production: production, previewPNG: preview))
-    }
-    try await store.finishRound(round.id)
-    let presentation = try await store.presentRoundRanking(round.id, seed: 39)
-    let comparison = try await store.recordRanking(presentationID: presentation.id,
-      orderedGroups: candidates.map { [$0.id] })
-    let before = await store.snapshot()
-    #expect(before.rankings.first?.feedback != nil)
-
-    let base = try await store.retainedDrawing(candidateID: candidates[0].id)
+    let pair = try await fixture.retainComparedDrawings()
+    let base = pair.base
     let baseRef = try #require(base.reference)
     guard case .present(let inputReference) = base.input else { throw DrawingExchangeError.mismatchedParent }
     let frozen = try await fixture.library.input(inputReference)
+    let photo = frozen.photo
+    #expect(photo.reference == pair.photo.reference && photo.record.originalJSON == pair.photo.record.originalJSON)
     #expect(!frozen.record.supportedSemantics)
     #expect(frozen.record.sourceToInput.values[1] < 0 && frozen.record.sourceToInput.values[3] > 0)
     try await fixture.select(baseRef, photo: photo.reference, input: frozen.reference)
@@ -199,14 +179,14 @@ struct StudioRedrawWorkflowTests {
     let reopened = DrawingLibrary(directoryURL: fixture.directory)
     let cold = try await reopened.drawing(childRef)
     #expect(cold.program == child.program && cold.parent == child.parent && cold.producer == child.producer)
-    let reloadedStore = FlowPortfolioStore(directory: fixture.directory, purpose: .validationFixture, library: reopened)
-    try await reloadedStore.loadRecords()
-    let after = await reloadedStore.snapshot()
-    #expect(after.presentations == before.presentations && after.rankings == before.rankings)
-    if let retainedFeedback = after.rankings.first?.feedback {
-      let feedback = try await reopened.feedback(retainedFeedback.publication)
-      #expect(feedback.assessments[retainedFeedback.assessment] != nil && comparison.id == after.rankings.first?.id)
-    }
+    let coldBase = try await reopened.drawing(baseRef)
+    let coldEdit = try await reopened.drawing(editedRef)
+    let coldAlternative = try await reopened.drawing(try #require(pair.alternative.reference))
+    #expect(coldBase.program == base.program && coldBase.producer == base.producer)
+    #expect(coldEdit.parent == .present(baseRef) && coldEdit.program == edited.program && coldEdit.input == base.input)
+    #expect(coldAlternative.program == pair.alternative.program && coldAlternative.producer == pair.alternative.producer)
+    #expect(try await reopened.corpusRecord(pair.presentation.id) == .comparison(pair.presentation))
+    #expect(try await reopened.corpusRecord(pair.ranking.id) == .assessment(pair.ranking))
     let imported = DrawingLibrary(directoryURL: fixture.root.appendingPathComponent("Imported"))
     #expect(try await imported.importDrawings(from: archive).contains(childRef))
     let transferred = try await imported.drawing(childRef)
@@ -222,6 +202,35 @@ struct StudioRedrawWorkflowTests {
     print("Studio redraw: EXIF source, retained crop and edit lineage; first action \(elapsed), \(afterSuccessor.compilations - baseline.compilations) compiles across two distinct heights, \(child.cachedSummary.pointCount) and \(successor.cachedSummary.pointCount) points; no compile for two native viewport renders")
     await imported.closeLibrary()
     await reopened.closeLibrary()
+  }
+
+  @Test("Redraw keeps the original material evidence and exact immutable parent")
+  func retainedMaterial() async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let data = try fixture.sourceBytes()
+    let photo = try PortraitDrawingImages.photo(data: data, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: .now)
+    let profile = try DrawingMaterialProfileRevision(name: "Declared fixture width", nominalWidthMM: 1.2)
+    let material = try PortraitMaterialContext(profile: profile, drawingHeightMM: 20)
+    let style = try StrokeStyle(nominalLineWidth: profile.nominalWidthMM, penProfileID: PenProfileID(profile.id))
+    let produced = try await fixture.producer.draw(input: .init(data: data, photo: photo),
+      settings: .init(recipe: .standard, analysisOptions: fixture.options, strokeStyle: style, materialContext: material))
+    let input = try #require(produced.pendingInput)
+    let parent = try await fixture.library.retain(produced.drawing, reason: "material", closure: .init(input: input)).reference
+    let original = try await fixture.library.drawing(parent)
+    try await fixture.select(parent)
+    let sizing = try await fixture.browser.redrawSizing(for: original)
+    try await fixture.redraw(try #require(sizing.size(atHeight: 40)))
+    let child = try #require(fixture.sketches.selected)
+    #expect(child.reference != parent && child.parent == .present(parent) && child.input == original.input)
+    #expect(child.units.intendedPhysicalFieldMM?.height == 40)
+    #expect(child.units.nominalPenWidthMM == profile.nominalWidthMM)
+    let immutable = try await fixture.library.drawing(parent)
+    #expect(immutable.program == original.program && immutable.producer.originalJSON == original.producer.originalJSON)
+    #expect(immutable.input == original.input)
+    let claim = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: immutable.producer.originalJSON)
+    #expect(claim.settings.materialContext == material)
+    await fixture.close()
   }
 
   @Test("Unknown width preserves its absence while two Studio redraw requests invoke Flow at distinct heights")
@@ -327,6 +336,39 @@ struct StudioRedrawWorkflowTests {
 
   enum RedrawRetryBoundary: CaseIterable {
     case beforeDurableStaging, beforeSQLCommit, afterSQLCommit
+  }
+
+  @Test("Abandoning an opted-in Redraw settles a failed save according to durable admission",
+    arguments: RedrawRetryBoundary.allCases)
+  func abandonedRedraw(boundary: RedrawRetryBoundary) async throws {
+    let fixture = RedrawFixture()
+    defer { fixture.removeRoot() }
+    let base = try await fixture.retainBase()
+    let ref = try #require(base.reference)
+    try await fixture.select(ref)
+    _ = try await fixture.library.setCorpusRetentionEnabled(true)
+    let sizing = try await fixture.browser.redrawSizing(for: base)
+    switch boundary {
+    case .beforeDurableStaging: try await fixture.library.redrawStorageFault(true)
+    case .beforeSQLCommit: try await fixture.library.editFault(.beforeSQLCommit)
+    case .afterSQLCommit: try await fixture.library.editFault(.afterSQLCommit)
+    }
+    try await fixture.redraw(try #require(sizing.size(atHeight: 45)), expectsFailure: true)
+    let pending = try #require(await fixture.library.redrawPendingReference())
+    if boundary == .beforeDurableStaging { try await fixture.library.redrawStorageFault(false) }
+    else { try await fixture.library.editFault(nil) }
+    fixture.browser.cancelRedraw()
+    await fixture.sketches.shutdown()
+    let history = try await fixture.library.corpusHistory()
+    let attempts: [CorpusAttempt] = history.compactMap { if case .attempt(let entry) = $0 { return entry }; return nil }
+    let attempt = try #require(attempts.first)
+    let admitted = boundary != .beforeDurableStaging
+    #expect(attempts.count == 1)
+    #expect(attempt.outcome == (admitted ? .accepted : .cancelled))
+    #expect(attempt.drawing == (admitted ? pending : nil))
+    #expect(fixture.route.drawing == ref)
+    #expect(fixture.browser.corpusCaptureStatus.issue == nil)
+    await fixture.library.closeLibrary()
   }
 
   @Test("Redraw retry after a recipe deletion requires durable ordering or live dependencies",
@@ -536,7 +578,7 @@ private final class RedrawFixture {
   init() {
     library = DrawingLibrary(directoryURL: root.appendingPathComponent("Studio"))
     sketches = PortraitSketchCollection(library: library)
-    producer = PortraitFlowDrawingProducer(host: host)
+    producer = StudioArtists.flow.make(host: host)
     browser = .portraitStudio(sketches: sketches, redrawProducer: producer)
   }
 
@@ -550,18 +592,54 @@ private final class RedrawFixture {
   }
 
   func produce(photo: FrozenPhotoRecord, bytes: Data, recipe: FlowArtistRecipe = .standard,
-    nominalWidthMM: Double? = nil) async throws -> DrawingProduction<PortraitRenderResult> {
+    nominalWidthMM: Double? = nil, cache: PortraitFlowPreparationCache? = nil) async throws -> StudioArtistDraft<PortraitRenderResult> {
     let style = try StrokeStyle(nominalLineWidth: nominalWidthMM ?? 0.4,
       penProfileID: PenProfileID(UUID(uuidString: "D457EDB2-E655-4F6B-93E6-B7DFB596ED96")!))
-    return try await producer.produce(input: .init(data: bytes, photo: photo),
-      settings: .init(recipe: recipe, analysisOptions: options, strokeStyle: style, nominalPenWidthMM: nominalWidthMM))
+    return try await producer.draw(input: .init(data: bytes, photo: photo),
+      settings: .init(recipe: recipe, analysisOptions: options, strokeStyle: style, nominalPenWidthMM: nominalWidthMM),
+      preparationCache: cache)
+  }
+
+  func retainComparedDrawings() async throws -> (photo: FrozenPhotoRecord, base: Drawing,
+    alternative: Drawing, presentation: CorpusComparison, ranking: CorpusAssessment) {
+    let bytes = try sourceBytes()
+    let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: .now)
+    let cache = PortraitFlowPreparationCache()
+    func retain(_ recipe: FlowArtistRecipe) async throws -> Drawing {
+      let production = try await produce(photo: photo, bytes: bytes, recipe: recipe, nominalWidthMM: 0.8, cache: cache)
+      let input = try #require(production.pendingInput)
+      let saved = try await library.retain(production.drawing, reason: "Synthetic pair", closure: .init(input: input))
+      return try await library.drawing(saved.reference)
+    }
+    var different = FlowArtistRecipe.standard.values
+    different[0] = 0.35
+    let base = try await retain(.standard)
+    let alternative = try await retain(.init(values: different))
+    try #require(base.reference != alternative.reference && base.input == alternative.input)
+    let candidates = try [base, alternative].map { drawing in
+      let preview = CorpusPreviewRecipe(drawing)
+      let ref = try #require(drawing.reference)
+      return try CorpusPresentedCandidate(id: UUID(), drawing: ref, program: drawing.program,
+        previewPNG: preview.render(drawing.program), previewRecipe: preview, source: photo.reference,
+        attemptUnavailable: "Synthetic fixture uses retained Drawings directly.")
+    }
+    let presentation = CorpusComparison(id: UUID(), candidates: candidates,
+      prompt: "Synthetic ordering", conditions: ["fixture": "retained-redraw"], source: photo.reference)
+    let ranking = CorpusAssessment(id: UUID(), target: .comparison(presentation.id),
+      author: .agent(model: "synthetic-fixture", revision: "1", rubric: "Array order"),
+      answer: .ranking(groups: candidates.map { [$0.id] }, unranked: []))
+    let consent = try #require(try await library.setCorpusRetentionEnabled(true))
+    try await library.retainCorpusComparison(presentation, consent: consent)
+    try await library.retainCorpusAssessment(ranking, consent: consent)
+    _ = try await library.setCorpusRetentionEnabled(false)
+    return (photo, base, alternative, presentation, ranking)
   }
 
   func retainBase() async throws -> Drawing {
     let bytes = try sourceBytes()
     let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: .now)
     let production = try await produce(photo: photo, bytes: bytes)
-    let input = try #require(production.artifacts.drawingInput)
+    let input = try #require(production.pendingInput)
     let receipt = try await library.retain(production.drawing, reason: "synthetic", closure: .init(input: input))
     return try await library.drawing(receipt.reference)
   }

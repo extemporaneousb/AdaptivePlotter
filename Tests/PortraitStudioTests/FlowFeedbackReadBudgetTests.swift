@@ -5,14 +5,14 @@ import PortraitCore
 @testable import PortraitLibrary
 import Testing
 
-@Suite("Historical feedback cache verification and budgets", .serialized)
+@Suite("Historical feedback cache verification and budgets", .serialized, .enabled(if: ArchivedFeedbackFixture.enabled))
 struct FlowFeedbackReadBudgetTests {
   @Test("Evicted JSON remains charged once and is verified again when touched", arguments: [0, 7])
   func evictionRetainsAccounting(maximumCachedBytes: Int) async throws {
     let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 1)
-    let prune = try await fixture.store.applyPrune(candidateID: fixture.candidates[0][0].id, action: .remove, indices: [0])
-    let reference = try await fixture.store.feedbackReference(for: prune.id)
+    let fixture = try ArchivedFeedbackFixture(directory: root)
+    let prune = fixture.pins.snapshot.pruneRevisions[0]
+    let reference = try await fixture.reference("prune", prune.id)
     let original = try await fixture.library.feedback(reference.publication)
     var files = try payloadFiles(original)
     let values = [Data("{\"a\":1}".utf8), Data("{\"b\":2}".utf8), Data("{\"c\":3}".utf8)]
@@ -42,12 +42,11 @@ struct FlowFeedbackReadBudgetTests {
   @Test("Parsed feature cache cannot borrow another resolver's producer integrity", arguments: [false, true])
   func cachedFeatureRequiresCurrentResolver(missing: Bool) async throws {
     let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 1)
-    let candidate = fixture.candidates[0][0]
-    let prune = try await fixture.store.applyPrune(candidateID: candidate.id, action: .remove, indices: [0])
-    let reference = try await fixture.store.feedbackReference(for: prune.id)
+    let fixture = try ArchivedFeedbackFixture(directory: root)
+    let prune = fixture.pins.snapshot.pruneRevisions[0]
+    let reference = try await fixture.reference("prune", prune.id)
     let original = try await fixture.library.feedback(reference.publication)
-    let feature = try await fixture.store.featureCapsule(candidateID: candidate.id, revisionID: prune.id)
+    let feature = try await fixture.feature(prune.id, in: original)
     let asset = try feature.asset
     let budget = FlowFeatureReadBudget(maximumCachedBytes: 0)
     let warmed = try FlowFeedbackReader.feature(asset, package: original, budget: budget)
@@ -66,17 +65,14 @@ struct FlowFeedbackReadBudgetTests {
   @Test("Whole-read-set checks survive optimized feature hits and batching is restricted to its exact resolver", arguments: ["none", "same", "different"])
   func finalReadSetValidation(batch: String) async throws {
     let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 2)
-    let first = fixture.candidates[0][0], second = fixture.candidates[0][1]
-    let a = try await fixture.store.applyPrune(candidateID: first.id, action: .remove, indices: [0])
-    let b = try await fixture.store.applyPrune(candidateID: second.id, action: .remove, indices: [0])
-    let aRef = try await fixture.store.feedbackReference(for: a.id)
-    let snapshot = try await fixture.store.freezeTrainingSnapshot()
-    let original = try await fixture.library.feedback(try #require(snapshot.publication))
+    let fixture = try ArchivedFeedbackFixture(directory: root)
+    let a = fixture.pins.snapshot.pruneRevisions[0], b = fixture.pins.snapshot.pruneRevisions[1]
+    let aRef = try await fixture.reference("prune", a.id)
+    let original = try await fixture.combined()
     let copied = try FlowFeedbackCarrier.prepare(payloadFiles(original))
     defer { try? FileManager.default.removeItem(at: copied.temporaryRoot) }
-    let aAsset = try await fixture.store.featureCapsule(candidateID: first.id, revisionID: a.id).asset
-    let bAsset = try await fixture.store.featureCapsule(candidateID: second.id, revisionID: b.id).asset
+    let aAsset = try await fixture.asset(a.id)
+    let bAsset = try await fixture.asset(b.id)
     let budget = FlowFeatureReadBudget()
     _ = try FlowFeedbackReader.feature(bAsset, package: copied.package, budget: budget)
     let before = try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self, reference: aRef, id: a.id, package: copied.package, budget: budget)
@@ -99,19 +95,13 @@ struct FlowFeedbackReadBudgetTests {
     await fixture.library.closeLibrary()
   }
 
-  @Test("Verified encoded root reuse matches full decoding and cold graph loading preserves every answer")
+  @Test("Verified root reuse matches full decoding, including the exact archived answers")
   func encodedRootReuseAndLoadParity() async throws {
     let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 2)
-    let candidate = fixture.candidates[0][0]
-    try await fixture.store.chooseCandidate(candidate.id)
-    let edit = try await fixture.store.applyPrune(candidateID: candidate.id, action: .remove, indices: [0])
-    let presentation = try await fixture.store.presentRoundRanking(candidate.roundID, seed: 19)
-    _ = try await fixture.store.recordRanking(presentationID: presentation.id, orderedGroups: presentation.items.map { [$0.id] })
-    let restored = try await fixture.store.applyPrune(candidateID: candidate.id, action: .restore, indices: [0])
-    let snapshot = try await fixture.store.freezeTrainingSnapshot()
-    let package = try await fixture.library.feedback(try #require(snapshot.publication))
-    let edited = try await fixture.store.featureCapsule(candidateID: candidate.id, revisionID: edit.id)
+    let fixture = try ArchivedFeedbackFixture(directory: root)
+    let edit = fixture.pins.snapshot.pruneRevisions[0], completed = fixture.pins.snapshot.pruneRevisions[1]
+    let package = try await fixture.combined()
+    let edited = try await fixture.feature(edit.id, in: package)
     let fast = FlowFeatureReadBudget(), full = FlowFeatureReadBudget(reusesEncodedStrokeBasis: false)
     let a = try FlowFeedbackReader.feature(edited.asset, package: package, budget: fast)
     let b = try FlowFeedbackReader.feature(edited.asset, package: package, budget: full)
@@ -125,26 +115,19 @@ struct FlowFeedbackReadBudgetTests {
     _ = try FlowFeedbackReader.feature(edited.asset, package: package, budget: categories)
     try categories.beginNavigationCategory()
     _ = try FlowFeedbackReader.feature(edited.asset, package: package, budget: categories)
-    let restoredAsset = try await fixture.store.featureCapsule(candidateID: candidate.id, revisionID: restored.id).asset
-    #expect(throws: (any Error).self) { try FlowFeedbackReader.feature(restoredAsset, package: package, budget: categories) }
+    let completedAsset = try await fixture.asset(completed.id)
+    #expect(throws: (any Error).self) { try FlowFeedbackReader.feature(completedAsset, package: package, budget: categories) }
     #expect(categories.statistics.admittedElements == categoryLimit * 2)
-    let expected = await fixture.store.snapshot()
-    let expectedDigest = try await fixture.store.feedbackProjectionDigest()
+    for revision in [edit, completed] {
+      let ref = try await fixture.reference("prune", revision.id)
+      let optimized = try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self,
+        reference: ref, id: revision.id, package: package, budget: fast)
+      let decoded = try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self,
+        reference: ref, id: revision.id, package: package, budget: full)
+      #expect(optimized == decoded && optimized.removedIndices == revision.removedIndices)
+      #expect(optimized.parentRevisionID == revision.parentRevisionID && optimized.action == revision.action)
+    }
     await fixture.library.closeLibrary()
-    let reopened = FlowPortfolioStore(directory: root)
-    try await reopened.loadRecords()
-    #expect(await reopened.snapshot() == expected)
-    #expect(try await reopened.feedbackProjectionDigest(matching: expected) == expectedDigest)
-    let statistics = await reopened.lastFeedbackReadStatistics
-    #expect(statistics.reusedEncodedStrokeMatrices > 0 && statistics.decodedStrokeMatrices < statistics.decodedCapsules)
-    #expect(statistics.admittedBytes <= 3 * 512 * 1024 * 1024 && statistics.admittedElements <= 24_000_000)
-    await reopened.closeLibrary()
-    let fullDecode = FlowPortfolioStore(directory: root)
-    try await fullDecode.loadRecords(reusingEncodedStrokeBasis: false)
-    #expect(await fullDecode.snapshot() == expected)
-    #expect(try await fullDecode.feedbackProjectionDigest() == expectedDigest)
-    #expect(await fullDecode.lastFeedbackReadStatistics.reusedEncodedStrokeMatrices == 0)
-    await fullDecode.closeLibrary()
   }
 
   @Test("Category resets retain exact descriptors and recharge cached feature admission")
@@ -164,11 +147,11 @@ struct FlowFeedbackReadBudgetTests {
       "invalid-metadata", "invalid-number", "unknown-invalid", "duplicate-profile", "extra-field"])
   func encodedStrokeFallback(change: String) async throws {
     let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 1)
-    let candidate = fixture.candidates[0][0]
-    let edit = try await fixture.store.applyPrune(candidateID: candidate.id, action: .remove, indices: [0])
-    let ref = try await fixture.store.feedbackReference(for: edit.id), package = try await fixture.library.feedback(ref.publication)
-    let feature = try await fixture.store.featureCapsule(candidateID: candidate.id, revisionID: edit.id)
+    let fixture = try ArchivedFeedbackFixture(directory: root)
+    let prune = fixture.pins.snapshot.pruneRevisions[0]
+    let reference = try await fixture.reference("prune", prune.id)
+    let package = try await fixture.library.feedback(reference.publication)
+    let feature = try await fixture.feature(prune.id, in: package)
     let canonical = try DrawingArtifactCoding.encoder().encode(feature)
     var changed: Data
     switch change {
@@ -238,12 +221,11 @@ struct FlowFeedbackReadBudgetTests {
     arguments: ["valid-boundaries", "out-of-range", "short-row", "long-row"])
   func numericFeatureAdmission(change: String) async throws {
     let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 1)
-    let candidate = fixture.candidates[0][0]
-    let edit = try await fixture.store.applyPrune(candidateID: candidate.id, action: .remove, indices: [0])
-    let reference = try await fixture.store.feedbackReference(for: edit.id)
+    let fixture = try ArchivedFeedbackFixture(directory: root)
+    let prune = fixture.pins.snapshot.pruneRevisions[0]
+    let reference = try await fixture.reference("prune", prune.id)
     let package = try await fixture.library.feedback(reference.publication)
-    var feature = try await fixture.store.featureCapsule(candidateID: candidate.id)
+    var feature = try await fixture.feature(prune.candidateID, in: package)
     let boundaries: [Double] = [-100, 100, 0, -0.0, .leastNonzeroMagnitude,
       -Double.leastNonzeroMagnitude, .leastNormalMagnitude, -Double.leastNormalMagnitude]
     for (index, value) in boundaries.enumerated() { feature.strokes[0][index] = value }

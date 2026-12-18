@@ -11,66 +11,37 @@ import Testing
 import Vision
 @testable import PlotterApp
 
-/// Owned offscreen hosts and a disposable validation portfolio only. This proves
+/// Owned offscreen hosts and a disposable Library only. This proves
 /// native layout and rendered controls, not interactive inspection of the app.
 @Suite("Portrait Studio bounded workspace", .serialized)
 @MainActor
 struct PortraitStudioWorkspaceLayoutTests {
-  @Test("Framing, population review and the Flow archive survive resize without regenerating or publishing work")
+  @Test("Framing and population review survive resize without regenerating or publishing work")
   func controlsFit() async throws {
     _ = NSApplication.shared
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let renderer = WorkspaceLayoutRenderer()
-    let library = DrawingFirstTestStorage.library()
+    let library = DrawingLibrary(directoryURL: directory)
     let owner = PortraitStudioModel(library: library)
-    let authoring = PortraitAuthoringModel(directory: directory, library: library, strokeStyle: try portraitTestStyle(),
-      purpose: .validationFixture, render: { data, recipe, pen in try await renderer.render(data, recipe, pen) },
-      fit: { _, _ in .unavailable("Layout fixture has no trained artist.") })
+    let authoring = PortraitAuthoringModel(library: library, strokeStyle: try portraitTestStyle())
     do {
       await authoring.open()
       let photo = try portraitTestImage()
       await authoring.addPhoto(data: photo, title: "Disposable portrait layout fixture")
-      authoring.count = 6
-      await authoring.generate(refining: false)
-      try #require(authoring.error == nil)
-      try #require(authoring.roundCandidates.count == 6)
-      let chosen = try #require(authoring.roundCandidates.first)
-      await authoring.selectCandidate(chosen.id, prune: true)
-      await authoring.edit(.remove, ids: [try #require(authoring.program?.strokes.first?.id)])
-      await authoring.edit(.completeTarget)
-      await authoring.presentRanking(scope: .round(try #require(authoring.round?.id)))
-      let items = try #require(authoring.presentation?.items)
-      try #require(items.count == 6)
-      await authoring.rank(item: items[0].id, position: 1)
-      await authoring.rank(item: items[1].id, position: 2)
-      await authoring.fit()
-      try #require(authoring.error == nil)
-      let activeRound = try #require(authoring.round?.id)
+      let selected = try #require(authoring.currentPhotoRef)
       for index in 2...18 {
-        await authoring.addPhoto(data: photo, title: "Historical photo \(index)")
+        await authoring.addPhoto(data: photo, title: "Photo \(index)")
       }
-      await authoring.selectRound(activeRound)
-      // The archive includes old pruning, ranking and fitting records. Merely
-      // rendering it must not publish any more drawings or change a judgment.
+      await authoring.selectPhoto(selected)
+      try #require(authoring.error == nil && authoring.currentPhotoRef == selected)
+      try #require(try await library.photos().entries.count == 18)
+      let revision = try await library.recordRevision()
       let retained = try await library.drawings().entries.map(\.reference)
-      try #require(!retained.isEmpty)
-      for stage in [PortraitAuthoringModel.Stage.explore, .history] {
-        authoring.stage = stage
-        let renderCalls = await renderer.calls
-        let revision = authoring.document?.revision
-        let populations = authoring.population.rounds
-        let programHash = authoring.program?.contentHash
-        let roundID = authoring.round?.id
-        for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
-          try await inspect(owner, authoring: authoring, stage: stage, size: size)
-          #expect(await renderer.calls == renderCalls, "Layout must never regenerate drawings.")
-          #expect(authoring.document?.revision == revision, "Layout must not create portfolio records or judgments.")
-          #expect(authoring.program?.contentHash == programHash && authoring.round?.id == roundID)
-          #expect(authoring.stage == stage && authoring.candidate?.id == chosen.id)
-          #expect(authoring.population.rounds == populations)
-        }
-        #expect(try await library.drawings().entries.map(\.reference) == retained)
+      for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
+        try await inspect(authoring: authoring, size: size)
+        #expect(try await library.recordRevision() == revision)
+        #expect(authoring.currentPhotoRef == selected)
+        #expect(authoring.population.rounds.isEmpty && authoring.population.members.isEmpty)
       }
       authoring.newPopulation()
       await authoring.generatePopulation(seed: 25)
@@ -80,14 +51,18 @@ struct PortraitStudioWorkspaceLayoutTests {
       await authoring.judgePopulation(.preferFirst, targets: [members[0].id, members[1].id])
       let votes = try #require(authoring.population.review?.events)
       try #require(votes.count == 1)
-      let calls = await renderer.calls
-      for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
-        try await inspect(owner, authoring: authoring, stage: .explore, size: size, suffix: "-gallery")
-        #expect(authoring.population.selectedID == generation && authoring.population.members == members)
-        #expect(authoring.population.review?.events == votes && authoring.population.rounds.count == 1)
-        #expect(await renderer.calls == calls)
-        #expect(try await library.drawings().entries.map(\.reference) == retained,
-          "Generating, judging and resizing a population must leave Saved Drawings unchanged.")
+      let reviewed = try await library.recordRevision()
+      try #require(authoring.population.fixedRounds == 0)
+      for (rounds, label) in [(0, "Unscored"), (1, "Fixed scoring")] {
+        authoring.population.fixedRounds = rounds
+        for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
+          try await inspect(authoring: authoring, size: size, scoring: label)
+          #expect(authoring.population.selectedID == generation && authoring.population.members == members)
+          #expect(authoring.population.review?.events == votes && authoring.population.rounds.count == 1)
+          #expect(try await library.recordRevision() == reviewed)
+          #expect(try await library.drawings().entries.map(\.reference) == retained,
+            "Generating, judging and resizing a population must leave Saved Drawings unchanged.")
+        }
       }
       _ = await authoring.shutdown(); await owner.shutdown()
     } catch {
@@ -96,15 +71,14 @@ struct PortraitStudioWorkspaceLayoutTests {
     }
   }
 
-  @Test("The user-opened camera panel exposes preview, capture and recovery actions without starting a real camera")
+  @Test("The Booth camera panel exposes preview, capture and recovery actions without starting a real camera")
   func cameraPanelLayout() async throws {
     _ = NSApplication.shared
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: directory) }
     let owner = PortraitStudioModel(library: DrawingFirstTestStorage.library())
-    let host = NSHostingController(rootView: PortraitAuthoringCameraPanel(
-      model: PortraitAuthoringModel(directory: directory, purpose: .validationFixture), camera: owner,
-      strokeStyle: try portraitTestStyle(), selectCamera: { nil }, photoSelected: { _ in })
+    let host = NSHostingController(rootView: PortraitStudioBoothCamera(
+      camera: owner, savingCapture: false, needsRecovery: false,
+      selectionChanged: {}, startPreview: {}, capture: {})
+      .padding(16)
       .frame(width: 640, height: 600).background(Color(nsColor: .windowBackgroundColor)))
     let window = NSWindow(contentRect: CGRect(x: -10000, y: -10000, width: 640, height: 600),
       styleMask: [.borderless], backing: .buffered, defer: false)
@@ -134,7 +108,7 @@ struct PortraitStudioWorkspaceLayoutTests {
       let diagnostic = "native=\(labels) rendered=\(rendered)"
       print("FLOW_AUTHORING_CAMERA_LAYOUT \(diagnostic)")
       #expect(controls.count >= 3, "Camera actions must remain real native controls: \(diagnostic)")
-      for title in ["Restart Camera", "Close", "Capture Photo"] {
+      for title in ["Refresh cameras", "Start preview", "Capture photo"] {
         #expect((labels + rendered).contains { normalize($0).contains(normalize(title)) },
           "Camera action '\(title)' is not visibly rendered: \(diagnostic)")
       }
@@ -147,10 +121,9 @@ struct PortraitStudioWorkspaceLayoutTests {
     } catch { window.close(); await owner.shutdown(); throw error }
   }
 
-  private func inspect(_ owner: PortraitStudioModel, authoring: PortraitAuthoringModel,
-    stage: PortraitAuthoringModel.Stage, size: CGSize, suffix: String = "") async throws {
-    let host = NSHostingController(rootView: PortraitAuthoringView(model: authoring, camera: owner,
-      handoff: { _ in nil })
+  private func inspect(authoring: PortraitAuthoringModel,
+    size: CGSize, scoring: String = "Unscored") async throws {
+    let host = NSHostingController(rootView: PortraitAuthoringView(model: authoring)
       .padding(12)
       .frame(width: size.width, height: size.height)
       .background(Color(nsColor: .windowBackgroundColor))
@@ -165,7 +138,8 @@ struct PortraitStudioWorkspaceLayoutTests {
     window.setContentSize(size)
     window.orderFront(nil)
     defer { window.close() }
-    let framing = stage == .explore && authoring.population.selectedID == nil
+    let framing = authoring.population.selectedID == nil
+    let name = framing ? "framing" : (scoring == "Unscored" ? "gallery" : "gallery-fixed")
     if framing {
       let deadline = ContinuousClock.now.advanced(by: .seconds(10))
       while !descendants(host.view).contains(where: { $0 is PortraitPhotoRegionNSView }) && ContinuousClock.now < deadline {
@@ -182,9 +156,8 @@ struct PortraitStudioWorkspaceLayoutTests {
     let image = try #require(bitmap.cgImage)
     if let directory = ProcessInfo.processInfo.environment["PORTRAIT_WORKSPACE_SNAPSHOT_DIR"] {
       try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
-      let name = stage.rawValue.lowercased().replacingOccurrences(of: " & ", with: "-").replacingOccurrences(of: " ", with: "-")
       try PortraitImageAnalyzer.encodedImage(image).write(to: URL(fileURLWithPath: directory)
-        .appendingPathComponent("authoring-\(name)\(suffix)-\(Int(size.width))x\(Int(size.height)).png"))
+        .appendingPathComponent("authoring-\(name)-\(Int(size.width))x\(Int(size.height)).png"))
     }
     // Read the full frame plus overlapping bands: small native labels otherwise
     // disappear in OCR segmentation beside the large blank drawing canvas.
@@ -210,13 +183,13 @@ struct PortraitStudioWorkspaceLayoutTests {
       return button.title.isEmpty ? button.accessibilityLabel() : button.title
     }
     let normalized = (rendered + nativeLabels).map(normalize)
-    let diagnostic = "stage=\(stage.rawValue) size=\(size) native=\(nativeLabels) rendered=\(rendered)"
-    print("FLOW_AUTHORING_HOSTED_LAYOUT \(diagnostic)")
-    for obsolete in ["Earlier sets", "Hierarchy", "Prune", "Rank", "Flow training", "Compare this set",
+    let diagnostic = "stage=\(name) size=\(size) native=\(nativeLabels) rendered=\(rendered)"
+    print("STUDIO_AUTHORING_HOSTED_LAYOUT \(diagnostic)")
+    for obsolete in ["Flow archive", "Train A/B", "Adaptive", "Earlier sets", "Hierarchy", "Prune", "Rank", "Flow training", "Compare this set",
       "Finish pruning", "Fit portfolio", "Rank by artistic preference"] {
       #expect(!normalized.contains(normalize(obsolete)), "Obsolete control '\(obsolete)' is still visible. \(diagnostic)")
     }
-    for label in ["Drawing", "Photos & Drawings", "Group by date"] + coreLabels(stage, framing: framing) {
+    for label in ["Photos & Drawings", "Group by date"] + coreLabels(framing: framing, scoring: scoring) {
       #expect(normalized.contains { $0.contains(normalize(label)) }, "Core action '\(label)' is not visibly rendered: \(diagnostic)")
     }
 
@@ -230,14 +203,14 @@ struct PortraitStudioWorkspaceLayoutTests {
     // and every action outside a document must still fit the supported window.
     for control in controls where scrollingAncestors(of: control).isEmpty {
       let rect = control.convert(control.bounds, to: host.view)
-      #expect(bounds.contains(rect), "Pinned \(stage.rawValue) control exceeds \(size): \(type(of: control)) \(rect).")
+      #expect(bounds.contains(rect), "Pinned \(name) control exceeds \(size): \(type(of: control)) \(rect).")
     }
     let scrolls = views.compactMap { $0 as? NSScrollView }.filter {
       !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 && $0.bounds.height > 0
     }
     for scroll in scrolls where scrollingAncestors(of: scroll).isEmpty {
       let rect = scroll.convert(scroll.bounds, to: host.view)
-      #expect(bounds.contains(rect), "\(stage.rawValue) scroll viewport exceeds \(size): \(rect).")
+      #expect(bounds.contains(rect), "\(name) scroll viewport exceeds \(size): \(rect).")
     }
     if framing {
       let crop = try #require(views.first { $0 is PortraitPhotoRegionNSView })
@@ -255,11 +228,10 @@ struct PortraitStudioWorkspaceLayoutTests {
     #expect(!views.contains { $0 is PortraitLineEditorNSView }, "Only an explicit Edit should mount the editor.")
   }
 
-  private func coreLabels(_ stage: PortraitAuthoringModel.Stage, framing: Bool) -> [String] {
-    if stage == .history { return ["Flow archive", "Crop & draw", "Open drawing", "Save & open"] }
+  private func coreLabels(framing: Bool, scoring: String) -> [String] {
     return framing
       ? ["Whole photo", "Previous", "Draw background", "Start a population", "Mark styles"]
-      : ["Mark styles", "Train A/B", "Kill", "Save", "Step", "Evolve", "Adaptive"]
+      : ["Mark styles", "Compare A/B", "Kill", "Save", "Step", "Evolve", scoring, "Try local ranking"]
   }
   private func normalize(_ value: String) -> String {
     value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
@@ -287,22 +259,5 @@ struct PortraitStudioWorkspaceLayoutTests {
       ancestor = current.superview
     }
     return result
-  }
-}
-
-private actor WorkspaceLayoutRenderer {
-  private(set) var calls = 0
-  func render(_ data: Data, _ recipe: FlowArtistRecipe, _ pen: PlotterModel.StrokeStyle) throws -> PortraitRenderResult {
-    calls += 1
-    let strokes = try (0..<12).map { index in
-      let value = recipe.values[index % recipe.values.count]
-      return LogicalStroke(id: StrokeID(), path: try Polyline(points: [
-        .init(x: 8, y: Double(index) * 8 + 8),
-        .init(x: 30 + value * 60, y: Double(index) * 8 + 8 + value * 3)]),
-        style: pen, ordering: UInt32(index))
-    }
-    let program = try DrawingProgram(id: ProgramID(), fieldExtent: .init(width: 100, height: 110),
-      strokes: strokes, source: .init(kind: "portrait", sourceIdentifier: "layout-fixture|" + DrawingArtifactCoding.sha256(data)))
-    return .init(raster: portraitTestRaster(), program: program)
   }
 }

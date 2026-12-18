@@ -281,6 +281,8 @@ public struct ArtistInvocationFailure: Error, LocalizedError, Sendable {
 }
 
 public struct ArtistResult: Sendable {
+  /// Describes this compilation. Worker reuse is recorded separately by the component.
+  public let use: ArtistCapture.Use
   public let document: StrokeDocument
   public let program: DrawingProgram?
   public let diagnostics: [ArtistDiagnostic]

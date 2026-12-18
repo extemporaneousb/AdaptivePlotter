@@ -146,6 +146,29 @@ package actor PortraitCorpusCapture {
     }
   }
 
+  /// Called only after draining the save. Journal recovery can reveal an
+  /// admitted Drawing even if the writer never returned its receipt.
+  package func settleAbandonedSave(_ intent: DrawingLibraryRetentionIntent, drawing: Drawing,
+    preview: CorpusPreviewRecipe? = nil, parents: [UUID] = [], lineageUnavailable: String? = nil) async {
+    guard sealed == nil else { return }
+    do {
+      try await library.open()
+      guard let ref = try await library.retainedDrawing(for: intent) else {
+        await finish(rejecting: CancellationError(), parents: parents, lineageUnavailable: lineageUnavailable)
+        return
+      }
+      let saved = try await library.drawing(ref)
+      guard saved.program == drawing.program, saved.producer == drawing.producer,
+        saved.input == drawing.input, saved.parent == drawing.parent, saved.units == drawing.units
+      else { throw DrawingExchangeError.mismatchedParent }
+      await finish(drawing: ref, boundInput: saved.input, previewRecipe: preview ?? .init(saved),
+        parents: parents, corrected: !parents.isEmpty, lineageUnavailable: lineageUnavailable)
+    } catch {
+      // An unresolved commit is not evidence of cancellation.
+      await status?.reportWrite(error)
+    }
+  }
+
   /// A settled snapshot is held fixed across a failed or duplicate commit.
   package func finish(drawing: DrawingRef? = nil, boundInput: SourceLink<ImageInputRef> = .none,
     boundProvenance: ArtistProvenance? = nil,

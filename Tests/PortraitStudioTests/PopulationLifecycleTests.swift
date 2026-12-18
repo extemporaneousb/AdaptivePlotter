@@ -1,6 +1,10 @@
+import DrawingLibrary
 import Foundation
+import PlotterModel
+import PortraitCore
 @testable import PortraitArtists
 @testable import PortraitLibrary
+@testable import PortraitStudioUI
 import Testing
 
 @Suite("Population birth lifecycle")
@@ -18,22 +22,6 @@ struct PopulationLifecycleTests {
     return try PortraitLinePool(raster: .init(width: n, height: n, luminance: pixels,
       provenance: "lifecycle-fixture", analysisSummary: "Synthetic lifecycle fixture",
       faceBounds: CGRect(x: 0.15, y: 0.1, width: 0.7, height: 0.8))).indexed()
-  }
-
-  @Test("Only material paired differences update marginal proposal directions")
-  func directions() throws {
-    let observations: [PortraitPreference.Observation] = [
-      .init(positive: ["lifts": 0.6], negative: ["lifts": 0.3]),
-      .init(positive: ["lifts": 0.6], negative: ["lifts": 0.59]),
-      .init(negative: ["lifts": 0.8]),
-      .init(positive: ["lifts": 0.7])
-    ]
-    let model = try PortraitPreference(observations)
-    let direction = try #require(model.directions?["lifts"])
-    #expect(direction.observations == 1)
-    #expect(direction.mean == 0.6)
-    let decoded = try JSONDecoder().decode(PortraitPreference.self, from: JSONEncoder().encode(model))
-    #expect(decoded.directions?["lifts"]?.mean == direction.mean)
   }
 
   private func cells(_ member: PopulationMember, index: PopulationIndex, features: Bool = false) -> Set<Int> {
@@ -67,43 +55,84 @@ struct PopulationLifecycleTests {
     })
   }
 
-  @Test("108 births grow a stable multi-generation population under a sparsity model", arguments: [173, 809])
+  /// Four independent, deliberately hostile ballots. Equal total length,
+  /// no edge or crowding, and distinct ink isolate the count coefficient.
+  /// This control stays in the test process and never enters operator history.
+  private func sparsityModel() throws -> StudioRanking.Model {
+    let raster = PortraitRaster(width: 32, height: 32, luminance: Array(repeating: 1, count: 1024),
+      provenance: "synthetic", analysisSummary: "Isolated stroke count")
+    let field = try Size2<FieldSpace>(width: 24, height: 32)
+    func marks(_ x: Double, count: Int) throws -> StudioRanking.Features {
+      let lines = try (0..<count).map { index -> [Point2<FieldSpace>] in
+        let start = Double(index + 1) * 5
+        return try [.init(x: x, y: start), .init(x: x, y: start + 4 / Double(count))]
+      }
+      return try StudioRanking.features(raster: raster, paths: lines, field: field)
+    }
+    var ballots = [StudioRanking.Example]()
+    for i in 0..<4 {
+      let a = try marks(Double(i + 2), count: 1)
+      let b = try marks(Double(i + 12), count: 4)
+      try #require(a.values[0] < b.values[0] && a.values.dropFirst() == b.values.dropFirst())
+      ballots.append(.init(first: a, second: b, preferFirst: true))
+    }
+    let model = try StudioRanking.fit(ballots)
+    try #require(model.informative == 4 && model.weights[0] < 0)
+    try #require(model.weights.dropFirst().allSatisfy { $0 == 0 })
+    return model
+  }
+
+  @Test("108 learned sparse births preserve gallery, ancestry and stroke diversity", arguments: [173, 809])
   func repeatedBirths(seed: Int) throws {
     let index = try fixture()
-    // Deliberately hostile synthetic training fixture; automatic births must
-    // never turn this fitted utility into fabricated human-review events.
-    let preference = try PortraitPreference([.init(negative: ["coverage": 1, "lifts": 1])])
-    #expect(preference.weights["coverage", default: 0] < 0)
-    #expect(preference.weights["lifts", default: 0] < 0)
+    let scorer = PopulationScorer.learned(try sparsityModel())
     var initial = PortraitEvolution(index: index, seed: UInt64(seed))
     var search = try initial.start(study: .styles)
     let founders = search.members, founderIDs = Set(founders.map(\.id))
     let fixed = Dictionary(uniqueKeysWithValues: founders.map { ($0.id, $0) })
     var known = fixed, depth = Dictionary(uniqueKeysWithValues: founders.map { ($0.id, 0) })
     var review = PopulationReview(round: UUID(), search: search, previous: nil)
-    var genuineCrosses = 0, styleCrosses = 0
+    try #require(founders.count == PopulationStudy.panelSize)
+    var gallery = PopulationGallery()
+    gallery.display(search, killed: [], continuing: false)
+    var genuineCrosses = 0, styleCrosses = 0, contrasts = 0
     for tick in 0..<108 {
       let before = search
       let previousIDs = Set(before.population.map(\.id))
       let previousInk = Set(before.population.map(\.lines))
-      var breeder = PortraitEvolution(index: index, seed: UInt64(seed * 10_000 + tick), preference: preference)
-      let birth = try breeder.birth(after: before, killed: review.killed, rounds: tick % 12 == 0 ? 1 : 0,
-        sparseChoices: review.sparseChoices(in: before))
+      if tick > 0, tick.isMultiple(of: 13) { gallery.resample() }
+      let visible = gallery.panel
+      let runSeed = UInt64(seed * 10_000 + tick)
+      var breeder = PortraitEvolution(index: index, seed: runSeed)
+      let birth = try breeder.birth(after: before, killed: review.killed, rounds: 0,
+        visibleIDs: visible.map(\.id), scorer: scorer)
       search = birth.search
+      // Independently replay the same proposal stream. Occurrence IDs
+      // are fresh. Ordered ink, parents and the first minimum must agree.
+      var replay = PortraitEvolution(index: index, seed: runSeed)
+      let slate = try replay.slate(after: before, killed: review.killed, visibleIDs: visible.map(\.id))
+      let counts = slate.candidates.map { $0.lines.count }
+      let smallest = try #require(counts.indices.min { counts[$0] < counts[$1] })
+      if Set(counts).count > 1 { contrasts += 1 }
+      let expected = slate.candidates[smallest], actual = search.members[slate.slot]
+      #expect(actual.lines == expected.lines && actual.parents == expected.parents)
+      #expect(actual.metrics == expected.metrics && birth.breeders == slate.breeders)
+      #expect(slate.attempted <= 8 * 40 && !slate.candidates.isEmpty)
+      gallery.display(search, killed: review.killed, continuing: true)
+      #expect(gallery.updated == actual.id && gallery.panel[slate.slot] == actual)
+      #expect(Set((gallery.panel + gallery.more).map(\.id)) == Set(search.population.map(\.id)))
+      for i in visible.indices where i != slate.slot { #expect(gallery.panel[i] == visible[i]) }
       let lineage = try #require(search.lineage), slot = lineage.slot
       #expect(slot == tick % founders.count)
       #expect(!lineage.migrated)
       #expect(lineage.sparseChoices == 0)
-      #expect(birth.breeders.count == 2)
-      #expect(Set(birth.breeders).isSubset(of: previousIDs))
+      #expect(slate.breeders.count == 2)
+      #expect(Set(slate.breeders).isSubset(of: previousIDs))
       #expect(search.population.count == founders.count + tick + 1)
       #expect(Set(search.population.map(\.id)).count == search.population.count)
       #expect(previousIDs.isSubset(of: Set(search.population.map(\.id))))
       #expect(lineage.reserve.last == before.members[slot])
-      if let usedModel = search.preference {
-        #expect(usedModel.count == preference.count)
-        #expect(usedModel.weights == preference.weights)
-      }
+      #expect(try LegacyPopulationScores(search).absent)
       #expect(Set(search.population.map(\.lines)).count == search.population.count)
       #expect(Set(lineage.eligibleIDs) == Set(search.population.map(\.id)))
       #expect(!previousInk.contains(search.members[slot].lines))
@@ -136,9 +165,9 @@ struct PopulationLifecycleTests {
       }
       review = PopulationReview(round: UUID(), search: search, previous: review)
       #expect(review.events.isEmpty)
-      #expect(try review.observations().isEmpty)
-      #expect(review.sparseChoices(in: search) == 0)
+      #expect(review.preferences.isEmpty)
     }
+    #expect(contrasts > 0)
     #expect(genuineCrosses > 0)
     #expect(styleCrosses > 0)
     #expect((depth.values.max() ?? 0) >= 3)
@@ -153,20 +182,20 @@ struct PopulationLifecycleTests {
     var review = PopulationReview(round: UUID(), search: initial, previous: nil)
     let killed = initial.members[1]
     try review.apply(.init(.reject, [killed.id]))
-    let first = try engine.birth(after: initial, killed: review.killed, rounds: 0, sparseChoices: review.sparseChoices(in: initial))
+    let scorer = PopulationScorer.learned(try sparsityModel())
+    let first = try engine.birth(after: initial, killed: review.killed, rounds: 0, scorer: scorer)
     #expect(!first.breeders.contains(killed.id))
     #expect(first.search.lineage?.eligibleIDs.contains(killed.id) == false)
     #expect(first.search.lineage?.migrated == false)
     let inherited = PopulationReview(round: UUID(), search: first.search, previous: review)
     #expect(inherited.killed.contains(killed.id))
     #expect(inherited.events.isEmpty)
-    #expect(try inherited.observations().isEmpty)
+    #expect(inherited.preferences.isEmpty)
     for position in initial.members.indices where position != 0 { #expect(first.search.members[position] == initial.members[position]) }
 
     var allRejected = PopulationReview(round: UUID(), search: initial, previous: nil)
     for member in initial.members { try allRejected.apply(.init(.reject, [member.id])) }
-    let migration = try engine.birth(after: initial, killed: allRejected.killed, rounds: 1,
-      sparseChoices: allRejected.sparseChoices(in: initial))
+    let migration = try engine.birth(after: initial, killed: allRejected.killed, rounds: 1, scorer: scorer)
     let state = try #require(migration.search.lineage)
     #expect(migration.breeders.isEmpty)
     #expect(state.migrated)
@@ -180,75 +209,145 @@ struct PopulationLifecycleTests {
       #expect(step[0].lines != initial.members[0].lines)
       for position in initial.members.indices where position != 0 { #expect(step[position] == initial.members[position]) }
     }
-    let next = try engine.birth(after: migration.search, killed: allRejected.killed, rounds: 0, sparseChoices: 0)
+    let next = try engine.birth(after: migration.search, killed: allRejected.killed, rounds: 0, scorer: scorer)
     #expect(next.breeders == [migration.search.members[0].id])
     #expect(next.search.lineage?.migrated == false)
     #expect(next.search.lineage?.eligibleIDs.count == 2)
   }
+}
 
-  private func withSparseCount(_ search: PopulationSearch, _ count: Int) -> PopulationSearch {
-    var result = search
-    let existing = search.lineage
-    result.lineage = .init(slot: existing?.slot ?? -1, anchors: existing?.anchors ?? search.steps[0],
-      eligibleIDs: existing?.eligibleIDs ?? search.population.map(\.id), migrated: false,
-      sparseChoices: count, reserve: existing?.reserve ?? [])
-    return result
+extension PopulationLifecycleTests {
+  /// Reconstruct the failure's sizes on synthetic strokes, with the two
+  /// starting sources covering exactly 137 marks. This is not the old photo.
+  private func collapseFixture(library: DrawingLibrary, source: Data) async throws -> PopulationRecord {
+    let photo = try await StudioPhotoStore(library: library).addPhoto(data: source, title: "Collapse regression")
+    let prepared = try PortraitImageAnalyzer.prepareSource(data: source, faceAnalyzer: { image in
+      PortraitFaceLandmarkAnalyzer.retain(observations: [], width: image.width, height: image.height)
+    }, personMaskAnalyzer: { _ in .init(status: .notRequested, requestRevision: 0) })
+    let raster = try PortraitImageAnalyzer.analyze(preparedSource: prepared,
+      options: .init(cropToFace: false, removeBackground: false), maximumDimension: 40)
+    var paths = [[CGPoint]]()
+    for i in 0..<137 {
+      let x = 0.015 + Double(i % 16) * 0.061
+      let y = 0.025 + Double(i / 16) * 0.106
+      paths.append([.init(x: x, y: y), .init(x: x + 0.035, y: y + 0.008)])
+    }
+    let base = try PopulationNativeFixture.record(photo: photo, raster: raster, paths: paths)
+    func member(_ begin: Int, _ count: Int) -> PopulationMember {
+      let ids = Array(begin..<(begin + count))
+      return PopulationMember(id: UUID(), name: "Founder \(begin)", lines: ids, parents: [],
+        metrics: base.index.evaluate(ids))
+    }
+    let panel = [member(0, 82), member(23, 114), member(11, 87),
+      member(33, 92), member(21, 96), member(15, 87)]
+    try #require(Set(panel.prefix(2).flatMap(\.lines)).count == 137)
+    for root in panel { _ = try base.index.checkedPaths(for: root) }
+    let search = PopulationSearch(seed: 137, study: .styles, steps: [panel])
+    return PopulationRecord(summary: base.summary, pool: base.pool, index: base.index, poolDigest: base.poolDigest,
+      search: search, decisionIDs: [], review: .init(round: base.summary.id, search: search, previous: nil))
   }
 
-  @Test("Only repeated material human comparisons or broad explicit rejection permit a lighter baseline")
-  func explicitSparseEvidence() throws {
-    let index = try fixture()
-    var engine = PortraitEvolution(index: index, seed: 921)
-    var search = try engine.start(study: .styles)
-    for _ in 0..<8 { search = try engine.birth(after: search, killed: [], rounds: 0, sparseChoices: 0).search }
-    let ordered = search.population.sorted { $0.lines.count < $1.lines.count }
-    let light = Array(ordered.prefix(3)), heavy = Array(ordered.suffix(3))
-    try #require(light.count == 3 && heavy.count == 3)
-    try #require(Double(light[2].lines.count) <= 0.9 * Double(heavy[0].lines.count))
-    var count = 0
-    for turn in 0..<3 {
-      search = withSparseCount(search, count)
-      var review = PopulationReview(round: UUID(), search: search, previous: nil)
-      try review.apply(.init(.preferFirst, [light[turn].id, heavy[turn].id]), in: search)
-      #expect(try review.observations().count == 1)
-      // Repeating the same click inside one turn does not add another vote
-      // toward the structural-baseline threshold.
-      try review.apply(.init(.preferFirst, [light[turn].id, heavy[turn].id]), in: search)
-      count = review.sparseChoices(in: search)
-      #expect(count == turn + 1)
-      #expect(try review.observations().count == 1)
+  private func publishChild(_ parent: PopulationRecord, store: StudioPopulationStore, model: StudioRanking.Model)
+    async throws -> PopulationRecord {
+    let before = parent.summary
+    var engine = PortraitEvolution(index: parent.index, seed: UInt64(137_000 + before.depth))
+    let result = try engine.birth(after: parent.search, killed: parent.review.killed, rounds: 0, scorer: .learned(model))
+    let summary = PopulationSummary(id: UUID(), photo: before.photo, title: "Synthetic stress",
+      previous: before.id, createdAt: before.createdAt.addingTimeInterval(1), options: before.options,
+      depth: before.depth + 1, root: before.root, memberCount: result.search.members.count, createdCount: 1,
+      breeders: result.breeders, automatic: true, selectionModel: "Synthetic stroke count test")
+    // Persist only synthetic geometry and lineage. This task has no operator
+    // model, live policy, implicit answers or opt-in training corpus.
+    let child = PopulationRecord(summary: summary, pool: parent.pool, index: parent.index,
+      poolDigest: parent.poolDigest, search: result.search, decisionIDs: parent.review.events.map(\.id),
+      review: .init(round: summary.id, search: result.search, previous: parent.review))
+    try await store.publishPopulation(child, newPool: nil)
+    return child
+  }
+
+  @Test("137 marks cannot collapse to three. Surviving births, reserve blocks and an unknown-width save reopen exactly.")
+  func collapseHistory() async throws {
+    let directory = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = FlowAuthoringFixture.image(3)
+    let library = DrawingLibrary(directoryURL: directory)
+    let store = StudioPopulationStore(library: library)
+    let start = try await collapseFixture(library: library, source: source)
+    let model = try sparsityModel()
+    // A single mark cannot lose ink, acquire a duplicate or switch to
+    // migration while the operator has left a living source.
+    let exhausted = [0, 136].map { i in PopulationMember(id: UUID(), name: "One mark",
+      lines: [i], parents: [], metrics: start.index.evaluate([i])) }
+    let only = PopulationSearch(seed: 137, study: .styles, steps: [exhausted])
+    var engine = PortraitEvolution(index: start.index, seed: 137)
+    let empty = try engine.slate(after: only, killed: [exhausted[1].id])
+    #expect(empty.candidates.isEmpty && empty.attempted <= 80 && empty.breeders == [exhausted[0].id])
+    #expect(throws: PopulationError.noVariation) {
+      try engine.birth(after: only, killed: [exhausted[1].id], rounds: 0, scorer: .learned(model))
     }
-    let founderIDs = Set(search.steps[0].filter { $0.parents.isEmpty }.map(\.id))
-    let originalRoots = Set((search.lineage?.anchors ?? []).map(\.id)).union(founderIDs)
-    // Killing roots leaves actual descendants as the only breeders. The
-    // three explicit reviewed turns, rather than their automatic survival,
-    // authorize those selected descendants as new fixed references.
-    let reset = try engine.birth(after: search, killed: originalRoots, rounds: 0, sparseChoices: count)
-    #expect(reset.search.lineage?.sparseChoices == 0)
-    let child = reset.search.members[try #require(reset.search.lineage?.slot)]
-    #expect(Set(child.anchorIDs ?? []).isSubset(of: Set(reset.breeders)))
-    #expect(!Set(child.anchorIDs ?? []).isEmpty)
-    #expect(Set(reset.breeders).isDisjoint(with: originalRoots))
+    try await store.publishPopulation(start, newPool: StudioPopulationStore.populationAsset(start.pool))
+    var record = start, blocks = [ExchangeDigest]()
+    let roots = Dictionary(uniqueKeysWithValues: start.search.members.map { ($0.id, $0) })
+    var chain = [start.summary]
+    for depth in 1...65 {
+      if depth == 32 {
+        let removed = record.search.members[2].id
+        record.review = try await store.recordDecision(.init(.reject, [removed]), in: record)
+        #expect(record.review.killed == [removed])
+        record.review = try await store.recordDecision(.init(.clear, [removed], undoKill: true), in: record)
+        #expect(record.review.killed.isEmpty)
+      }
+      let previous = record
+      record = try await publishChild(previous, store: store, model: model)
+      chain.append(record.summary)
+      let state = try #require(record.search.lineage)
+      let child = record.search.members[state.slot]
+      let anchors = (child.anchorIDs ?? []).compactMap { roots[$0] }
+      let occupied = cells(child, index: record.index)
+      #expect(anchors.contains { root in
+        let original = cells(root, index: record.index)
+        return child.lines.count >= Int(ceil(0.8 * Double(root.lines.count)))
+          && child.metrics.ink >= 0.8 * root.metrics.ink
+          && occupied.intersection(original).count >= Int(ceil(0.85 * Double(original.count)))
+      })
+      #expect(record.search.members.allSatisfy { $0.lines.count >= 66 })
+      #expect(Set(record.search.members.flatMap(\.lines)).count >= 66)
+      #expect(Set(record.search.population.map(\.lines)).count == 6 + depth)
+      #expect(state.reserve == previous.search.reserve + [previous.search.members[state.slot]])
+      #expect(!state.migrated && record.review.events.isEmpty && record.review.killed.isEmpty)
+      _ = try record.index.checkedPaths(for: child)
+      if depth == 32 || depth == 64 || depth == 65 {
+        let key = DrawingLibraryRecordKey(kind: StudioPopulationStore.populationKind, id: record.summary.id)
+        let row = try #require(try await library.record(key))
+        let retained = try #require(StudioPopulationStore.manifest(row).reserveBlocks)
+        #expect(retained.count == depth / 32 && retained.starts(with: blocks))
+        blocks = retained
+      }
+    }
+    let saved = try #require(record.search.reserve.first)
+    let draft = try await PopulationNativeDrawing.draft(in: library, record: record, member: saved, source: source,
+      style: StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID()))
+    let retention = try await PopulationNativeDrawing.prepare(in: library, draft: draft, title: saved.name)
+    record.review = try await store.retainPopulationMember(saved.id, prepared: retention, eventID: UUID(),
+      eventDate: Date(), in: record)
+    await library.closeLibrary()
 
-    let pending = withSparseCount(search, 2)
-    var conflict = PopulationReview(round: UUID(), search: pending, previous: nil)
-    try conflict.apply(.init(.preferFirst, [heavy[0].id, light[0].id]), in: pending)
-    #expect(conflict.sparseChoices(in: pending) == 0)
-    var positive = PopulationReview(round: UUID(), search: pending, previous: nil)
-    for member in light { try positive.apply(.init(.parent, [member.id]), in: pending) }
-    #expect(positive.sparseChoices(in: pending) == 2)
-    var skipped = PopulationReview(round: UUID(), search: pending, previous: nil)
-    try skipped.apply(.init(.skip, [light[0].id, heavy[0].id]), in: pending)
-    #expect(skipped.sparseChoices(in: pending) == 2)
-
-    // Explicitly rejecting every heavier specimen leaves only the reviewed
-    // lighter subset; a single isolated dislike supplies no such evidence.
-    let smallPanel = light + heavy
-    let smallSearch = withSparseCount(.init(seed: 1, study: .styles, steps: [smallPanel]), 2)
-    var rejection = PopulationReview(round: UUID(), search: smallSearch, previous: nil)
-    try rejection.apply(.init(.reject, [heavy[0].id]))
-    #expect(rejection.sparseChoices(in: smallSearch) == 2)
-    for member in heavy.dropFirst() { try rejection.apply(.init(.reject, [member.id])) }
-    #expect(rejection.sparseChoices(in: smallSearch) == 3)
+    let cold = DrawingLibrary(directoryURL: directory)
+    try await cold.open()
+    let reader = StudioPopulationStore(library: cold)
+    let reopened = try await reader.population(record.summary)
+    let encoder = DrawingArtifactCoding.encoder()
+    #expect(try encoder.encode(reopened.search) == encoder.encode(record.search))
+    #expect(try encoder.encode(reopened.review) == encoder.encode(record.review))
+    #expect(reopened.review.savedDrawing(for: saved.id) == retention.reference)
+    #expect(reopened.search.reserve.count == 65 && blocks.count == 2)
+    let history = try await reader.populationHistory(for: start.summary.photo, limit: 100)
+    #expect(history.summaries == Array(chain.reversed()) && history.unavailable == 0)
+    let decisions = try await StudioDecisionStore(library: cold).history(for: start.summary.photo, verifying: true)
+    #expect(decisions.events.map(\.vote) == [.reject, .clear, .save] && decisions.eligible.isEmpty)
+    let drawing = try await cold.drawing(retention.reference)
+    #expect(drawing.program == draft.drawing.program && drawing.units.nominalPenWidthMM == nil)
+    #expect(try await cold.corpusHistory().isEmpty)
+    await cold.closeLibrary()
   }
 }

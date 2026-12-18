@@ -154,12 +154,7 @@ extension SavedLearningCompletionTests {
     #expect(originalOutlines.count == 2)
     let program = try PortraitVectorizer.program(from: portraitTestRaster(), pose: .front,
       style: .contours, strokeStyle: app.drawingStrokeStyle)
-    let recipe = PortraitStyleRecipe(id: "replacement-sheet-exact-portrait", title: "Exact portrait",
-      seed: 138, style: .contours, vectorOptions: .nativeDefaults(for: .contours), analysisOptions: .init())
-    let candidate = try PortraitCandidate(sourceData: Data([1, 3, 8]),
-      sourcePixelExtent: portraitTestRaster().sourceCropExtent, raster: portraitTestRaster(),
-      recipe: recipe, program: program, photoID: UUID(), captureSessionID: UUID(), pose: .front)
-    let handoffFailure = await app.projectDrawing(try drawingTestValue(program: candidate.program))
+    let handoffFailure = await app.projectDrawing(try drawingTestValue(program: program))
     try #require(handoffFailure == nil, "\(handoffFailure ?? "")")
     var records: [DrawingRunEvidenceRecord] = []
     for index in 0..<2 {

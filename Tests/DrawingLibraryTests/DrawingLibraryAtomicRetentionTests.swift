@@ -262,3 +262,29 @@ struct DrawingLibraryAtomicRetentionTests {
   }
 
 }
+
+extension DrawingLibraryAtomicRetentionTests {
+  @Test("Cold restart replays the same save intent without duplicating the drawing",
+    arguments: [LibraryExchangeCatalogBoundary.beforeSQLPublication, .afterSQLCommit])
+  func restartSave(boundary: LibraryExchangeCatalogBoundary) async throws {
+    let directory = DrawingLibraryPhotoFixture.root()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let writer = DrawingLibrary(directoryURL: directory)
+    let original = try value()
+    let intent = DrawingLibraryRetentionIntent()
+    let prepared = try await writer.prepareRetention(original, reason: "save", intent: intent)
+    try await writer.failAt(boundary)
+    await #expect(throws: InjectedPublicationFailure.self) {
+      try await writer.commitRetentions([prepared])
+    }
+    await writer.closeLibrary()
+    let owner = DrawingLibrary(directoryURL: directory)
+    try await owner.open()
+    let retry = try await owner.prepareRetention(original, reason: "save", intent: intent)
+    let receipts = try await owner.commitRetentions([retry])
+    #expect(receipts.map(\.reference) == [prepared.reference])
+    #expect(try await owner.drawings().entries.map(\.reference) == [prepared.reference])
+    #expect(try await owner.drawing(prepared.reference).program == original.program)
+    await owner.closeLibrary()
+  }
+}

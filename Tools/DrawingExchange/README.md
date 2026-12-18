@@ -183,3 +183,17 @@ from their future bodies or assert complete understood result semantics. Every
 known current drawing, intent, coverage, terminal, plan and assessment reference
 still resolves strictly. An opaque receipt never implies acceptance/refusal or
 issuance, and an opaque predecessor never implies a seal, dispatch or frontier.
+
+## Closed catalog recovery
+
+Run `reconcile_catalogs.py --authoritative STUDIO --received PLOTTER --output NEW_DIRECTORY`
+only on closed catalogs. The tool writes a new catalog and source snapshots.
+Both original directories stay intact. A conflict between decision histories
+for the same photo stops the union. Historical rows can require indexing in
+the output even if the selected Studio catalog was created by a current build.
+
+The utility cannot combine independently keyed grouping registries. It refuses
+existing reservations, prior observations and retained links after erasure.
+Keep both complete Libraries in those cases. Export a selected Drawing through
+Drawing Exchange for artwork handoff. Never delete private state to force a
+union. A Drawing package carries no authority to reassign a training split.

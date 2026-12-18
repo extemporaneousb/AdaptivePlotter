@@ -187,7 +187,7 @@ package final class DrawingResultReviewModel {
   @ObservationIgnored private var generation: UInt64 = 0
   @ObservationIgnored private var selected: DrawingLibraryResultRef?
   @ObservationIgnored private var admitted: ValidatedExchangePackage?
-  @ObservationIgnored private let images = FlowPresentationImageCache(maximumEntries: 1, maximumBytes: 32 * 1024 * 1024, maximumInflight: 1)
+  @ObservationIgnored private let images = StudioImageCache(maximumEntries: 1, maximumBytes: 32 * 1024 * 1024, maximumInflight: 1)
   private nonisolated static let maximumMediaBytes = 64 * 1024 * 1024
 
   package init(library: DrawingLibrary, drawing: DrawingRef,

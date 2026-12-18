@@ -132,8 +132,8 @@ struct PortraitSemanticHeadGeometryTests {
     }
   }
 
-  @Test("the production vectorizer bends supported hatches and binds its retained candidate manifest")
-  func producerAndCandidate() throws {
+  @Test("the production vectorizer bends supported hatches and binds its exact deformation manifest")
+  func vectorizerAndManifest() throws {
     let raster = try fixture()
     let parameters = PortraitSemanticHeadParameters()
     let options = PortraitVectorOptions(simplificationTolerance: 0, hatchSpacing: 10,
@@ -150,16 +150,12 @@ struct PortraitSemanticHeadGeometryTests {
     #expect(program.source.sourceIdentifier.hasPrefix("portrait-v4|"))
     let digest = PortraitCandidateCoding.digest(try PortraitCandidateCoding.encoder().encode(manifest))
     #expect(program.source.sourceIdentifier.contains("|headWarp=" + digest))
-    let recipe = PortraitStyleRecipe(id: "supported-head-fixture", title: "Supported semantic fixture", seed: 19,
-      style: .hatch, vectorOptions: options, analysisOptions: .init())
-    let candidate = try PortraitCandidate(sourceData: Data([1, 8, 9]), sourcePixelExtent: raster.sourceCropExtent,
-      raster: raster, recipe: recipe, program: program, photoID: UUID(), captureSessionID: UUID(),
-      pose: .front, warpManifest: manifest)
-    let restored = try JSONDecoder().decode(PortraitCandidate.self, from: PortraitCandidateCoding.encoder().encode(candidate))
-    try restored.validateIntegrity()
-    #expect(restored.program == program)
-    #expect(restored.warpManifest == manifest)
-    #expect(restored.raster.faceAnalysis == raster.faceAnalysis)
+    let encoder = PortraitCandidateCoding.encoder()
+    let restored = try JSONDecoder().decode(PortraitRaster.self, from: encoder.encode(raster))
+    let decoded = try JSONDecoder().decode(PortraitVectorOptions.self, from: encoder.encode(options))
+    #expect(restored.faceAnalysis == raster.faceAnalysis)
+    #expect(try PortraitVectorizer.program(from: restored, pose: .front, style: .hatch,
+      strokeStyle: pen, vectorOptions: decoded) == program)
   }
 
   private func rasterPoint(local: PortraitLandmarkPoint, basis: PortraitHeadWarpBasis) -> CGPoint {

@@ -19,13 +19,7 @@ struct DrawingWorkbenchCompositionTests {
     let app = f.application
     let program = try PortraitVectorizer.program(from: portraitTestRaster(), pose: .front,
       style: .contours, strokeStyle: app.drawingStrokeStyle)
-    let recipe = PortraitStyleRecipe(id: "workbench-exact-portrait", title: "Exact portrait",
-      seed: 410, style: .contours, vectorOptions: .nativeDefaults(for: .contours), analysisOptions: .init())
-    let candidate = try PortraitCandidate(sourceData: Data([4, 1, 0]),
-      sourcePixelExtent: portraitTestRaster().sourceCropExtent,
-      raster: portraitTestRaster(), recipe: recipe, program: program,
-      photoID: UUID(), captureSessionID: UUID(), pose: .front)
-    #expect(await app.projectDrawing(try drawingTestValue(program: candidate.program)) == nil)
+    #expect(await app.projectDrawing(try drawingTestValue(program: program)) == nil)
     try await f.submit(.fitInDrawableRegion)
     #expect(app.drawingTargetIsVisible)
     let target = try #require(app.testPlotterUIProjection().actionSurface.drawingStudioCanvas?.targetPreview)

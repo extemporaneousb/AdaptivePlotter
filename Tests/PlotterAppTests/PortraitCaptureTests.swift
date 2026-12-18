@@ -13,7 +13,7 @@ struct PortraitCaptureTests {
     let acquirer = PausedBurstAcquirer()
     let model = PortraitStudioModel(library: DrawingFirstTestStorage.library(), photoAcquirer: acquirer,
       frameSource: try RepeatingPortraitFrames(), captureClock: AdvancingPortraitClock())
-    let capture = Task { await model.captureForPortfolio(strokeStyle: try! portraitTestStyle()) }
+    let capture = Task { await model.capturePhoto() }
     try await acquirer.waitUntilEntered()
     #expect(model.isCapturing)
     #expect(model.screenIlluminationActive)
@@ -24,9 +24,9 @@ struct PortraitCaptureTests {
     #expect(!cancellationReturned)
     await acquirer.release()
     await cancel.value
-    _ = await capture.value
-    #expect(model.portfolioPhoto == nil)
-    #expect(model.currentProgram == nil)
+    let result = await capture.value
+    #expect(result == nil)
+    #expect(model.sketches.selected == nil)
   }
 
   @Test("capture light expires while encoding is held and later worker progress cannot relight it")
@@ -35,8 +35,7 @@ struct PortraitCaptureTests {
     let acquirer = PausedBurstAcquirer()
     let model = PortraitStudioModel(library: DrawingFirstTestStorage.library(), photoAcquirer: acquirer,
       frameSource: try RepeatingPortraitFrames(), captureClock: AdvancingPortraitClock())
-    let style = try portraitTestStyle()
-    let capture = Task { await model.captureForPortfolio(strokeStyle: style) }
+    let capture = Task { await model.capturePhoto() }
     try await acquirer.waitUntilEntered()
     #expect(model.screenIlluminationActive)
     try await waitForBurstState { !model.screenIlluminationActive }
@@ -52,8 +51,8 @@ struct PortraitCaptureTests {
     try await waitForBurstState { !model.isCapturing }
     await acquirer.release()
     await cancellation.value
-    _ = await capture.value
-    #expect(model.portfolioPhoto == nil)
+    let result = await capture.value
+    #expect(result == nil)
     #expect(!model.screenIlluminationActive)
   }
 }
@@ -91,7 +90,7 @@ private actor RepeatingPortraitFrames: PortraitFrameAcquiring {
 private actor PausedBurstAcquirer: PortraitPhotoAcquiring {
   private var waiter: CheckedContinuation<Void, Never>?
   private var enteredCount = 0
-  func acquire(_ input: PortraitPhotoInput) async throws -> PortraitAcquiredPhoto {
+  func acquire(_ frame: StampedFrame) async throws -> PortraitAcquiredPhoto {
     enteredCount += 1
     await withCheckedContinuation { waiter = $0 }
     return PortraitAcquiredPhoto(data: Data([1]))

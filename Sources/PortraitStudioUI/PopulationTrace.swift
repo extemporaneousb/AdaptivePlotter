@@ -24,10 +24,9 @@ actor PopulationTrace {
     let family: String
     let strokes: Int
     let coverage, featureCoverage, ink, fixed: Double
-    let learned: Double?
     let parents: [UUID]
 
-    init(_ member: PopulationMember, fit: PortraitPreference?) {
+    init(_ member: PopulationMember) {
       id = member.id
       parents = member.parents
       family = member.metrics.family.id
@@ -36,7 +35,6 @@ actor PopulationTrace {
       featureCoverage = member.metrics.featureCoverage
       ink = member.metrics.ink
       fixed = member.metrics.score
-      learned = fit?.isTrained == true ? fit?.utility(member.metrics) : nil
     }
   }
 
@@ -46,33 +44,30 @@ actor PopulationTrace {
     let kind: String
     let round: UUID
     var previous, root: UUID?
-    var study, seed, vote: String?
-    var depth, position, rounds, eligible, distinctStrokes, observations, comparisons, recommendedRounds: Int?
+    var study, seed, vote, birthTask, birthPolicy: String?
+    var depth, position, rounds, eligible, distinctStrokes: Int?
     var automatic, migrated, matched, resampled: Bool?
     var targets: [UUID]?
     var drawings: [Specimen]?
-    var weights: [String: Double]?
 
-    init(_ kind: String, round: UUID, fit: PortraitPreference? = nil) {
+    init(_ kind: String, round: UUID) {
       version = 1
       date = Date()
       self.kind = kind
       self.round = round
-      observations = fit?.count
-      comparisons = fit?.comparisonCount
-      recommendedRounds = fit?.recommendedRounds
     }
   }
 
   func birth(_ record: PopulationRecord) {
     guard url != nil, !failed else { return }
     let summary = record.summary, search = record.search
-    let fit = search.preference ?? search.breederPreference
-    var event = Event(summary.previous == nil ? "founders" : "birth", round: summary.id, fit: fit)
+    var event = Event(summary.previous == nil ? "founders" : "birth", round: summary.id)
     event.previous = summary.previous
     event.root = summary.root
     event.study = search.study.rawValue
     event.seed = String(search.seed) // Preserve UInt64 in JavaScript consumers.
+    event.birthTask = summary.task?.description
+    event.birthPolicy = summary.policy?.description
     event.depth = summary.depth
     event.rounds = search.steps.count - 1
     event.position = search.lineage?.slot
@@ -81,7 +76,7 @@ actor PopulationTrace {
     event.targets = summary.breeders
     event.eligible = search.lineage?.eligibleIDs.count ?? search.population.count
     event.distinctStrokes = Set(search.members.flatMap(\.lines)).count
-    event.drawings = search.members.map { Specimen($0, fit: fit) }
+    event.drawings = search.members.map { Specimen($0) }
     append(event)
   }
 
@@ -90,17 +85,16 @@ actor PopulationTrace {
     var event = Event("panel", round: round)
     event.targets = members.map(\.id)
     event.resampled = resampled
-    event.drawings = members.map { Specimen($0, fit: nil) }
+    event.drawings = members.map { Specimen($0) }
     event.distinctStrokes = Set(members.flatMap(\.lines)).count
     append(event)
   }
 
-  func vote(_ decision: PopulationDecision, round: UUID, fit: PortraitPreference?) {
+  func vote(_ decision: PopulationDecision, round: UUID) {
     guard url != nil, !failed else { return }
-    var event = Event("decision", round: round, fit: fit)
+    var event = Event("decision", round: round)
     event.vote = decision.vote.rawValue
     event.targets = decision.targets
-    event.weights = fit?.weights
     append(event)
   }
 
@@ -109,7 +103,7 @@ actor PopulationTrace {
     var event = Event(timedOut ? "timeout" : "question", round: round)
     event.targets = members.map(\.id)
     event.matched = PopulationComparison.matched(members[0], members[1])
-    event.drawings = members.map { Specimen($0, fit: nil) }
+    event.drawings = members.map { Specimen($0) }
     append(event)
   }
 

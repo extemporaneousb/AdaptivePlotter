@@ -4,33 +4,6 @@ import Testing
 
 @Suite("Population selection and inheritance regressions")
 struct PopulationFitnessRegressionTests {
-  @Test("Feature-identical choices do not dilute the gradient or raise the scoring budget")
-  func trainingBudget() throws {
-    let preference = PortraitPreference.Observation(positive: ["coverage": 1], negative: ["coverage": 0])
-    let tie = PortraitPreference.Observation(positive: ["coverage": 1], negative: ["coverage": 1, "face": 0])
-    let clean = try PortraitPreference([preference])
-    let padded = try PortraitPreference([preference] + Array(repeating: tie, count: 50))
-    #expect(padded.weights == clean.weights)
-    #expect(padded.count == 51)
-    #expect(padded.comparisonCount == 1)
-    #expect(padded.recommendedRounds == 1)
-    #expect(try PortraitPreference([tie]).recommendedRounds == 0)
-    let direct = PortraitPreference.Observation(negative: ["coverage": 1])
-    #expect(try PortraitPreference(Array(repeating: direct, count: 64)).recommendedRounds == 1)
-    for (pairs, rounds) in [(3, 1), (4, 2), (12, 3), (24, 4), (48, 5)] {
-      let model = try PortraitPreference(Array(repeating: preference, count: pairs))
-      let restored = try JSONDecoder().decode(PortraitPreference.self, from: JSONEncoder().encode(model))
-      #expect(restored.comparisonCount == pairs)
-      #expect(restored.recommendedRounds == rounds)
-      let next = [4, 12, 24, 48].first { $0 > pairs }
-      #expect(restored.nextRoundThreshold == next)
-    }
-    let legacy = Data(#"{"count":50,"weights":{"coverage":0.1}}"#.utf8)
-    let restored = try JSONDecoder().decode(PortraitPreference.self, from: legacy)
-    #expect(restored.comparisonCount == 0)
-    #expect(restored.selectionScore(metric(.flow)) == 0.05)
-  }
-
   private func metric(_ artist: PopulationArtist) -> PopulationMetrics {
     .init(family: artist, salience: 0.5, coverage: 0.5, featureCoverage: 0.5,
       faceInk: 0, crowding: 0, ink: 1, lifts: 1, shares: [:])
@@ -51,7 +24,7 @@ struct PopulationFitnessRegressionTests {
     let remaining = Set([members[0].id, members[31].id])
     seen.remove(remaining)
     for seed in 0..<5 {
-      let pair = PopulationComparison.pair(from: members, excluding: seen, preference: nil,
+      let pair = PopulationComparison.pair(from: members, excluding: seen,
         seed: UInt64(seed), seekMatch: true)
       #expect(Set(pair.map(\.id)) == remaining)
     }
@@ -156,7 +129,7 @@ struct PopulationFitnessRegressionTests {
     let prior = PopulationSearch(seed: 17, study: .styles, steps: [[a, a]])
     var engine = PortraitEvolution(index: bank, seed: 3)
     #expect(throws: PopulationError.invalidHistory) {
-      try engine.birth(after: prior, killed: [], rounds: 0, sparseChoices: 0)
+      try engine.birth(after: prior, killed: [], rounds: 0)
     }
   }
 
@@ -167,10 +140,10 @@ struct PopulationFitnessRegressionTests {
     let b = member(Array(0..<15) + [16, 17], in: bank)
     var prior = PopulationSearch(seed: 1, study: .flowVariants, steps: [[a, b]])
     var pilot = PortraitEvolution(index: bank, seed: 8)
-    let first = try pilot.birth(after: prior, killed: [], rounds: 0, sparseChoices: 0).search.members[0]
+    let first = try pilot.birth(after: prior, killed: [], rounds: 0).search.members[0]
     prior.additionalFounders = [first]
     var engine = PortraitEvolution(index: bank, seed: 8)
-    let result = try engine.birth(after: prior, killed: [first.id], rounds: 5, sparseChoices: 0).search
+    let result = try engine.birth(after: prior, killed: [first.id], rounds: 5).search
     let previous = Set(prior.population.map(\.lines))
     #expect(result.study == .flowVariants)
     #expect(result.steps.count == 6)
@@ -186,12 +159,12 @@ struct PopulationFitnessRegressionTests {
     var prior = PopulationSearch(seed: 1, study: .styles, steps: [[a, b]])
     prior.lineage = .init(slot: 1, anchors: [a], eligibleIDs: [a.id, b.id], migrated: false, sparseChoices: 0)
     var engine = PortraitEvolution(index: bank, seed: 11)
-    let migrant = try engine.birth(after: prior, killed: [a.id, b.id], rounds: 1, sparseChoices: 0).search
+    let migrant = try engine.birth(after: prior, killed: [a.id, b.id], rounds: 1).search
     let lineage = try #require(migrant.lineage)
     #expect(lineage.migrated)
     #expect(lineage.anchors.contains(a))
     #expect(lineage.eligibleIDs == [migrant.members[0].id])
-    let next = try engine.birth(after: migrant, killed: [migrant.members[0].id, a.id], rounds: 0, sparseChoices: 0)
+    let next = try engine.birth(after: migrant, killed: [migrant.members[0].id, a.id], rounds: 0)
     #expect(next.breeders == [b.id])
     #expect(next.search.members[1].anchorIDs == [a.id])
   }

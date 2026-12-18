@@ -20,26 +20,11 @@ extension PopulationArtist {
   /// Generated from the same linked implementations as the Studio picker.
   /// Reject incomplete registrations before packaging a release.
   package static func guide() throws -> String {
-    guard Set(allCases).count == allCases.count, Set(catalog.map(\.title)).count == catalog.count else {
-      throw GuideError.duplicate
-    }
+    try StudioArtists.validateComponents()
     var sections = [
-      "# Portrait Studio artist guide",
-      "A study selects a set of artists. They share one analyzed crop. A drawing may combine strokes from several artists.",
-      "Facial detail and Feature lines require usable face regions. Other studies work on the whole selected crop."
+      "A study combines mark sources on one analyzed crop. Facial detail and Feature lines require usable face regions."
     ]
     for artist in catalog {
-      if case .derived(let source, _) = artist.renderer {
-        let upstream = catalog.prefix { $0 != artist }
-        guard upstream.contains(source), Set(artist.studies).isSubset(of: source.studies) else {
-          throw GuideError.incomplete(artist.id)
-        }
-      }
-      guard !artist.studies.isEmpty, artist.limit > 0,
-        [artist.id, artist.title, artist.method, artist.requirements].allSatisfy({
-          !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.contains("\n")
-        }), PopulationRegion.allCases.allSatisfy({ (0...1).contains(artist.fraction(in: $0)) })
-      else { throw GuideError.incomplete(artist.id) }
       sections.append("""
         ## \(artist.title)
 
@@ -53,15 +38,5 @@ extension PopulationArtist {
         """)
     }
     return sections.joined(separator: "\n\n") + "\n"
-  }
-
-  private enum GuideError: LocalizedError {
-    case duplicate, incomplete(String)
-    var errorDescription: String? {
-      switch self {
-      case .duplicate: "Duplicate artist identifier or title."
-      case .incomplete(let id): "Incomplete registration for artist \(id)."
-      }
-    }
   }
 }

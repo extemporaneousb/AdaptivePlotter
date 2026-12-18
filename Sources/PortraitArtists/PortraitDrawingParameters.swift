@@ -17,14 +17,6 @@ package struct PortraitDrawingParameters: Codable, Hashable, Sendable {
     return result
   }
 
-  package static func preset(_ preset: PortraitVectorPreset) -> Self {
-    switch preset {
-    case .fine: Self(detail: 0.85, smoothness: 0.25, minimumLine: 0.008)
-    case .balanced: Self()
-    case .broadMarker: Self(detail: 0.15, tone: 0.85, smoothness: 0.8, minimumLine: 0.025)
-    }
-  }
-
   private static func clamp(_ value: Double, to range: ClosedRange<Double>, fallback: Double) -> Double {
     value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
   }
@@ -83,35 +75,5 @@ extension PortraitVectorOptions {
     result.minimumContourLength = height * parameters.minimumLine
     result.simplificationTolerance = height * (0.001 + (1 - parameters.detail) * 0.004)
     return result.bounded
-  }
-
-  /// Materialize the renderer's authored values before an explicit native edit.
-  /// This leaves historical archives untouched and excludes material floors.
-  package func nativeOptions(rasterHeight: Int) -> Self {
-    var result = resolved(rasterHeight: max(2, rasterHeight))
-    result.drawingParameters = nil
-    return result
-  }
-
-  package static func nativeDefaults(for style: PortraitStyle) -> Self {
-    style == .flowEdges
-      ? Self(minimumContourLength: 6, simplificationTolerance: 0.25,
-          hatchSpacing: 8, tonalStrength: 1, smoothing: 1.5, sketchThreshold: 0.012)
-      : Self()
-  }
-}
-
-extension PortraitVectorPreset {
-  package func nativeOptions(for style: PortraitStyle) -> PortraitVectorOptions {
-    guard style == .flowEdges else { return options }
-    switch self {
-    case .fine:
-      return PortraitVectorOptions(minimumContourLength: 4, simplificationTolerance: 0.2,
-        hatchSpacing: 6, tonalStrength: 1, smoothing: 1, sketchThreshold: 0.008)
-    case .balanced: return .nativeDefaults(for: style)
-    case .broadMarker:
-      return PortraitVectorOptions(minimumContourLength: 10, simplificationTolerance: 0.3,
-        hatchSpacing: 12, tonalStrength: 0.8, smoothing: 2, sketchThreshold: 0.018)
-    }
   }
 }

@@ -16,7 +16,7 @@ extension PortraitAuthoringModel {
   func keepAudition(_ ids: [UUID], admission: CorpusAdmission? = nil) async {
     let state = population
     guard !ids.isEmpty, acceptsChanges, !isBusy, !needsRecovery, !state.playing,
-      let store, stage == .explore, let record = state.current, let sheet = state.sheet, !state.isReviewOnly,
+      let store = populationStore, let record = state.current, let sheet = state.sheet, !state.isReviewOnly,
       record.summary.photo == currentPhotoRef, record.summary.previous == nil,
       record.search.study == .audition, state.unconfirmedPanel == ids else { return }
     let exposure = populationExposure(for: state.gallery.panel, sheet: sheet,
@@ -24,13 +24,12 @@ extension PortraitAuthoringModel {
       conditions: ["surface": "Style auditions", "mode": "approve only unjudged survivors"], admission: admission)
     let events = ids.map { PopulationDecision(.parent, [$0]) }
     let opening = state.openRevision
-    await perform("Keeping selected drawings…", replayAfterPartialCommit: true) {
+    await perform("Keeping selected drawings…") {
       let next = try await store.keepPanel(events, in: record)
       if state.selectedID == next.round { state.review = next }
       for event in events { await exposure?.record(event) }
-      await state.refreshTraining(from: store, photo: self.currentPhotoRef)
       for event in events {
-        await PopulationTrace.shared.vote(event, round: next.round, fit: state.training)
+        await PopulationTrace.shared.vote(event, round: next.round)
       }
     }
     if error == nil, state.selectedID == record.summary.id, opening == state.openRevision {

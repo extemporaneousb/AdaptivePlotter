@@ -2,7 +2,7 @@ import DrawingLibrary
 import Foundation
 import PortraitCore
 @testable import PortraitArtists
-import PortraitLibrary
+@testable import PortraitLibrary
 @testable import PortraitStudioUI
 import Testing
 
@@ -80,27 +80,26 @@ struct PortraitPopulationTests {
     }
   }
 
-  @Test("Votes are correctable, skips are neutral and relative choices are trainable")
+  @Test("Roster corrections distinguish judgments, skips and direct rejections")
   func learning() throws {
     var engine = PortraitEvolution(index: try fixture(), seed: 42)
     let members = try engine.start(study: .styles).members
     var review = PopulationReview(round: UUID(), members: members)
     let pair = Array(review.offered.prefix(2))
     try review.apply(.init(.skip, pair))
-    #expect(try review.observations().isEmpty)
+    #expect(review.preferences.isEmpty)
     try review.apply(.init(.preferFirst, pair))
     #expect(review.labels == [pair[0]: .parent])
-    let preference = try PortraitPreference(review.observations())
-    #expect(preference.count == 1)
-    #expect(preference.selectionScore(members[0].metrics) > preference.selectionScore(members[1].metrics))
+    #expect(review.preferences.count == 1 && review.preferences.first?.winner == pair[0])
+    #expect(review.killed.isEmpty && review.judged == Set(pair))
     try review.apply(.init(.reject, [pair[1]]))
-    #expect(try review.observations().count == 2)
+    #expect(review.killed == [pair[1]])
     try review.apply(.init(.clear, [pair[0]]))
-    #expect(try review.observations().count == 1)
+    #expect(review.preferences.isEmpty && review.killed == [pair[1]])
     try review.apply(.init(.neither, pair))
     #expect(review.labels.values.allSatisfy { $0 == .reject })
     try review.apply(.init(.both, pair))
-    #expect(try review.observations().count == 2)
+    #expect(review.preferences.isEmpty)
     #expect(review.killed == Set(pair))
     try review.apply(.init(.preferFirst, pair))
     var restored = try JSONDecoder().decode(PopulationReview.self, from: JSONEncoder().encode(review))
@@ -115,11 +114,11 @@ struct PortraitPopulationTests {
   @MainActor func crossSession() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Seed photo")
     let photo = try #require(model.currentPhotoRef)
-    let store = try #require(model.store)
+    let store = try #require(model.populationStore)
     let options = PortraitAnalysisOptions(cropToFace: false, removeBackground: false,
       manualRegion: .init(x: 0.02, y: 0.03, width: 0.89, height: 0.94))
     model.population.options = options
@@ -127,20 +126,20 @@ struct PortraitPopulationTests {
     try #require(model.error == nil, "Generation failed \(model.error ?? "")")
     let initial = try #require(model.population.current)
     #expect(initial.review.events.isEmpty)
-    #expect(model.document?.rounds.isEmpty == true)
+    #expect(model.population.rounds == [initial.summary])
     #expect(try await store.library.drawings(in: .photo(photo)).entries.isEmpty)
     let offered = initial.review.offered
     await model.judgePopulation(.both, targets: Array(offered.prefix(2)))
     await model.judgePopulation(.reject, targets: [offered[2]])
-    #expect(try await store.populationPreference().count == 3)
+    #expect(try await store.currentReview(in: initial).judged == Set(offered.prefix(3)))
     try await store.library.updatePhotoMetadata(photo, patch: .init(excluded: true))
-    #expect(try await store.populationPreference().count == 0)
+    #expect(try await store.currentReview(in: initial).judged == Set(offered.prefix(3)))
     try await store.library.updatePhotoMetadata(photo, patch: .init(excluded: false))
     model.population.fixedRounds = 1
-    model.population.usePreference = true
     await model.generatePopulation(evolving: true, seed: 312)
     let child = try #require(model.population.current)
-    #expect(child.search.preference?.count == 3)
+    #expect(try LegacyPopulationScores(child.search).absent)
+    #expect(child.search.steps.count == 2 && child.search.lineage?.sparseChoices == 0)
     #expect(child.summary.previous == initial.summary.id)
     #expect(child.poolDigest == initial.poolDigest)
     #expect(child.decisionIDs.count == 2)
@@ -150,7 +149,7 @@ struct PortraitPopulationTests {
     #expect(try await store.library.drawing(ref).program.strokes.count == child.search.members[1].lines.count)
     #expect(await model.savePopulationMember(id) == ref)
     #expect(await model.shutdown())
-    let reopened = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let reopened = PortraitAuthoringModel(directory: directory)
     await reopened.open()
     #expect(reopened.population.rounds.count == 2)
     try #require(await reopened.openPopulation(child.summary.id, photo: photo), "Restore failed \(reopened.error ?? "")")
@@ -176,14 +175,14 @@ extension PortraitPopulationTests {
   @MainActor func playback() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Playback")
     let state = model.population
     state.options = .init(cropToFace: false, removeBackground: false)
     await model.generatePopulation(seed: 47)
     let start = try #require(state.current)
-    let store = try #require(model.store)
+    let store = try #require(model.populationStore)
     state.seconds = 0
     model.startEvolution()
     await state.clock?.value
@@ -203,7 +202,6 @@ extension PortraitPopulationTests {
     #expect(state.canContinue && !state.playing && state.runStep == 1)
 
     state.seconds = 1
-    state.usePreference = true
     model.startEvolution { _ in try await Task.sleep(for: .seconds(60)) }
     let deadline = ContinuousClock.now.advanced(by: .seconds(20))
     while state.playing && state.runStep == 1 && ContinuousClock.now < deadline {
@@ -226,10 +224,10 @@ extension PortraitPopulationTests {
     #expect(second.search.lineage?.eligibleIDs.count == start.search.members.count + 2)
     #expect(second.review.events.isEmpty)
     #expect(state.canContinue && !state.playing && state.runStep == 2)
-    #expect(try await store.populationPreference().count == 0)
+    #expect(try await store.reviewedPairs(for: start.summary.photo).isEmpty)
 
     let photo = start.summary.photo
-    #expect(try await store.populationHistory().summaries.count == 3)
+    #expect(try await store.populationHistory(for: photo).summaries.count == 3)
     #expect(try await store.library.drawingCountsByPhoto([photo])[photo] == 0)
     #expect(try await store.library.drawings(in: .photo(photo)).entries.isEmpty)
 
@@ -248,7 +246,7 @@ extension PortraitPopulationTests {
     })
     #expect(!(third.summary.breeders ?? []).contains(killed))
     #expect(third.review.events.isEmpty)
-    #expect(try await store.populationPreference().count == 1)
+    #expect(try await store.currentReview(in: second).killed == [killed])
     await model.judgePopulation(.clear, targets: [killed])
     #expect(state.review?.labels[killed] == nil)
     #expect(state.current?.search.lineage?.slot == 2)
@@ -260,13 +258,13 @@ extension PortraitPopulationTests {
   @MainActor func restoredPlayback() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Three slots")
     model.population.options = .init(cropToFace: false, removeBackground: false)
     await model.generatePopulation(seed: 47)
     let source = try #require(model.population.current)
-    let store = try #require(model.store)
+    let store = try #require(model.populationStore)
     let fixture = try await threeMemberHistory(source, store: store)
     model.population.remember(fixture.summary)
     try #require(await model.openPopulation(fixture.summary.id, photo: fixture.summary.photo))
@@ -281,10 +279,10 @@ extension PortraitPopulationTests {
     #expect(first.search.lineage?.slot == 0)
     #expect(first.review.events.isEmpty)
     #expect(await model.savePopulationMember(savedID) == saved)
-    #expect(try await store.populationPreference().count == 0)
+    #expect(try await store.reviewedPairs(for: photo).isEmpty)
     #expect(await model.shutdown())
 
-    let reopened = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let reopened = PortraitAuthoringModel(directory: directory)
     await reopened.open()
     try #require(await reopened.openPopulation(first.summary.id, photo: first.summary.photo))
     #expect(reopened.population.members == first.search.members)
@@ -313,8 +311,8 @@ extension PortraitPopulationTests {
       if slot == 1 { #expect(await reopened.savePopulationMember(savedID) == saved) }
       previous = next
     }
-    let restoredStore = try #require(reopened.store)
-    #expect(try await restoredStore.populationPreference().count == 0)
+    let restoredStore = try #require(reopened.populationStore)
+    #expect(try await restoredStore.reviewedPairs(for: photo).isEmpty)
     #expect(try await restoredStore.library.drawingCountsByPhoto([photo])[photo] == 1)
     #expect(try await restoredStore.library.drawings(in: .photo(photo)).entries.map(\.reference) == [saved])
     #expect(await reopened.shutdown())
@@ -324,7 +322,7 @@ extension PortraitPopulationTests {
   @MainActor func loneSurvivorComparison() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    var model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    var model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Survivor")
     model.population.options = .init(cropToFace: false, removeBackground: false)
@@ -354,7 +352,7 @@ extension PortraitPopulationTests {
     await model.judgePopulation(.reject, targets: [child.search.members[0].id])
     #expect(model.population.selectedID == child.summary.id)
     #expect(await model.shutdown())
-    model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    model = PortraitAuthoringModel(directory: directory)
     await model.open()
     try #require(await model.openPopulation(child.summary.id, photo: child.summary.photo))
     model.population.seconds = 0
@@ -377,8 +375,8 @@ extension PortraitPopulationTests {
     await model.judgePopulation(.preferFirst, targets: [anchor.id, next.search.members[1].id])
     #expect(model.population.review?.events.last?.targets == [anchor.id, next.search.members[1].id])
     #expect(model.population.review?.events.last?.vote == .preferFirst)
-    let store = try #require(model.store)
-    #expect(try await store.populationPreference().count == initial.search.members.count + 1)
+    let store = try #require(model.populationStore)
+    #expect(try await store.reviewedPairs(for: initial.summary.photo) == [Set([anchor.id, next.search.members[1].id])])
     #expect(await model.shutdown())
   }
 
@@ -386,13 +384,13 @@ extension PortraitPopulationTests {
   @MainActor func migration() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Migration")
     model.population.options = .init(cropToFace: false, removeBackground: false)
     await model.generatePopulation(seed: 47)
     let source = try #require(model.population.current)
-    let store = try #require(model.store)
+    let store = try #require(model.populationStore)
     let fixture = try await threeMemberHistory(source, store: store, rejectingAll: true)
     model.population.remember(fixture.summary)
     try #require(await model.openPopulation(fixture.summary.id, photo: fixture.summary.photo))
@@ -412,7 +410,7 @@ extension PortraitPopulationTests {
     #expect(Array(first.search.members.dropFirst()) == Array(fixture.search.members.dropFirst()))
     #expect(first.search.lineage?.eligibleIDs == [first.search.members[0].id])
     #expect(first.review.events.isEmpty)
-    #expect(try await store.populationPreference().count == 3)
+    #expect(try await store.currentReview(in: fixture).killed == Set(fixture.review.offered))
 
     await model.judgePopulation(.reject, targets: [first.search.members[0].id])
     let migrant = try #require(model.population.current)
@@ -424,7 +422,7 @@ extension PortraitPopulationTests {
     #expect(migrant.search.members[2] == first.search.members[2])
     #expect(migrant.review.events.isEmpty)
     #expect(!model.population.playing)
-    #expect(try await store.populationPreference().count == 4)
+    #expect(try await store.currentReview(in: first).killed.contains(first.search.members[0].id))
     model.startEvolution()
     await model.population.clock?.value
     let next = try #require(model.population.current)
@@ -433,7 +431,7 @@ extension PortraitPopulationTests {
     #expect(next.summary.breeders == [migrant.search.members[1].id])
     #expect(next.search.members[2].lines.count > 1)
     #expect(next.review.events.isEmpty)
-    #expect(try await store.populationPreference().count == 4)
+    #expect(try await store.currentReview(in: first).killed.contains(first.search.members[0].id))
     #expect(await model.shutdown())
   }
 
@@ -441,13 +439,13 @@ extension PortraitPopulationTests {
   @MainActor func sharedReserveHistory() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Shared roster")
     model.population.options = .init(cropToFace: false, removeBackground: false)
     await model.generatePopulation(seed: 47)
     let source = try #require(model.population.current)
-    let store = try #require(model.store)
+    let store = try #require(model.populationStore)
     let members = Array(source.search.members.prefix(3))
     var reserve = (0..<65).map { ordinal in
       let template = members[ordinal % members.count]
@@ -502,7 +500,7 @@ extension PortraitPopulationTests {
       let reserveBlocks: [ExchangeDigest]
     }
     let manifest = try JSONDecoder().decode(Manifest.self, from: secondRow.payload)
-    let badBlock = try FlowPortfolioStore.populationAsset(Block(ordinal: 1, members: Array(reserve.prefix(32))))
+    let badBlock = try StudioPopulationStore.populationAsset(Block(ordinal: 1, members: Array(reserve.prefix(32))))
     let badDigests = [badBlock.descriptor.asset.object] + Array(manifest.reserveBlocks.dropFirst())
     let badManifest = Manifest(summary: manifest.summary, pool: manifest.pool, search: manifest.search,
       decisionIDs: manifest.decisionIDs, reserveBlocks: badDigests)
@@ -511,7 +509,12 @@ extension PortraitPopulationTests {
       assets: [manifest.pool, manifest.search] + badDigests)
     try await store.library.commitRecords([badRow], assets: [badBlock])
     await #expect(throws: PopulationError.self) { try await store.population(second.summary) }
-    try await store.library.commitRecords([secondRow])
+    // Updating the projection too bypasses its digest guard, so the
+    // underlying block ordinal must independently reject these bytes.
+    try await store.library.commitRecords([StudioPopulationStore.summaryRow(badRow)])
+    await #expect(throws: PopulationError.self) { try await store.population(second.summary) }
+    try await store.library.commitRecords([secondRow, StudioPopulationStore.summaryRow(secondRow)])
+    #expect(try await store.population(second.summary).search.reserve == reserve)
 
     var duplicate = reserve
     duplicate[64] = duplicate[0]
@@ -520,7 +523,7 @@ extension PortraitPopulationTests {
     await #expect(throws: PopulationError.self) { try await store.population(invalid.summary) }
     #expect(await model.shutdown())
 
-    let reopened = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let reopened = PortraitAuthoringModel(directory: directory)
     await reopened.open()
     try #require(await reopened.openPopulation(second.summary.id, photo: second.summary.photo))
     #expect(reopened.population.current?.search.lineage?.reserve == reserve)
@@ -529,21 +532,22 @@ extension PortraitPopulationTests {
     #expect(await reopened.shutdown())
   }
 
-  @MainActor private func threeMemberHistory(_ source: PopulationRecord, store: FlowPortfolioStore,
+  @MainActor private func threeMemberHistory(_ source: PopulationRecord, store: StudioPopulationStore,
     rejectingAll: Bool = false) async throws -> PopulationRecord {
     let members = Array(source.search.members.prefix(3))
     let id = UUID()
     let summary = PopulationSummary(id: id, photo: source.summary.photo, title: "Three-slot history",
       previous: source.summary.id, createdAt: Date(), options: source.summary.options,
       depth: source.summary.depth + 1, root: source.summary.root, memberCount: members.count)
-    var review = PopulationReview(round: id, members: members)
-    if rejectingAll {
-      for member in members { try review.apply(.init(.reject, [member.id])) }
-    }
     let search = PopulationSearch(seed: source.search.seed, study: source.search.study, steps: [members])
-    let record = PopulationRecord(summary: summary, pool: source.pool, index: source.index,
-      poolDigest: source.poolDigest, search: search, decisionIDs: [], review: review)
+    var record = PopulationRecord(summary: summary, pool: source.pool, index: source.index,
+      poolDigest: source.poolDigest, search: search, decisionIDs: [], review: .init(round: id, members: members))
     try await store.publishPopulation(record, newPool: nil)
+    if rejectingAll {
+      for member in members {
+        record.review = try await store.recordDecision(.init(.reject, [member.id]), in: record)
+      }
+    }
     return record
   }
 
@@ -555,12 +559,12 @@ extension PortraitPopulationTests {
     let a = panel[0].id, b = panel[1].id, c = panel[2].id
     try review.apply(.init(.reject, [a]))
     try review.apply(.init(.preferFirst, [a, b]))
-    #expect(try review.observations().count == 1)
+    #expect(review.preferences.count == 1)
     try review.apply(.init(.preferFirst, [a, c]))
-    #expect(try review.observations().count == 2)
+    #expect(review.preferences.count == 2)
     try review.apply(.init(.preferFirst, [b, a]))
-    #expect(try review.observations().count == 2)
+    #expect(review.preferences.count == 2)
     try review.apply(.init(.clear, [a]))
-    #expect(try review.observations().isEmpty)
+    #expect(review.preferences.isEmpty)
   }
 }

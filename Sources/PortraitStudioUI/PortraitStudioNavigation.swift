@@ -1,5 +1,4 @@
 import SwiftUI
-import PortraitArtists
 import PortraitCore
 
 /// Standalone destinations deliberately do not rename the shared Plotter route.
@@ -57,21 +56,13 @@ package struct PortraitStudioHeader: View {
 }
 
 package struct PortraitStudioFileActions {
-  package struct Archive: Identifiable {
-    public let id: UUID
-    let title: String
-    let open: () -> Void
-    package init(id: UUID, title: String, open: @escaping () -> Void) {
-      self.id = id; self.title = title; self.open = open
-    }
-  }
-  let archive: [Archive]
+  let openArchive: (() -> Void)?
   package var canImport: Bool
   package var canExport: Bool
   package var importPhotos: (Bool) -> Void
   package var export: () -> Void
-  package init(canImport: Bool, canExport: Bool, archive: [Archive] = [], importPhotos: @escaping (Bool) -> Void, export: @escaping () -> Void) {
-    self.archive = archive
+  package init(canImport: Bool, canExport: Bool, openArchive: (() -> Void)? = nil, importPhotos: @escaping (Bool) -> Void, export: @escaping () -> Void) {
+    self.openArchive = openArchive
     self.canImport = canImport; self.canExport = canExport; self.importPhotos = importPhotos; self.export = export
   }
 }
@@ -91,33 +82,10 @@ package struct PortraitStudioFileCommands: Commands {
         .disabled(actions?.canImport != true)
       Button("Import Photo Set…") { actions?.importPhotos(true) }.keyboardShortcut("i", modifiers: [.command, .shift])
         .disabled(actions?.canImport != true)
-      if let archive = actions?.archive, !archive.isEmpty {
-        Menu("Flow archive") {
-          ForEach(archive) { item in Button(item.title, action: item.open) }
-        }
-      }
+      Button("Flow archive…") { actions?.openArchive?() }
+        .disabled(actions?.openArchive == nil || actions?.canImport != true)
       Divider()
       Button("Export Drawing…") { actions?.export() }.disabled(actions?.canExport != true)
     }
-  }
-}
-
-/// Returning to an archived candidate cannot revive an earlier Save & open request.
-@MainActor
-package struct FlowArchiveSelection {
-  private let intent: UInt64
-  private let candidate: UUID
-  private let prune: UUID?
-  private let photo: PhotoRef?
-  private let options: PortraitAnalysisOptions
-  package init?(model: PortraitAuthoringModel) {
-    guard model.canSendToPlotter, let candidate = model.candidate else { return nil }
-    intent = model.generationIntentRevision; self.candidate = candidate.id
-    prune = model.prune?.id; photo = model.currentPhotoRef; options = model.committedAnalysisOptions
-  }
-  package func isCurrent(in model: PortraitAuthoringModel) -> Bool {
-    model.generationIntentRevision == intent && model.candidate?.id == candidate
-      && model.prune?.id == prune && model.currentPhotoRef == photo
-      && model.committedAnalysisOptions == options && model.canSendToPlotter
   }
 }

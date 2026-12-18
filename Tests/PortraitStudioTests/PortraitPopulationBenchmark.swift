@@ -14,7 +14,7 @@ import Testing
     let path = try #require(ProcessInfo.processInfo.environment["PORTRAIT_POPULATION_IMAGE"])
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: try Data(contentsOf: URL(fileURLWithPath: path)), title: "Benchmark")
     let photo = try #require(model.currentPhotoRef)
@@ -39,7 +39,6 @@ import Testing
     report("restore")
     try #require(loaded && members == model.population.members)
     model.population.fixedRounds = 3
-    model.population.usePreference = true
     t = clock.now
     await model.generatePopulation(evolving: true, seed: 1337)
     report("evolve + 3 automatic rounds")

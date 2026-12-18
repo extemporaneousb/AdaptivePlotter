@@ -13,8 +13,8 @@ struct PortraitHandoffTests {
     defer { fixture.stores.remove() }
     let app = fixture.application
     do {
-      let candidate = try portraitPersistenceCandidate(seed: 410)
-      #expect(await app.projectDrawing(try drawingTestValue(program: candidate.program)) == nil)
+      let sourceProgram = try portraitPersistenceProgram()
+      #expect(await app.projectDrawing(try drawingTestValue(program: sourceProgram)) == nil)
       if drawBorder { try await fixture.submit(.setDrawBorder(true)) }
       let fittedScale = app.drawingDraftSnapshot.uniformScale
       try await fixture.submit(.setUniformScale(floor(fittedScale * 70) / 100))
@@ -30,7 +30,7 @@ struct PortraitHandoffTests {
       #expect(app.drawingDraftSnapshot.artworkPlan?.contentHash == plan)
       #expect(app.drawingDraftSnapshot.plan?.contentHash == executionPlan)
       #expect(app.drawingDraftSnapshot.drawBorder == drawBorder)
-      #expect(app.receivedDrawings.projectedDrawing?.executionReference(for: candidate.program)?.candidateID == retained.reference?.digest.description)
+      #expect(app.receivedDrawings.projectedDrawing?.executionReference(for: sourceProgram)?.candidateID == retained.reference?.digest.description)
       await app.shutdown()
     } catch { await app.shutdown(); throw error }
   }

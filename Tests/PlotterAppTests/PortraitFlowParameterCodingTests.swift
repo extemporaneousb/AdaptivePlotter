@@ -43,26 +43,21 @@ struct PortraitFlowParameterCodingTests {
     }
   }
 
-  @Test("An exact candidate retains active and dormant support controls across archive coding")
-  func candidateRoundTrip() throws {
+  @Test("Flow vector option coding preserves active and dormant support controls")
+  func supportRoundTrip() throws {
     let raster = portraitTestRaster()
     var options = PortraitVectorOptions.flowDefaults
     options.flowSupport = 0.35
     options.flowStructureSupport = 0.4
     options.flowSupportScale = 0.7
     options.flowSeedIrregularity = 0.8
-    let recipe = PortraitStyleRecipe(id: "support-archive", title: "Supported Flow", seed: 42,
-      style: .flowEdges, vectorOptions: options, analysisOptions: .init())
     let program = try PortraitVectorizer.program(from: raster, pose: .front, style: .flowEdges,
       strokeStyle: portraitTestStyle(), vectorOptions: options)
-    let candidate = try PortraitCandidate(sourceData: Data("local-fixture".utf8), sourcePixelExtent: nil,
-      raster: raster, recipe: recipe, program: program, photoID: UUID(), captureSessionID: UUID(), pose: .front)
-    let bytes = try PortraitCandidateCoding.encoder().encode(candidate)
-    let restored = try JSONDecoder().decode(PortraitCandidate.self, from: bytes)
-    try restored.validateIntegrity()
-    #expect(restored.id == candidate.id)
-    #expect(restored.recipe == recipe)
-    #expect(restored.program == program)
+    let bytes = try PortraitCandidateCoding.encoder().encode(options)
+    let restored = try JSONDecoder().decode(PortraitVectorOptions.self, from: bytes)
+    #expect(restored == options)
+    #expect(try PortraitVectorizer.program(from: raster, pose: .front, style: .flowEdges,
+      strokeStyle: portraitTestStyle(), vectorOptions: restored) == program)
     #expect(try PortraitCandidateCoding.encoder().encode(restored) == bytes)
     options.flowSupport = nil; options.flowStructureSupport = nil
     let dormant = try JSONDecoder().decode(PortraitVectorOptions.self,

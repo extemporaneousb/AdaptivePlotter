@@ -152,19 +152,13 @@ struct PopulationDiversityTests {
     } catch PopulationError.noVariation {}
   }
 
-  @Test("A trained comparative utility owns survival scoring rather than a bounded correction")
-  func learnedScoring() throws {
-    let preferred = PopulationMetrics(family: .flow, salience: 0, coverage: 0, featureCoverage: 0,
-      faceInk: 0, crowding: 0, ink: 1, lifts: 1, shares: [:])
-    let proxyWinner = PopulationMetrics(family: .flow, salience: 1, coverage: 1, featureCoverage: 1,
-      faceInk: 0, crowding: 0, ink: 1, lifts: 1, shares: [:])
-    let learned = try PortraitPreference([.init(positive: ["coverage": 0], negative: ["coverage": 1])])
-    #expect(preferred.score < proxyWinner.score)
-    #expect(learned.isTrained)
-    #expect(learned.selectionScore(preferred) > learned.selectionScore(proxyWinner))
-    let empty = try PortraitPreference([])
-    #expect(!empty.isTrained)
-    #expect(empty.selectionScore(proxyWinner) == proxyWinner.score)
+  @Test("Fixed scores match the frozen proxy for every candidate in slate order")
+  func fixedScoring() throws {
+    let index = try fixture()
+    var engine = PortraitEvolution(index: index, seed: 809)
+    let members = try engine.start(study: .styles).members
+    let scores = try PopulationScorer.fixed.scores(members, index: index)
+    #expect(scores == members.map(\.metrics.score))
   }
 
   @Test("A crop entirely in one cheek still varies selected geometry")
@@ -185,11 +179,10 @@ struct PopulationDiversityTests {
 }
 
 extension PopulationDiversityTests {
-  @Test("Scored survival follows learned utility and preserves the exact human reference")
+  @Test("Scored survival follows the fixed proxy and preserves the exact human reference")
   func scoredSurvival() throws {
     let index = try fixture()
-    let preference = try PortraitPreference([.init(negative: ["coverage": 1])])
-    var engine = PortraitEvolution(index: index, seed: 809, preference: preference)
+    var engine = PortraitEvolution(index: index, seed: 809)
     let panel = try engine.start(study: .styles, rounds: 2)
     let parent = try #require(panel.members.first { $0.lines.count >= 10 })
     let slot = panel.members.count - 1
@@ -205,7 +198,7 @@ extension PopulationDiversityTests {
     for (previous, step) in zip(evolved.steps, evolved.steps.dropFirst()) {
       for i in step.indices where i != slot { #expect(step[i] == panel.members[i]) }
       let before = previous[slot], member = step[slot]
-      #expect(preference.selectionScore(member.metrics) >= preference.selectionScore(before.metrics))
+      #expect(member.metrics.score >= before.metrics.score)
       #expect(anchors.isSubset(of: genes(member.lines, in: index)))
       assertHealthy(member, roots: [parent], in: index)
     }
@@ -265,10 +258,9 @@ extension PopulationDiversityTests {
     #expect(search.steps.map { $0[slot].lines } == repeatSearch.steps.map { $0[slot].lines })
   }
 
-  @Test("Repeated negative-coverage selection stays within fixed root bounds", arguments: [false, true])
+  @Test("Repeated scored and unscored selection stays within fixed root bounds", arguments: [false, true])
   func repeatedSlot(multiple: Bool) throws {
     let index = try fixture()
-    let preference = try PortraitPreference([.init(negative: ["coverage": 1, "features": 1, "lifts": 1])])
     var initialEngine = PortraitEvolution(index: index, seed: 73)
     var panel = try initialEngine.start(study: .styles).members
     let roots = Array(panel.filter { $0.lines.count >= 8 }.prefix(multiple ? 2 : 1))
@@ -276,7 +268,7 @@ extension PopulationDiversityTests {
     var selected = roots
     var successful = 0
     for tick in 0..<100 {
-      var engine = PortraitEvolution(index: index, seed: UInt64(1000 + tick), preference: preference)
+      var engine = PortraitEvolution(index: index, seed: UInt64(1000 + tick))
       let slot = tick % panel.count
       let before = panel
       do {
@@ -332,8 +324,7 @@ extension PopulationDiversityTests {
   @Test("Scored founders keep independent named family lineages")
   func founderDiversity() throws {
     let index = try fixture()
-    let preference = try PortraitPreference([.init(negative: ["coverage": 1, "lifts": 1])])
-    var engine = PortraitEvolution(index: index, seed: 97, preference: preference)
+    var engine = PortraitEvolution(index: index, seed: 97)
     let result = try engine.start(study: .styles, rounds: 5)
     let founders = result.steps[0]
     #expect(Set(result.members.map(\.lines)).count == founders.count)
@@ -402,9 +393,9 @@ extension PopulationDiversityTests {
     let c = member(101, .sketch), d = member(125, .flow)
     let roster = [a, b, c, d], match = Set([a.id, b.id])
     for seed in 0..<8 {
-      let next = PopulationComparison.pair(from: roster, excluding: [], preference: nil, seed: UInt64(seed), seekMatch: true)
+      let next = PopulationComparison.pair(from: roster, excluding: [], seed: UInt64(seed), seekMatch: true)
       #expect(Set(next.map(\.id)) == match)
-      let fallback = PopulationComparison.pair(from: roster, excluding: [match], preference: nil, seed: UInt64(seed), seekMatch: true)
+      let fallback = PopulationComparison.pair(from: roster, excluding: [match], seed: UInt64(seed), seekMatch: true)
       #expect(fallback.count == 2)
       #expect(Set(fallback.map(\.id)) != match)
     }
@@ -417,7 +408,7 @@ extension PopulationDiversityTests {
     var exposure = Set<UUID>()
     var directions = Set<Bool>()
     for seed in 0..<28 {
-      let pair = PopulationComparison.pair(from: members, excluding: seen, preference: nil, seed: UInt64(seed))
+      let pair = PopulationComparison.pair(from: members, excluding: seen, seed: UInt64(seed))
       #expect(pair.count == 2)
       guard pair.count == 2 else { return }
       #expect(pair[0].lines != pair[1].lines)
@@ -429,9 +420,9 @@ extension PopulationDiversityTests {
     }
     #expect(exposure == Set(members.map(\.id)))
     #expect(directions.count == 2)
-    #expect(PopulationComparison.pair(from: members, excluding: seen, preference: nil, seed: 100).isEmpty)
+    #expect(PopulationComparison.pair(from: members, excluding: seen, seed: 100).isEmpty)
     let newer = members + [comparisonMember(100)]
-    #expect(PopulationComparison.pair(from: newer, excluding: seen, preference: nil, seed: 100).contains { $0.lines == [100] })
+    #expect(PopulationComparison.pair(from: newer, excluding: seen, seed: 100).contains { $0.lines == [100] })
   }
 
   @Test("A/B aliases of the same ink cannot repeat an answered question")
@@ -439,25 +430,23 @@ extension PopulationDiversityTests {
     let a = comparisonMember(0), b = comparisonMember(1)
     let alias = PopulationMember(id: UUID(), name: "Same ink", lines: a.lines, parents: [a.id], metrics: a.metrics)
     let seen: Set<Set<UUID>> = [Set([alias.id, b.id])]
-    #expect(PopulationComparison.pair(from: [a, b, alias], excluding: seen, preference: nil, seed: 73).isEmpty)
-    #expect(PopulationComparison.pair(from: [a, alias], excluding: [], preference: nil, seed: 73).isEmpty)
+    #expect(PopulationComparison.pair(from: [a, b, alias], excluding: seen, seed: 73).isEmpty)
+    #expect(PopulationComparison.pair(from: [a, alias], excluding: [], seed: 73).isEmpty)
   }
 
-  @Test("A/B sampler is reproducible, favors uncertain utility, and explores diversity")
+  @Test("A/B sampler is reproducible and explores distinct ordered displays")
   func comparisonInformation() throws {
     let members = [comparisonMember(0, coverage: 0, contrast: 0),
       comparisonMember(1, coverage: 0.02, contrast: 1), comparisonMember(2, coverage: 10, contrast: 0.5)]
-    let preference = try PortraitPreference([.init(positive: ["coverage": 1])])
-    var close = 0, explored = 0
+    var displays = Set<[UUID]>()
     for seed in 0..<50 {
-      let first = PopulationComparison.pair(from: members, excluding: [], preference: preference, seed: UInt64(seed))
-      let repeated = PopulationComparison.pair(from: members, excluding: [], preference: preference, seed: UInt64(seed))
+      let first = PopulationComparison.pair(from: members, excluding: [], seed: UInt64(seed))
+      let repeated = PopulationComparison.pair(from: members, excluding: [], seed: UInt64(seed))
       #expect(first.map(\.id) == repeated.map(\.id))
-      if Set(first.map(\.id)) == Set(members.prefix(2).map(\.id)) { close += 1 }
-      else { explored += 1 }
+      #expect(first.count == 2)
+      displays.insert(first.map(\.id))
     }
-    #expect(close > 30)
-    #expect(explored > 0)
+    #expect(displays.count >= 2)
   }
 
   @Test("A/B selection spans a large growing roster with bounded candidate sampling")
@@ -466,7 +455,7 @@ extension PopulationDiversityTests {
     var seen = Set<Set<UUID>>()
     var exposure = Set<UUID>()
     for seed in 0..<20 {
-      let pair = PopulationComparison.pair(from: members, excluding: seen, preference: nil, seed: UInt64(seed))
+      let pair = PopulationComparison.pair(from: members, excluding: seen, seed: UInt64(seed))
       #expect(pair.count == 2)
       #expect(Set(pair.map(\.id)).count == 2)
       seen.insert(Set(pair.map(\.id)))

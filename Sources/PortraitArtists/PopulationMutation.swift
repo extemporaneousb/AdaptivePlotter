@@ -71,7 +71,7 @@ extension PortraitEvolution {
   }
 
   mutating func proposals(sources: [PopulationMember], anchors: [PopulationMember],
-    excluded: Set<[Int]>, limit: Int) throws -> [PopulationMember] {
+    excluded: Set<[Int]>, limit: Int, attempts: Int? = nil) throws -> [PopulationMember] {
     guard !sources.isEmpty, !anchors.isEmpty else { return [] }
     let supports = anchors.map { support(for: $0) }
     // Archive order can differ from mating order. Use the closest contributing
@@ -88,12 +88,12 @@ extension PortraitEvolution {
     func gene(_ id: Int) -> Int { index.lines[id].mark.continuationOf == nil ? id : (index.alternatives[id] ?? id) }
     let genes = sources.map { Set($0.lines.map(gene)) }
     let supplied = sources.flatMap(\.lines)
-    let countDirection = preference?.countDirection ?? 0
     var result = [PopulationMember]()
-    let budget = max(32, limit * 8)
+    let budget = attempts ?? max(32, limit * 8)
     for attempt in 0..<budget {
       try Task.checkCancellation()
       guard result.count < limit else { break }
+      draws.attempted += 1
       let a = attempt % sources.count
       let b = sources.count > 1 ? (a + 1 + random.pick(sources.count - 1)) % sources.count : a
       let rootIndex = boundsForSource[a], root = anchors[rootIndex]
@@ -138,11 +138,7 @@ extension PortraitEvolution {
       // Recombining the same fixed root with a selected descendant can
       // escape a local low-count basin without moving the structural baseline.
       // Retain real source attribution for every shared or continued path.
-      // Unbiased proposals used to begin with a deletion on every birth.
-      // Offer a larger patch in the learned direction, then keep exploring.
-      // Five is coprime to the two/three-source and spatial-cut cycles.
-      let directed = countDirection != 0 && attempt % 5 == 1
-      let mode = directed ? (countDirection > 0 ? 2 : 0) : attempt % 6
+      let mode = attempt % 6
       if !crossing, mode == 4 {
         origins = Dictionary(uniqueKeysWithValues: root.lines.map { id in
           let owner = sources.first { member in
@@ -155,8 +151,7 @@ extension PortraitEvolution {
       let lost = Array(Set(selected).subtracting(origins.keys)).sorted()
       let donor = support.nearby.filter { origins[$0] == nil }
       let free = origins.keys.sorted().filter { !protected($0) }
-      let changes = directed ? max(2, min(32, root.lines.count / 10))
-        : 1 + random.pick(min(4, max(1, root.lines.count / 8)))
+      let changes = 1 + random.pick(min(4, max(1, root.lines.count / 8)))
       func cluster(_ candidates: [Int], around center: Int) -> [Int] {
         let anchor = index.lines[center]
         return candidates.filter { id in
@@ -182,13 +177,6 @@ extension PortraitEvolution {
       if (mode == 2 || mode == 3), !donor.isEmpty {
         var patch = cluster(donor, around: donor[random.pick(donor.count)])
         random.shuffle(&patch)
-        if directed {
-          // Draw multiple local patches from the frozen bank. Existing marks
-          // retain priority and the original root still caps total geometry.
-          var nearby = donor
-          random.shuffle(&nearby)
-          patch = nearby
-        }
         additions = Array(patch.prefix(changes))
         if mode == 3 {
           // A replacement explicitly clears only the same local patch. All
@@ -204,7 +192,7 @@ extension PortraitEvolution {
       var ids = index.compatible(retained + origins.keys.filter { !retainedSet.contains($0) }.sorted())
       let bounds = support.structure
       guard ids.count <= bounds.maximum,
-        ids.reduce(0, { $0 + index.lines[$1].length }) <= bounds.ink * 1.25 else { continue }
+        ids.reduce(0, { $0 + index.lines[$1].length }) <= bounds.ink * 1.25 else { draws.invalid += 1; continue }
       if !retains(ids, root: bounds) {
         let retainedSet = Set(ids)
         let missing = root.lines.filter { !retainedSet.contains($0) }
@@ -238,8 +226,9 @@ extension PortraitEvolution {
           }
         }
       }
-      guard retains(ids, root: bounds), !excluded.contains(ids), !sources.contains(where: { $0.lines == ids }),
-        !result.contains(where: { $0.lines == ids }) else { continue }
+      guard retains(ids, root: bounds) else { draws.invalid += 1; continue }
+      guard !excluded.contains(ids), !sources.contains(where: { $0.lines == ids }),
+        !result.contains(where: { $0.lines == ids }) else { draws.duplicates += 1; continue }
       let childGenes = Set(ids.map(gene))
       if requireCross && (onlyA.isDisjoint(with: childGenes) || onlyB.isDisjoint(with: childGenes)) { continue }
       // A shared stroke restored through a second source is not evidence of

@@ -54,60 +54,25 @@ package struct PortraitAnalysisOptions: Codable, Hashable, Sendable {
 
 /// Invoked on a worker task only after capture/import or an analysis option
 /// changes. No continuous Vision requests run on either camera's preview path.
-package struct PortraitRenderRequest: Sendable {
-  package let data: Data
-  package let pose: PortraitPose
-  package let style: PortraitStyle
-  package let options: PortraitAnalysisOptions
-  package let cachedRaster: PortraitRaster?
-  package let strokeStyle: PlotterModel.StrokeStyle
-  package var vectorOptions = PortraitVectorOptions()
-  package var sourcePixelExtent: PortraitSourceCropExtent? = nil
+struct PortraitRenderRequest: Sendable {
+  let data: Data
+  let pose: PortraitPose
+  let style: PortraitStyle
+  let options: PortraitAnalysisOptions
+  var cachedRaster: PortraitRaster? = nil
+  let strokeStyle: PlotterModel.StrokeStyle
+  var vectorOptions = PortraitVectorOptions()
+  var sourcePixelExtent: PortraitSourceCropExtent? = nil
   /// Ephemeral worker preparation; never part of a saved photo or candidate.
-  package var flowWorkspace: PortraitFlowRenderer.Workspace? = nil
-  package var preparedSource: PortraitSourcePreparation? = nil
-  package var requestedSize: Size2<MachineSpace>? = nil
-  package var target: DrawingTarget? = nil
-  package var inputReference: SourceLink<ImageInputRef> = .none
-  package var nominalPenWidthMM: Double? = nil
-  package var capture: ArtistCapture? = nil
-  package var budget: ArtistBudget = .standard
-
-  package init(
-    data: Data,
-    pose: PortraitPose,
-    style: PortraitStyle,
-    options: PortraitAnalysisOptions,
-    cachedRaster: PortraitRaster? = nil,
-    strokeStyle: PlotterModel.StrokeStyle,
-    vectorOptions: PortraitVectorOptions = PortraitVectorOptions(),
-    sourcePixelExtent: PortraitSourceCropExtent? = nil,
-    flowWorkspace: PortraitFlowRenderer.Workspace? = nil,
-    preparedSource: PortraitSourcePreparation? = nil,
-    requestedSize: Size2<MachineSpace>? = nil,
-    target: DrawingTarget? = nil,
-    inputReference: SourceLink<ImageInputRef> = .none,
-    nominalPenWidthMM: Double? = nil,
-    capture: ArtistCapture? = nil,
-    budget: ArtistBudget = .standard
-  ) {
-    self.data = data
-    self.pose = pose
-    self.style = style
-    self.options = options
-    self.cachedRaster = cachedRaster
-    self.strokeStyle = strokeStyle
-    self.vectorOptions = vectorOptions
-    self.sourcePixelExtent = sourcePixelExtent
-    self.flowWorkspace = flowWorkspace
-    self.preparedSource = preparedSource
-    self.requestedSize = requestedSize
-    self.target = target
-    self.inputReference = inputReference
-    self.nominalPenWidthMM = nominalPenWidthMM
-    self.capture = capture
-    self.budget = budget
-  }
+  var flowWorkspace: PortraitFlowRenderer.Workspace? = nil
+  var preparedSource: PortraitSourcePreparation? = nil
+  var requestedSize: Size2<MachineSpace>? = nil
+  var target: DrawingTarget? = nil
+  var inputReference: SourceLink<ImageInputRef> = .none
+  var nominalPenWidthMM: Double? = nil
+  var capture: ArtistCapture? = nil
+  var budget: ArtistBudget = .standard
+  var attempt: ArtistAttempt = .replay
 }
 
 package struct PortraitRenderResult: Sendable {
@@ -118,8 +83,8 @@ package struct PortraitRenderResult: Sendable {
   package var flowWorkspace: PortraitFlowRenderer.Workspace? = nil
   package var preparedSource: PortraitSourcePreparation? = nil
   package var timings: PortraitRenderTimings? = nil
-  package var drawingInput: FrozenImageInputRecord? = nil
-  package var artistProvenance: ArtistProvenance? = nil
+  var artistProvenance: ArtistProvenance?
+  var artistUse: ArtistCapture.Use?
 
   package init(
     raster: PortraitRaster,
@@ -163,15 +128,6 @@ package struct PortraitPreparedRenderFailure: Error, LocalizedError {
   }
 }
 
-package protocol PortraitRendering: Sendable {
-  func render(_ request: PortraitRenderRequest) async throws -> PortraitRenderResult
-}
-
-package enum PortraitPhotoInput: Sendable {
-  case frame(StampedFrame)
-  case file(URL)
-}
-
 package struct PortraitAcquiredPhoto: Sendable {
   package let data: Data
   package var sourcePixelExtent: PortraitSourceCropExtent? = nil
@@ -183,10 +139,10 @@ package struct PortraitAcquiredPhoto: Sendable {
 }
 
 package protocol PortraitPhotoAcquiring: Sendable {
-  func acquire(_ input: PortraitPhotoInput) async throws -> PortraitAcquiredPhoto
+  func acquire(_ frame: StampedFrame) async throws -> PortraitAcquiredPhoto
 }
 
-package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring {
+package struct PortraitImageAnalyzer: PortraitPhotoAcquiring {
   let artistHost: ArtistHost
 
   package init(artistHost: ArtistHost = .shared) { self.artistHost = artistHost }
@@ -202,37 +158,25 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
     return max(raster.width, raster.height) == analysisMaximumDimension(for: style)
   }
 
-  package func acquire(_ input: PortraitPhotoInput) async throws -> PortraitAcquiredPhoto {
+  package func acquire(_ frame: StampedFrame) async throws -> PortraitAcquiredPhoto {
     try Task.checkCancellation()
-    let image: CGImage
-    let sourcePixelExtent: PortraitSourceCropExtent
-    switch input {
-    case .frame(let frame):
-      guard let captured = FrameImageFactory.image(from: frame) else {
-        throw PortraitDrawingError.unreadableImage
-      }
-      sourcePixelExtent = try PortraitSourceCropExtent(
-        widthPixels: Double(captured.width), heightPixels: Double(captured.height))
-      image = try Self.scaledImage(captured, maximumDimension: 1200)
-    case .file(let url):
-      let accessed = url.startAccessingSecurityScopedResource()
-      defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-      let data = try Data(contentsOf: url)
-      try Task.checkCancellation()
-      let decoded = try Self.decodedImage(from: data)
-      image = decoded.image
-      sourcePixelExtent = decoded.sourcePixelExtent
+    guard let captured = FrameImageFactory.image(from: frame) else {
+      throw PortraitDrawingError.unreadableImage
     }
+    let sourcePixelExtent = try PortraitSourceCropExtent(
+      widthPixels: Double(captured.width), heightPixels: Double(captured.height))
+    let image = try Self.scaledImage(captured, maximumDimension: 1200)
     try Task.checkCancellation()
     let data = try Self.encodedImage(image)
     try Task.checkCancellation()
     return PortraitAcquiredPhoto(data: data, sourcePixelExtent: sourcePixelExtent)
   }
 
-  package func render(_ request: PortraitRenderRequest) async throws -> PortraitRenderResult {
+  func render(_ request: PortraitRenderRequest) async throws -> PortraitRenderResult {
     try Task.checkCancellation()
     let clock = ContinuousClock()
     var started = clock.now
+    DrawingWorkDiagnostics.record("nativeRenderRequests")
     var timings = PortraitRenderTimings()
     let cached = request.cachedRaster.flatMap {
       Self.cachedRasterIsCompatible($0, with: request.style) ? $0 : nil
@@ -291,7 +235,7 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
       }
       let result = try await artistHost.draw(PortraitVectorArtist(raster: raster, layers: flowLayers),
         request: .init(input: input, requestedSize: request.requestedSize, target: request.target,
-          settings: settings, identity: identity, budget: request.budget, capture: request.capture))
+          settings: settings, identity: identity, attempt: request.attempt, budget: request.budget, capture: request.capture))
       let program = try result.requireProgram()
       timings.vectorMS = Self.milliseconds(started.duration(to: clock.now))
       let transformSummary: String?
@@ -308,6 +252,7 @@ package struct PortraitImageAnalyzer: PortraitRendering, PortraitPhotoAcquiring 
       var rendered = PortraitRenderResult(raster: raster, program: program, transformationSummary: transformSummary,
         warpManifest: warpManifest, flowWorkspace: workspace, preparedSource: prepared, timings: timings)
       rendered.artistProvenance = result.provenance
+      rendered.artistUse = result.use
       return rendered
     } catch is CancellationError { throw CancellationError() }
     catch {

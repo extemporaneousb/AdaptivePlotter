@@ -52,10 +52,9 @@ struct PortraitGeometryTests {
   @Test("bounded acquisition preserves source metric across normalized PNG rounding")
   func acquisitionMetric() async throws {
     let source = try image(width: 901, height: 1600)
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("ds01-source-\(UUID()).png")
-    defer { try? FileManager.default.removeItem(at: url) }
-    try source.write(to: url)
-    let photo = try await PortraitImageAnalyzer().acquire(.file(url))
+    let decoded = try PortraitImageAnalyzer.decodedImage(from: source)
+    let photo = try PortraitAcquiredPhoto(data: PortraitImageAnalyzer.encodedImage(decoded.image),
+      sourcePixelExtent: decoded.sourcePixelExtent)
     let normalized = try PortraitImageAnalyzer.image(from: photo.data)
     #expect(max(normalized.width, normalized.height) <= 1200)
     #expect(photo.sourcePixelExtent == (try PortraitSourceCropExtent(widthPixels: 901, heightPixels: 1600)))

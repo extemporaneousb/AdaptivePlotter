@@ -105,8 +105,3 @@ private func assertStudioProportions(program: DrawingProgram, plan: ExecutionPla
     }
   }
 }
-
-private func assertStudioCandidate(_ actual: PortraitCandidate?, equals expected: PortraitCandidate) throws {
-  let candidate = try #require(actual)
-  #expect(try studioJourneyBytes(candidate) == studioJourneyBytes(expected))
-}

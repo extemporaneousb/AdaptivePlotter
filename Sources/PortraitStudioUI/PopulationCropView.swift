@@ -44,15 +44,12 @@ package enum PopulationCrop: Hashable {
     return region
   }
 
-  /// Newest population choices first, then this photo's Flow history across
-  /// authoring aliases. Repeated generations at identical framing share a row.
-  package static func history(photo: PhotoRef, document: FlowPortfolioSnapshot?,
-    previous: [PortraitAnalysisOptions]) -> [PortraitAnalysisOptions] {
-    let sources = document?.sources.filter { $0.photo == photo } ?? []
-    let ids = Set(sources.map(\.id))
-    let rounds = document?.rounds.reversed().compactMap { ids.contains($0.sourceID) ? $0.analysisOptions : nil } ?? []
+  /// Only the selected Photo's generations and its explicit crop are eligible.
+  package static func history(photo: PhotoRef, generations: [PopulationSummary],
+    committed: PortraitAnalysisOptions?) -> [PortraitAnalysisOptions] {
+    let previous = generations.filter { $0.photo == photo }.map(\.options)
     var seen: [PopulationCrop: Set<Bool>] = [:]
-    return (previous + rounds + sources.reversed().compactMap(\.authoringOptions)).filter {
+    return (previous + [committed].compactMap { $0 }).filter {
       seen[Self($0), default: []].insert($0.removeBackground).inserted
     }
   }
@@ -152,16 +149,14 @@ final class PopulationCropPreview {
 struct PopulationCropView: View {
   let model: PortraitAuthoringModel
   @Binding var options: PortraitAnalysisOptions
-  let previous: [PortraitAnalysisOptions]
   @State private var preview: PopulationCropPreview
   @State private var showingHistory = false
   @State private var attempt = 0
 
   init(model: PortraitAuthoringModel, options: Binding<PortraitAnalysisOptions>,
-    previous: [PortraitAnalysisOptions], preview: PopulationCropPreview? = nil) {
+    preview: PopulationCropPreview? = nil) {
     self.model = model
     _options = options
-    self.previous = previous
     _preview = State(initialValue: preview ?? PopulationCropPreview())
   }
 
@@ -270,7 +265,8 @@ struct PopulationCropView: View {
   }
 
   private func cropHistory(_ frame: CropFrame) -> some View {
-    let history = PopulationCrop.history(photo: frame.photo, document: model.document, previous: previous)
+    let history = PopulationCrop.history(photo: frame.photo, generations: model.population.rounds,
+      committed: model.loadedPhoto?.options)
     return VStack(alignment: .leading, spacing: 8) {
       Text("Previous crops").font(.headline)
       if history.isEmpty {

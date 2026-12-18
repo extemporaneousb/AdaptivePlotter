@@ -5,6 +5,27 @@ import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 
+/// Only a publication error crosses into the autosave retry queue. The
+/// renderer must never run inference or assign another birth ID on retry.
+struct PendingPopulationPublication: Error {
+  let failure: any Error
+  let sheet: PopulationSheet
+  let asset: DrawingLibraryClosureAsset?
+  let store: StudioPopulationStore
+  let corpus: PortraitCorpusCapture?
+  let ranking: StudioRankingPolicy?
+  let parent: PopulationRecord?
+
+  func retry() async throws -> PopulationSheet {
+    try await store.publishPopulation(sheet.record, newPool: asset, using: ranking, parent: parent)
+    let latest = try await store.population(sheet.record.summary)
+    let recovered = try PopulationSheet(latest, useRetainedGeometry: true)
+    await PopulationTrace.shared.birth(latest)
+    await corpus?.finish()
+    return recovered
+  }
+}
+
 /// One analyzed crop. Studies with identical sources share an index. Branches
 /// with different sources reuse the closest bank, never the wrong line IDs.
 struct PopulationCropCache {
@@ -36,40 +57,38 @@ extension PortraitAuthoringRenderer {
   }
 
   func population(photo: PhotoRef, data: Data, options: PortraitAnalysisOptions,
-    study: PopulationStudy, rounds requestedRounds: Int?, learn: Bool, parent: PopulationRecord?, store: FlowPortfolioStore,
+    study: PopulationStudy, rounds requestedRounds: Int, parent: PopulationRecord?, store: StudioPopulationStore,
     seed: UInt64, width: Double, automatic: Bool = false, visibleIDs: [UUID]? = nil,
     retainedCrop: PortraitRaster? = nil, inference: SwiftSketchInference = .shared,
-    id: UUID = UUID(), corpus: PortraitCorpusCapture? = nil
+    id: UUID = UUID(), corpus: PortraitCorpusCapture? = nil, ranking: PopulationRanking? = nil
   ) async throws -> PopulationSheet {
     do {
       let output = try await makePopulation(photo: photo, data: data, options: options, study: study,
-        rounds: requestedRounds, learn: learn, parent: parent, store: store, seed: seed, width: width,
+        rounds: requestedRounds, parent: parent, store: store, seed: seed, width: width,
         automatic: automatic, visibleIDs: visibleIDs, retainedCrop: retainedCrop, inference: inference,
-        id: id, capture: corpus?.sink)
+        id: id, corpus: corpus, ranking: ranking)
       await corpus?.finish()
       return output
-    } catch {
+    } catch let pending as PendingPopulationPublication { throw pending }
+    catch {
       await corpus?.finish(rejecting: error)
       throw error
     }
   }
 
   private func makePopulation(photo: PhotoRef, data: Data, options: PortraitAnalysisOptions,
-    study: PopulationStudy, rounds requestedRounds: Int?, learn: Bool, parent: PopulationRecord?,
-    store: FlowPortfolioStore, seed: UInt64, width: Double, automatic: Bool, visibleIDs: [UUID]?,
-    retainedCrop: PortraitRaster?, inference: SwiftSketchInference, id: UUID, capture: ArtistCapture?
+    study: PopulationStudy, rounds requestedRounds: Int, parent: PopulationRecord?,
+    store: StudioPopulationStore, seed: UInt64, width: Double, automatic: Bool, visibleIDs: [UUID]?,
+    retainedCrop: PortraitRaster?, inference: SwiftSketchInference, id: UUID, corpus: PortraitCorpusCapture?,
+    ranking: PopulationRanking?
   ) async throws -> PopulationSheet {
     try Task.checkCancellation()
-    let migration = parent.map { record in
-      let killed = record.review.killed
-      return record.search.population.allSatisfy { killed.contains($0.id) }
-    } ?? false
+    let capture = corpus?.sink
     let coldStart = parent == nil && (study.paired || study == .audition)
-    let preference = learn && (requestedRounds != 0 || migration) && !coldStart
-      ? try await store.populationTraining(for: photo).fit : nil
-    let rounds = coldStart ? 0 : requestedRounds ?? preference?.recommendedRounds ?? 0
+    let rounds = coldStart ? 0 : requestedRounds
+    var active = ranking, fallback: String?
     let pool: PortraitLinePool, index: PopulationIndex, digest: ExchangeDigest
-    var search: PopulationSearch
+    let search: PopulationSearch
     var selected: [UUID] = []
     let depth = (parent?.summary.depth ?? -1) + 1
     var newPool: DrawingLibraryClosureAsset?
@@ -80,10 +99,35 @@ extension PortraitAuthoringRenderer {
       index = parent.index
       digest = parent.poolDigest
       guard !pool.isHistorical, pool.fieldWidth == width else { throw PopulationError.archived }
-      var engine = PortraitEvolution(index: index, seed: seed, preference: preference)
-      (search, selected) = try engine.birth(after: parent.search, killed: parent.review.killed,
-        rounds: rounds, sparseChoices: parent.review.sparseChoices(in: parent.search), visibleIDs: visibleIDs)
-      if migration { search.breederPreference = preference }
+      var engine = PortraitEvolution(index: index, seed: seed)
+      if let ranking {
+        do {
+          try await ranking.service.validate(ranking.policy, in: parent, style: ranking.style)
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+          if PortraitAuthoringModel.isOwnershipFailure(error) { throw error }
+          active = nil
+          fallback = error.localizedDescription
+        }
+      }
+      let result: (search: PopulationSearch, breeders: [UUID])
+      if let candidate = active {
+        do {
+          result = try engine.birth(after: parent.search, killed: parent.review.killed,
+            rounds: rounds, visibleIDs: visibleIDs, scorer: .learned(candidate.policy.model))
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+          active = nil
+          fallback = error.localizedDescription
+          engine = PortraitEvolution(index: index, seed: seed)
+          result = try engine.birth(after: parent.search, killed: parent.review.killed,
+            rounds: rounds, visibleIDs: visibleIDs, scorer: .fixed)
+        }
+      } else {
+        result = try engine.birth(after: parent.search, killed: parent.review.killed,
+          rounds: rounds, visibleIDs: visibleIDs, scorer: fallback == nil ? nil : .fixed)
+      }
+      (search, selected) = result
     } else {
       let key = PopulationCropCache.Key(source: .init(data: data, sourcePixelExtent: nil), options: options)
       let crop = retainedCrop == nil && populationCache?.key == key ? populationCache : nil
@@ -108,27 +152,49 @@ extension PortraitAuthoringRenderer {
         pool = try await PortraitLinePool.prepare(raster: raster, width: width, study: study,
           extending: previous, source: data, inference: inference, capture: capture)
         index = try pool.indexed()
-        let asset = try FlowPortfolioStore.populationAsset(pool)
+        let asset = try StudioPopulationStore.populationAsset(pool)
         digest = asset.descriptor.asset.object
         newPool = asset
         if retainedCrop == nil { poolKey = key }
       }
-      var engine = PortraitEvolution(index: index, seed: seed, preference: preference)
+      var engine = PortraitEvolution(index: index, seed: seed)
       search = try engine.initialPopulation(study: study, rounds: rounds)
     }
     let title = depth == 0 ? study.title : "Birth \(depth)"
-    let policy = preference?.isTrained == true ? "Fitness + variety" : study == .audition ? "Style rotation" : "Random mates"
+    let policy = study == .audition ? "Style rotation" : "Random mates"
+    let control = rounds == 0 && fallback == nil ? "unscored/1" : "fixed/1"
     let summary = PopulationSummary(id: id, photo: photo, title: title, previous: parent?.summary.id,
       createdAt: Date(), options: options, depth: depth, root: parent?.summary.root,
       memberCount: search.members.count, createdCount: parent == nil ? search.population.count : 1,
       breeders: selected, automatic: automatic,
-      selectionModel: parent == nil ? nil : selected.isEmpty ? "Migration" : selected.count == 1 ? "Single survivor" : policy)
+      selectionModel: parent == nil ? nil : selected.isEmpty ? "Migration" : selected.count == 1 ? "Single survivor" : policy,
+      task: active?.policy.task, policy: active?.policy.policy ?? .hash(Data(control.utf8)))
     let record = PopulationRecord(summary: summary, pool: pool, index: index, poolDigest: digest, search: search,
       decisionIDs: parent?.review.events.map(\.id) ?? [],
       review: PopulationReview(round: id, search: search, previous: parent?.review))
-    let result = try PopulationSheet(record)
+    var result = try PopulationSheet(record)
     try Task.checkCancellation()
-    try await store.publishPopulation(record, newPool: newPool)
+    do { try await store.publishPopulation(record, newPool: newPool, using: active?.policy, parent: parent) }
+    catch let refusal as StudioRankingError { throw refusal }
+    catch let refused as StudioDecisionError { throw refused }
+    catch is CancellationError { throw CancellationError() }
+    catch {
+      throw PendingPopulationPublication(failure: error, sheet: result, asset: newPool, store: store,
+        corpus: corpus, ranking: active?.policy, parent: active == nil ? nil : parent)
+    }
+    if var active {
+      do {
+        active.policy = try await active.service.advance(active.policy, child: record)
+        result.nextRanking = active
+      } catch {
+        if PortraitAuthoringModel.isOwnershipFailure(error) {
+          throw PendingPopulationPublication(failure: error, sheet: result, asset: newPool, store: store,
+            corpus: corpus, ranking: active.policy, parent: parent)
+        }
+        fallback = error.localizedDescription
+      }
+    }
+    result.fallback = fallback
     await PopulationTrace.shared.birth(record)
     if let newPool, let poolKey, !Task.isCancelled {
       if populationCache?.key != poolKey || populationCache?.width != width {
@@ -140,7 +206,7 @@ extension PortraitAuthoringRenderer {
     return result
   }
 
-  func restore(_ summary: PopulationSummary, store: FlowPortfolioStore) async throws -> PopulationSheet {
+  func restore(_ summary: PopulationSummary, store: StudioPopulationStore) async throws -> PopulationSheet {
     try await PopulationSheet(store.population(summary), useRetainedGeometry: true)
   }
 }

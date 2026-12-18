@@ -18,7 +18,7 @@ import Testing
     let app = fixture.application
     await app.performApplicationStartup(.init(arguments: [AdaptivePlotterLaunchPolicy.simulatedArgument, "YES"]))
     do {
-      let drawing = try drawingTestValue(program: portraitPersistenceCandidate(seed: 413).program)
+      let drawing = try drawingTestValue(program: portraitPersistenceProgram())
       let retained = try await app.receivedDrawings.sketches.retain(drawing, reason: "test-handoff")
       let ref = try #require(retained.reference)
       let library = app.receivedDrawings.sketches.library
@@ -164,8 +164,8 @@ import Testing
       let client = DrawingDestinationClient(library: app.receivedDrawings.library, root: root)
       var selected: DrawingRef?
       var latestRequest: URL?
-      for seed: UInt64 in [413, 414] {
-        let drawing = try drawingTestValue(program: portraitPersistenceCandidate(seed: seed).program)
+      for _ in 0..<2 {
+        let drawing = try drawingTestValue(program: portraitPersistenceProgram())
         let ref = try await app.receivedDrawings.library.retain(drawing, reason: "reference-recovery").reference
         let delivery = try await client.enqueue(.prepare(ref), drawing: ref)
         let request = DrawingDestinationFiles.requestURL(root: root, client: delivery.client, delivery: delivery.id)
@@ -207,7 +207,7 @@ import Testing
     let root = library.directoryURL.appendingPathComponent("refusal-recovery")
     let window = DestinationWindowBindings()
     do {
-      let drawing = try drawingTestValue(program: portraitPersistenceCandidate(seed: 417).program)
+      let drawing = try drawingTestValue(program: portraitPersistenceProgram())
       let ref = try await library.retain(drawing, reason: "refusal-recovery").reference
       #expect(try await app.drawingDestination.handle(.prepare(ref)) == .referencePreview(ref))
       #expect(window.presentation.reveal(.unplaced(ref), application: app))

@@ -35,7 +35,7 @@ struct PhotoPreviewRegressionTests {
   func sourceArrival() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture, render: FlowAuthoringFixture.render)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(2), title: "Preview")
     let photo = try #require(model.currentPhotoRef)

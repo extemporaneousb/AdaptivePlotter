@@ -164,6 +164,7 @@ extension DrawingLibrary {
           ? try readPage(" AND s.created_at<CAST(? AS REAL)", [after.date], count: remaining) : []
         rows = tied + older
       } else { rows = try readPage("", [], count: limit + 1) }
+      DrawingLibraryDiagnostics.shared.trace("drawingPageRows", count: rows.count)
       let page = Array(rows.prefix(limit))
       let entries = try page.map { row -> DrawingLibraryEntry in
         guard let issuer=row[0].flatMap(UUID.init(uuidString:)), let revision=row[1].flatMap(UUID.init(uuidString:)), let digest=row[2],let program=row[3],let count=row[5].flatMap(Int.init),let points=row[6].flatMap(Int.init) else { throw DrawingLibraryError.invalidIdentity }
@@ -173,6 +174,7 @@ extension DrawingLibrary {
         return .init(reference:ref,title:metadata?.title,createdAt:row[4].flatMap(Double.init).map(Date.init(timeIntervalSince1970:)),programDigest:try ExchangeDigest(program),strokeCount:count,pointCount:points)
       }
       let next:DrawingLibraryCursor? = rows.count > limit ? .init(generation:generation,date:page.last![4]!,issuer:page.last![0]!,revision:page.last![1]!,scope:scope) : nil
+      DrawingLibraryDiagnostics.shared.trace("drawingPageEntries", count: entries.count)
       return .init(entries:entries,next:next)
     }
   }

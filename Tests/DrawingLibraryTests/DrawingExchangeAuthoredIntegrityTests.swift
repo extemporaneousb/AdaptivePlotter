@@ -3,6 +3,7 @@ import DrawingLibrary
 import PlotterModel
 import PortraitCore
 import Testing
+import os
 
 @Suite("Authored Drawing Exchange integrity", .serialized)
 struct DrawingExchangeAuthoredIntegrityTests {
@@ -322,9 +323,21 @@ struct DrawingExchangeAuthoredIntegrityTests {
     let style = try StrokeStyle(nominalLineWidth: 0.75, penProfileID: PenProfileID())
     let width: Double? = entry == .line ? nil : 0.35
     let tessellation = try CurveTessellationPolicy(maximumChordError: 0.2, maximumSegments: 512)
-    let production = try await CatalogDrawingProducer().produce(input: entry,
-      settings: .init(style: style, nominalPenWidthMM: width, tessellation: tessellation))
-    let reference = try await library.retain(production.drawing, reason: "test").reference
+    // Simulate a v2 external file. Only the DX verifier can attest this receipt.
+    let program = try DrawingProgramCatalog.program(for: entry, style: style, tessellation: tessellation)
+    struct Receipt: Encodable {
+      let profile = "adaptiveplotter.catalog-receipt/2"
+      let entry: String
+      let sourceIdentifier: String
+      let tessellation: CurveTessellationPolicy
+      let nominalPenWidthMillimeters: Double?
+    }
+    let bytes = try DrawingArtifactCoding.encoder().encode(Receipt(entry: entry.rawValue,
+      sourceIdentifier: program.source.sourceIdentifier, tessellation: tessellation, nominalPenWidthMillimeters: width))
+    let receipt = try DrawingProducerReceipt(id: "adaptiveplotter.catalog", version: "2", recordJSON: bytes)
+    let units = try DrawingUnits(nominalPenWidthMM: width)
+    let drawing = try Drawing(program: program, input: .none, parent: .none, producer: receipt, units: units)
+    let reference = try await library.retain(drawing, reason: "test").reference
     let zip = root.appendingPathComponent(entry.rawValue + ".zip")
     try await library.exportDrawing(reference, to: zip)
     await library.closeLibrary()
@@ -333,9 +346,13 @@ struct DrawingExchangeAuthoredIntegrityTests {
     #expect(try await writer.importDrawings(from: zip) == [reference])
     await writer.closeLibrary()
     let reader = DrawingLibrary(directoryURL: destination)
-    let retained = try await reader.drawing(reference)
-    #expect(retained.program == production.drawing.program)
-    #expect(retained.producer.originalJSON == production.drawing.producer.originalJSON)
+    let derivations = OSAllocatedUnfairLock(initialState: 0)
+    let retained = try await DrawingProgramCatalog.$observeDirectCompilation.withValue({
+      derivations.withLock { $0 += 1 }
+    }) { try await reader.drawing(reference) }
+    #expect(derivations.withLock { $0 } == 1)
+    #expect(retained.program == drawing.program)
+    #expect(retained.producer.originalJSON == drawing.producer.originalJSON)
     #expect(retained.capabilities.producerVerified)
     #expect(retained.units.nominalPenWidthMM == width)
     await reader.closeLibrary()

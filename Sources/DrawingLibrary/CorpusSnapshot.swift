@@ -246,7 +246,7 @@ public enum CorpusSnapshot {
   }
 }
 
-private final class CorpusReadDirectory {
+final class CorpusReadDirectory {
   private let fd: Int32
 
   init(_ url: URL) throws {
@@ -264,13 +264,13 @@ private final class CorpusReadDirectory {
     }
   }
 
-  func manifest() throws -> Data {
-    let reader = openat(fd, CorpusSnapshot.manifestName, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+  func manifest(name: String = CorpusSnapshot.manifestName, maximumBytes: Int = CorpusStorage.maximumStateBytes) throws -> Data {
+    let reader = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
     guard reader >= 0 else { throw CorpusError.invalid("Snapshot manifest is unavailable or linked.") }
     defer { Darwin.close(reader) }
     var info = stat()
     guard fstat(reader, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
-      (1...Int64(CorpusStorage.maximumStateBytes)).contains(info.st_size) else {
+      (1...Int64(maximumBytes)).contains(info.st_size) else {
       throw CorpusError.invalid("Manifest file type or size is invalid.")
     }
     let data = try FileHandle(fileDescriptor: reader, closeOnDealloc: false).read(upToCount: Int(info.st_size) + 1)
@@ -302,7 +302,7 @@ private final class CorpusReadDirectory {
   }
 }
 
-private struct CorpusPortableClosure {
+struct CorpusPortableClosure {
   private var parents: [String: String] = [:]
   private var unique = Set<String>()
 

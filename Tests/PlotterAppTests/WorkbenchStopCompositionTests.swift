@@ -56,15 +56,10 @@ struct WorkbenchStopCompositionTests {
       let raster = portraitTestRaster()
       let program = try PortraitVectorizer.program(from: raster, pose: .front,
         style: .contours, strokeStyle: application.drawingStrokeStyle)
-      let candidate = try PortraitCandidate(sourceData: portraitTestImage(),
-        sourcePixelExtent: .init(widthPixels: 60, heightPixels: 80), raster: raster,
-        recipe: .init(id: "stop-contours", title: "Stop fixture", seed: 0, style: .contours,
-          vectorOptions: .init(), analysisOptions: .init()),
-        program: program, photoID: UUID(), captureSessionID: UUID(), pose: .front)
 
-      let handoffFailure = await application.projectDrawing(try drawingTestValue(program: candidate.program))
+      let handoffFailure = await application.projectDrawing(try drawingTestValue(program: program))
       try #require(handoffFailure == nil)
-      #expect(studio.projectedDrawing?.program == candidate.program && studio.projectedDrawing?.reference != nil)
+      #expect(studio.projectedDrawing?.program == program && studio.projectedDrawing?.reference != nil)
       #expect(application.drawingDraftSnapshot.authoredProgram == program)
       let showProjection = application.plotterUIProjection(
         selectedItemID: application.testCurrentLearningPathItemID, manualDraft: ManualMotionDraft(),

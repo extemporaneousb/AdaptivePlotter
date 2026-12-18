@@ -23,9 +23,9 @@ struct SidebarCollapseTests {
     let yesterday = calendar.startOfDay(for: midnight.addingTimeInterval(-1))
     let entries = [entry(undated, nil), entry(first, midnight), entry(previous, midnight.addingTimeInterval(-1)),
       entry(next, midnight.addingTimeInterval(60))]
-    let tree = FlowExplorationTree(photos: entries, sources: [], groupByDate: true,
+    let tree = StudioPhotoTree(photos: entries, groupByDate: true,
       retainedDrawingCounts: [previous: 3], calendar: calendar)
-    var expansion = FlowExplorationExpansion()
+    var expansion = StudioPhotoExpansion()
     expansion.expandAll(in: tree)
     #expect(tree.rows(expanded: expansion.expanded).map(\.id) == [.day(midnight), .photo(next), .photo(first),
       .day(yesterday), .photo(previous), .retained(previous), .day(nil), .photo(undated)])
@@ -44,10 +44,10 @@ struct SidebarCollapseTests {
   func branchClosure() throws {
     let ref = photo(), other = photo()
     let date = Calendar.current.startOfDay(for: Date())
-    let tree = FlowExplorationTree(photos: [entry(ref, date), entry(other, nil)], sources: [],
+    let tree = StudioPhotoTree(photos: [entry(ref, date), entry(other, nil)],
       groupByDate: true, retainedDrawingCounts: [ref: 3, other: 2])
     #expect(tree.path(to: .retained(ref)) == [.day(date), .photo(ref), .retained(ref)])
-    var expansion = FlowExplorationExpansion()
+    var expansion = StudioPhotoExpansion()
     expansion.expandAll(in: tree)
     expansion.toggle(tree.roots[0], intent: 3)
     #expect(expansion.expanded == [.day(nil), .photo(other)])
@@ -67,9 +67,9 @@ struct SidebarCollapseTests {
   func selectionAndRegrouping() throws {
     let ref = photo(), other = photo()
     let entries = [entry(ref, nil), entry(other, nil)]
-    let grouped = FlowExplorationTree(photos: entries, sources: [], groupByDate: true,
+    let grouped = StudioPhotoTree(photos: entries, groupByDate: true,
       retainedDrawingCounts: [ref: 2])
-    var expansion = FlowExplorationExpansion()
+    var expansion = StudioPhotoExpansion()
     expansion.reveal(.photo(ref), in: grouped)
     #expect(expansion.expanded == [.day(nil)])
     let row = try #require(grouped.roots.first?.children.first { $0.id == .photo(ref) })
@@ -77,7 +77,7 @@ struct SidebarCollapseTests {
     #expect(!grouped.disclosures.contains(.photo(other)))
     expansion.toggle(row, intent: 3)
     #expect(expansion.expanded == [.day(nil), .photo(ref)])
-    let flat = FlowExplorationTree(photos: entries, sources: [], groupByDate: false,
+    let flat = StudioPhotoTree(photos: entries, groupByDate: false,
       retainedDrawingCounts: [ref: 2])
     expansion.reconcile(in: flat)
     #expect(expansion.expanded == [.photo(ref)])

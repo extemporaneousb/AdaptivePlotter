@@ -79,6 +79,10 @@ struct StudioCodexWorkflowTests {
     let drawing = try #require(sketches.selected)
     #expect(drawing.reference == pending && drawing.program == compiled.value.drawing.program)
     #expect(drawing.input == .none && drawing.units.intendedPhysicalFieldMM?.height == 43)
+    #expect(!browser.canCompareCodex(drawing))
+    await #expect(throws: (any Error).self) {
+      _ = try await StudioCodexProof.resolve(in: library, drawing: pending)
+    }
     let records = try await library.corpusHistory()
     let attempts = records.compactMap { record -> CorpusAttempt? in
       if case .attempt(let attempt) = record, attempt.provenance?.identity.artist == CodexStrokeProfile.producer { return attempt }
@@ -245,9 +249,9 @@ struct StudioCodexWorkflowTests {
     let photo = try PortraitDrawingImages.photo(data: original, issuer: UUID(), captureID: UUID(),
       capturedAt: nil, importedAt: .now)
     let style = PortraitAuthoringModel.defaultStrokeStyle
-    let produced = try await PortraitFlowDrawingProducer().produce(input: .init(data: original, photo: photo),
+    let produced = try await StudioArtists.flow.make().draw(input: .init(data: original, photo: photo),
       settings: .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false), strokeStyle: style))
-    let input = try #require(produced.artifacts.drawingInput)
+    let input = try #require(produced.pendingInput)
     _ = try await library.retain(produced.drawing, reason: "synthetic variant", closure: .init(input: input))
     let field = produced.drawing.program.fieldExtent
     let text = "FIELD \(field.width) \(field.height)\nSTROKE 0 0 \(field.width) \(field.height)\n"
@@ -297,9 +301,22 @@ struct StudioCodexWorkflowTests {
     await library.closeLibrary()
     let cold = DrawingLibrary(directoryURL: libraryURL)
     #expect(try await cold.drawing(savedRef).program == saved.program)
+    let approved = try await StudioCodexProof.resolve(in: cold, drawing: savedRef)
+    #expect(approved.input.reference == input.reference && approved.png == request.images.first)
+    #expect(approved.attempt == candidate.value.attempt && approved.context.requestedSize == nil)
+    let pair = try await StudioComparison.prepare(in: cold, codex: savedRef, epoch: UUID(), flowFirst: false)
+    #expect(pair.referencePNG == approved.png && pair.programs.first == saved.program)
+    let reopened = try await StudioComparison.replay(in: cold, presentation: pair.presentation)
+    #expect(reopened.images == pair.images && reopened.referencePNG == approved.png)
+    #expect(try await cold.drawings().entries.count == 2)
+    #expect(try await cold.corpusHistory().isEmpty)
     let fromCarrier = DrawingLibrary(directoryURL: root.appendingPathComponent("Receiver"))
     #expect(try await fromCarrier.importDrawings(from: portable) == [savedRef])
     let received = try await fromCarrier.drawing(savedRef)
+    // Import conveys the Drawing and digest, never another Library's local approval.
+    await #expect(throws: (any Error).self) {
+      _ = try await StudioComparison.prepare(in: fromCarrier, codex: savedRef, epoch: UUID(), flowFirst: true)
+    }
     let importedCrop = try await fromCarrier.input(input.reference)
     #expect(received.program == saved.program && received.input == .present(input.reference))
     #expect(importedCrop.reference == input.reference && importedCrop.photo.reference == photo.reference)
@@ -450,7 +467,7 @@ struct StudioCodexWorkflowTests {
     await library.closeLibrary()
   }
 
-  @Test("Matched Flow and Codex compare anonymized exact images with ordered, separately attributed judgments")
+  @Test("Local choice replays approved saved Codex after erasure while historical private v1 evidence remains strict")
   func matchedComparison() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -458,17 +475,14 @@ struct StudioCodexWorkflowTests {
     let original = FlowAuthoringFixture.image(1)
     let photo = try PortraitDrawingImages.photo(data: original, issuer: UUID(), captureID: UUID(),
       capturedAt: nil, importedAt: .now)
-    let native = try await PortraitFlowDrawingProducer().produce(input: .init(data: original, photo: photo),
+    let native = try await StudioArtists.flow.make().draw(input: .init(data: original, photo: photo),
       settings: .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false),
         strokeStyle: PortraitAuthoringModel.defaultStrokeStyle))
-    let input = try #require(native.artifacts.drawingInput)
+    let input = try #require(native.pendingInput)
     _ = try await library.retain(native.drawing, reason: "synthetic", closure: .init(input: input))
     let field = native.drawing.program.fieldExtent
     let source = "FIELD \(field.width) \(field.height)\nSTROKE 1 1 20 55 40 1\n"
-    let samples = [source, #"{"choice":"B","reason":"B has more legible contours."}"#,
-      #"{"choice":"abstain","reason":"The views are similarly legible."}"#,
-      #"{"choice":"A","choice":"B","reason":"Duplicate labels"}"#]
-    let transport = CodexWorkflowTransport(samples.map { Data($0.utf8) })
+    let transport = CodexWorkflowTransport([Data(source.utf8)])
     let sketches = PortraitSketchCollection(library: library)
     let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches, codexTransport: transport)
     var route = DrawingLibraryRoute()
@@ -483,6 +497,7 @@ struct StudioCodexWorkflowTests {
     draft.usePhoto = true
     draft.approval = true
     await browser.generateCodex(draft, correcting: false, route: navigation).value
+    let generated = try #require(draft.candidate)
     await browser.saveCodex(draft, route: navigation).value
     let saved = try #require(sketches.selected, Comment(rawValue: draft.message ?? "Agent candidate did not save"))
     let agentReference = try #require(saved.reference)
@@ -501,90 +516,57 @@ struct StudioCodexWorkflowTests {
       $0["provenance"] = provenance
     }
 
+    #expect(browser.canCompareCodex(saved))
+    browser.compareCodex(saved)
+    #expect(browser.comparisonDrawing == agentReference)
+    let approved = try await StudioCodexProof.resolve(in: library, drawing: agentReference)
+    let epoch = UUID()
+    let pair = try await StudioComparison.prepare(in: library, codex: agentReference, epoch: epoch, flowFirst: true)
+    #expect(pair.referencePNG == approved.png && pair.presentation.context == approved.context)
+    #expect(pair.presentation.candidates[1].priorPreview && pair.presentation.candidates[1].attempt == loneAttempt.id)
+    #expect(pair.presentation.context.requestedSize?.height == 48 && pair.presentation.context.target == nil)
+    #expect(pair.presentation.context.budget == StudioComparisonContext.limits)
+    #expect(pair.presentation.context.appearance == .unknown && pair.programs[1] == saved.program)
+    let replay = try await StudioComparison.replay(in: library, presentation: pair.presentation)
+    #expect(replay.images == pair.images && replay.programs == pair.programs)
+    #expect(try await library.drawings().entries.count == 2)
+    #expect(try await library.inputs(for: photo.reference).entries.count == 1)
+    #expect(try await library.corpusHistory().count == standalone.manifest.entries.count)
+    #expect(await transport.requests.count == 1)
+    browser.dismissComparison()
+    #expect(browser.comparisonDrawing == nil)
+    #expect(sketches.selected?.reference == agentReference)
 
-    var shown = [StudioAgentComparisonModel.Pair]()
-    for round in 0..<3 {
-      let task = try #require(browser.compareCodex(saved, route: navigation, flowFirst: round != 1))
-      await task.value
-      let model = try #require(browser.agentComparison)
-      let pair = try #require(model.pair, Comment(rawValue: model.failure ?? "No matched pair"))
-      #expect(pair.presentation.blind && pair.presentation.conditions["sides"]?.contains("may recognize") == true)
-      #expect(pair.drawings[round == 1 ? 0 : 1].reference == agentReference)
-      #expect(pair.drawings.allSatisfy { $0.input == .present(input.reference) && $0.program.fieldExtent == field })
-      #expect(pair.drawings.allSatisfy { $0.units.intendedPhysicalFieldMM?.height == 48 })
-      let nativeDrawing = pair.drawings[round == 1 ? 1 : 0]
-      let claim = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: nativeDrawing.producer.originalJSON)
-      #expect(claim.matched?.budget == pair.presentation.matched?.budget && claim.matched?.target == nil)
-      #expect(try pair.presentation.candidates.map { try #require($0.displayGeometry).render() } == pair.images)
-      await model.expose(pair.id)
-      #expect(model.exposed && model.judgeState == .unanswered && model.humanChoice == nil)
-      #expect(browser.hasPendingComparisonDecision)
-      if round == 0 {
-        try await mount(StudioAgentComparisonView(model: model, open: { _ in }, close: {}),
-          name: "StudioCodexComparison", labels: ["Blind comparison", "Prepared reference", "Prefer A", "Ask Codex to judge"])
-      }
-      await model.judge().value
-      #expect(await transport.requests.count == round + 1)
-      model.approveRemote = true
-      await model.judge().value
-      let historyBeforeAnswer = try await library.corpusHistory()
-      #expect(!historyBeforeAnswer.contains { Self.hasAgentAssessment($0, for: pair.id) })
-      let submitted = try #require(await transport.requests.last)
-      #expect(submitted.images == pair.images + [pair.referencePNG])
-      #expect(submitted.purpose == .assessment && !submitted.prompt.contains("Codex") && !submitted.prompt.contains("Flow"))
-      #expect(!submitted.prompt.contains(agentReference.revision.uuidString))
-      if round == 0 {
-        #expect(model.judgeState == .chosen(.b, "B has more legible contours."))
-        await model.answer(.a)
-        #expect(!browser.hasPendingComparisonDecision)
-      } else if round == 1 {
-        #expect(model.judgeState == .abstained("The views are similarly legible."))
-        await model.answer(.abstain)
-        #expect(!browser.hasPendingComparisonDecision)
-      } else if case .failed = model.judgeState {
-        #expect(model.humanChoice == nil)
-      } else { Issue.record("Malformed judge output was not recorded as a failure.") }
-      shown.append(pair)
-      await browser.stopCodexWork()
-    }
-    let records = try await library.corpusHistory()
-    let pair = try #require(shown.first)
-    let answers = records.compactMap { record -> CorpusAssessment? in
-      if case .assessment(let assessment) = record { return assessment }
-      return nil
-    }
-    #expect(answers.contains { $0.target == .comparison(pair.id) && $0.author == .human
-      && $0.answer == .selected(pair.presentation.candidates[0].id) })
-    #expect(answers.contains { $0.target == .comparison(pair.id) && $0.author == .agent(model: "Studio fixture",
-      revision: "fixture-1", rubric: StudioAgentComparisonModel.rubric)
-      && $0.answer == .selected(pair.presentation.candidates[1].id) && $0.agentRationale == "B has more legible contours." })
-    #expect(answers.contains { $0.target == .comparison(shown[1].id) && $0.answer == .abstained(reason: "The views are similarly legible.") })
-    #expect(answers.contains { $0.target == .comparison(shown[2].id) && $0.answer == .agentFailure(code: "malformedResponse") })
-    #expect(!answers.contains { $0.target == .comparison(shown[2].id) && $0.author == .human })
-    #expect(browser.corpusCaptureStatus.issue == nil)
+    let legacy = try await legacyPair(in: library, candidate: generated.value, saved: saved, linked: true)
+    let consent = try #require(try await library.corpusConsent())
+    try await library.retainCorpusAssessment(.init(id: UUID(), target: .comparison(legacy.id), author: .human,
+      answer: .selected(legacy.candidates[0].id)), consent: consent)
+    try await library.retainCorpusAssessment(.init(id: UUID(), target: .comparison(legacy.id),
+      author: .agent(model: "Studio fixture", revision: "fixture-1", rubric: "crop-and-line-economy/1"),
+      answer: .selected(legacy.candidates[1].id), agentRationale: "B has more legible contours."), consent: consent)
     let frozen = try await library.freezeCorpus(includedAsOf: Date().addingTimeInterval(1))
     let checked = try CorpusSnapshot.verify(directory: frozen.directory, expected: frozen.digest)
-    #expect(checked.records.contains { if case .comparison(let value) = $0 { return value.id == pair.id }; return false })
-    try rejectRepinned(snapshot: frozen.directory, root: root, name: "same-producer", id: pair.id, variant: "comparison") {
+    #expect(checked.records.contains { if case .comparison(let value) = $0 { return value.id == legacy.id }; return false })
+    try rejectRepinned(snapshot: frozen.directory, root: root, name: "same-producer", id: legacy.id, variant: "comparison") {
       var match = try #require($0["matched"] as? [String: Any])
       match["producers"] = ["adaptiveplotter.flow-native", "adaptiveplotter.flow-native"]
       $0["matched"] = match
     }
-    try rejectRepinned(snapshot: frozen.directory, root: root, name: "reversed-producer", id: pair.id, variant: "comparison") {
+    try rejectRepinned(snapshot: frozen.directory, root: root, name: "reversed-producer", id: legacy.id, variant: "comparison") {
       var match = try #require($0["matched"] as? [String: Any])
       match["producers"] = ["adaptiveplotter.codex-stroke", "adaptiveplotter.flow-native"]
       $0["matched"] = match
     }
-    try rejectRepinned(snapshot: frozen.directory, root: root, name: "wrong-match-budget", id: pair.id, variant: "comparison") {
+    try rejectRepinned(snapshot: frozen.directory, root: root, name: "wrong-match-budget", id: legacy.id, variant: "comparison") {
       var match = try #require($0["matched"] as? [String: Any])
       var budget = try #require(match["budget"] as? [String: Any])
       budget["maximumPoints"] = 20_001
       match["budget"] = budget
       $0["matched"] = match
     }
-    try rejectRepinned(snapshot: frozen.directory, root: root, name: "wrong-match-reference", id: pair.id, variant: "comparison") {
+    try rejectRepinned(snapshot: frozen.directory, root: root, name: "wrong-match-reference", id: legacy.id, variant: "comparison") {
       var match = try #require($0["matched"] as? [String: Any])
-      let replacement = try #require(pair.presentation.candidates.first?.preview)
+      let replacement = try #require(legacy.candidates.first?.preview)
       match["reference"] = try JSONSerialization.jsonObject(with: DrawingArtifactCoding.encoder().encode(replacement))
       $0["matched"] = match
     }
@@ -594,12 +576,27 @@ struct StudioCodexWorkflowTests {
       try (frozen.digest.description + "\n").write(to: directory.appendingPathComponent("comparison-pin.txt"),
         atomically: true, encoding: .utf8)
     }
+    let votes = StudioDecisionStore(library: library)
+    #expect(try await votes.history(for: photo.reference).events.isEmpty)
+    let receipt = try pair.presentation.displayed(images: pair.images, reference: pair.referencePNG, epoch: epoch)
+    let decision = try await votes.record(pair: pair, exposure: receipt, vote: .preferSecond, predecessor: nil, id: UUID())
+    #expect(decision.winner == agentReference.revision)
+    let bytes = try DrawingArtifactCoding.encoder().encode(decision)
+    #expect(!String(decoding: bytes, as: UTF8.self).contains(draft.instruction))
+    try await library.eraseCorpus()
     browser.close()
     await sketches.shutdown()
     await library.closeLibrary()
+    let cold = DrawingLibrary(directoryURL: root.appendingPathComponent("Studio"))
+    try await cold.open()
+    let playback = try await StudioDecisionStore(library: cold).history(for: photo.reference, verifying: true)
+    #expect(playback.eligible == [decision])
+    #expect(try await cold.corpusHistory().isEmpty)
+    #expect(await transport.requests.count == 1)
+    await cold.closeLibrary()
   }
 
-  @Test("Matched comparison waits for exact display, discards failed preparation, and never fills an unretained agent link")
+  @Test("Approval and Drawing publish together on retry and imported or altered evidence cannot stand in for them")
   func incompleteComparisonEvidence() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -607,15 +604,14 @@ struct StudioCodexWorkflowTests {
     let original = FlowAuthoringFixture.image(1)
     let photo = try PortraitDrawingImages.photo(data: original, issuer: UUID(), captureID: UUID(),
       capturedAt: nil, importedAt: .now)
-    let native = try await PortraitFlowDrawingProducer().produce(input: .init(data: original, photo: photo),
+    let native = try await StudioArtists.flow.make().draw(input: .init(data: original, photo: photo),
       settings: .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false),
         strokeStyle: PortraitAuthoringModel.defaultStrokeStyle))
-    let input = try #require(native.artifacts.drawingInput)
+    let input = try #require(native.pendingInput)
     _ = try await library.retain(native.drawing, reason: "synthetic", closure: .init(input: input))
     let field = native.drawing.program.fieldExtent
     let stroke = Data("FIELD \(field.width) \(field.height)\nSTROKE 1 1 20 55 40 1\n".utf8)
-    let judge = Data(#"{"choice":"B","reason":"B is clearer."}"#.utf8)
-    let transport = CodexWorkflowTransport([stroke, judge], holdInvocation: 1)
+    let transport = CodexWorkflowTransport([stroke, stroke])
     let sketches = PortraitSketchCollection(library: library)
     let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches, codexTransport: transport)
     var route = DrawingLibraryRoute()
@@ -629,67 +625,44 @@ struct StudioCodexWorkflowTests {
     draft.approval = true
     await browser.generateCodex(draft, correcting: false, route: navigation).value
     let generated = try #require(draft.candidate)
+    let kind = "studio.codex.approval.v1"
+    try await library.editFault(.beforeSQLCommit)
+    await browser.saveCodex(draft, route: navigation).value
+    #expect(draft.phase == .compiled && draft.candidate?.intent == generated.intent)
+    let pending = try #require(await library.strokePendingReference(generated.intent.id))
+    #expect(try await library.records(kind: kind).isEmpty)
+    #expect(try await library.drawings().entries.count == 1)
+    try await library.editFault(nil)
     await browser.saveCodex(draft, route: navigation).value
     let saved = try #require(sketches.selected)
     let savedRef = try #require(saved.reference)
-    for boundary: LibraryExchangeCatalogBoundary in [.beforeSQLCommit, .afterSQLCommit] {
-      let priorCount = try await library.drawings().entries.count
-      try await library.editFault(boundary)
-      let preparation = try #require(browser.compareCodex(saved, route: navigation, flowFirst: true))
-      await preparation.value
-      let comparison = try #require(browser.agentComparison)
-      #expect(comparison.pair == nil && comparison.failure != nil)
-      let pending = await library.pendingEditResources()
-      #expect(pending.count == 0 && pending.roots.isEmpty)
-      let observedCount = try await library.drawings().entries.count
-      #expect(observedCount == priorCount + (boundary == .afterSQLCommit ? 1 : 0), Comment(rawValue: String(describing: boundary)))
-      try await library.editFault(nil)
-      try await library.recover()
-      await browser.stopCodexWork()
-    }
-    let display = CodexWorkflowGate()
-    let task = try #require(browser.compareCodex(saved, route: navigation, flowFirst: true,
-      beforeDisplayDecode: { await display.hold() }))
-    await display.waitUntilHeld()
-    let waiting = try #require(browser.agentComparison)
-    #expect(waiting.preparing && waiting.pair == nil)
-    await waiting.expose(UUID())
-    await waiting.answer(.a)
-    waiting.approveRemote = true
-    await waiting.judge().value
-    #expect(!waiting.exposed && waiting.humanChoice == nil && waiting.judgeState == .unanswered)
+    #expect(savedRef == pending)
     #expect(await transport.requests.count == 1)
-    await display.resume()
-    await task.value
-    let displayed = try #require(waiting.pair)
-    #expect(displayed.displayImages.count == 3)
-    await waiting.expose(displayed.id)
-    #expect(waiting.exposed)
-    await browser.stopCodexWork()
-
+    let rows = try await library.records(kind: kind)
+    let row = try #require(rows.first)
+    #expect(rows.count == 1 && row.drawings == [savedRef] && row.inputs == [input.reference])
+    #expect(!String(decoding: row.payload, as: UTF8.self).contains(draft.instruction))
+    #expect(!String(decoding: row.payload, as: UTF8.self).contains("STROKE"))
+    let approved = try await StudioCodexProof.resolve(in: library, drawing: savedRef)
+    #expect(approved.attempt == generated.value.attempt)
+    var forged = try #require(try JSONSerialization.jsonObject(with: row.payload) as? [String: Any])
+    forged["attempt"] = UUID().uuidString
+    try await library.commitRecords([.init(kind: row.kind, id: row.id,
+      payload: JSONSerialization.data(withJSONObject: forged, options: [.sortedKeys, .withoutEscapingSlashes]),
+      drawings: row.drawings, photos: row.photos, inputs: row.inputs)])
+    await #expect(throws: (any Error).self) {
+      _ = try await StudioComparison.prepare(in: library, codex: savedRef, epoch: UUID(), flowFirst: true)
+    }
+    try await library.commitRecords([row])
+    #expect(try await library.corpusHistory().isEmpty)
     let consent = try #require(try await library.setCorpusRetentionEnabled(true))
     let historical = UUID()
     try await library.retainHistoricalCorpusDrawing(savedRef, id: historical, consent: consent)
-    let withRetention = try #require(browser.compareCodex(saved, route: navigation, flowFirst: true))
-    await withRetention.value
-    let model = try #require(browser.agentComparison)
-    let pair = try #require(model.pair, Comment(rawValue: model.failure ?? "No comparison"))
-    let agent = pair.presentation.candidates[1]
-    #expect(agent.attempt == nil && agent.attemptUnavailable?.contains("exact Codex attempt") == true)
+    let pair = try await legacyPair(in: library, candidate: generated.value, saved: saved, linked: false)
+    #expect(pair.candidates[1].attempt == nil)
     #expect(try await library.corpusRecord(generated.value.attempt) == nil)
-    let flowAttempt = try #require(pair.presentation.candidates[0].attempt)
+    let flowAttempt = try #require(pair.candidates[0].attempt)
     #expect(flowAttempt != historical)
-    await model.expose(pair.id)
-    model.approveRemote = true
-    let judgment = model.judge()
-    await transport.waitUntilHeld()
-    browser.dismissAgentComparison()
-    await transport.releaseFirst()
-    await judgment.value
-    await browser.stopCodexWork()
-    let history = try await library.corpusHistory()
-    #expect(!history.contains { Self.hasAgentAssessment($0, for: pair.id) })
-    #expect(history.contains { if case .comparison(let recorded) = $0 { return recorded.id == pair.id }; return false })
     let frozen = try await library.freezeCorpus(includedAsOf: Date().addingTimeInterval(1))
     let isolated = root.appendingPathComponent("IncompleteComparison")
     try FileManager.default.copyItem(at: frozen.directory, to: isolated)
@@ -706,14 +679,81 @@ struct StudioCodexWorkflowTests {
       try (frozen.digest.description + "\n").write(to: destination.appendingPathComponent("incomplete-comparison-pin.txt"),
         atomically: true, encoding: .utf8)
     }
+    // An old receipt can describe precisely the same geometry without
+    // establishing which comparison constraints the operator approved.
+    let old = try Drawing(program: saved.program, input: saved.input, parent: .none,
+      producer: StudioCodexProof.producer(model: "Studio fixture", revision: "fixture-1", cliVersion: nil,
+        proof: nil), units: saved.units)
+    let legacy = try await library.retain(old, reason: "pre-approval fixture").reference
+    #expect(!StudioCodexProof.hasApprovalDigest(old))
+    await #expect(throws: (any Error).self) {
+      _ = try await StudioCodexProof.resolve(in: library, drawing: legacy)
+    }
+
+    // A durable commit can lose its reply. Dismissing the failed save must
+    // resolve the original occurrence and must not invent a cancellation.
+    let second = try #require(browser.beginCodexAuthoring(route: route))
+    second.instruction = "Draw another synthetic tent."
+    second.usePhoto = true
+    second.approval = true
+    await browser.generateCodex(second, correcting: false, route: navigation).value
+    let next = try #require(second.candidate)
+    try await library.editFault(.afterSQLCommit)
+    await browser.saveCodex(second, route: navigation).value
+    #expect(second.phase == .compiled)
+    let admitted = try #require(await library.strokePendingReference(next.intent.id))
+    try await library.editFault(nil)
+    await browser.stopCodexWork()
+    #expect(await library.pendingEditResources().count == 0)
+    #expect(route.drawing == savedRef && admitted != savedRef)
+    let proof = try await StudioCodexProof.resolve(in: library, drawing: admitted)
+    #expect(proof.attempt == next.value.attempt && proof.attempt != approved.attempt)
+    guard case .attempt(let captured)? = try await library.corpusRecord(proof.attempt) else {
+      throw CorpusError.invalid("Missing admitted Codex capture.")
+    }
+    #expect(captured.outcome == .accepted && captured.drawing == admitted)
+    #expect(browser.corpusCaptureStatus.issue == nil)
+    #expect(await transport.requests.count == 2)
     browser.close()
     await sketches.shutdown()
     await library.closeLibrary()
   }
 
-  private static func hasAgentAssessment(_ record: CorpusRecord, for pair: UUID) -> Bool {
-    guard case .assessment(let assessment) = record, case .agent = assessment.author else { return false }
-    return assessment.target == .comparison(pair)
+  /// Construct only the old private wire evidence for offline-reader tests.
+  /// No Studio comparison writes these v1 observations.
+  private func legacyPair(in library: DrawingLibrary, candidate: StudioCodexCandidate,
+    saved: Drawing, linked: Bool) async throws -> CorpusComparison {
+    let photo = try #require(candidate.photo)
+    let source = photo.frozen.photo.reference
+    let consent = try #require(try await library.corpusConsent())
+    let id = UUID()
+    let capture = try #require(await PortraitCorpusCapture.begin(library, id: id, source: source))
+    await capture.sink.record(.artifact(.preparedInput, photo.png))
+    let native = try await StudioArtists.flow.make().matchedFlow(retainedInput: photo.frozen, raster: photo.raster,
+      style: candidate.style, size: candidate.requestedSize, target: nil, budget: candidate.budget,
+      attempt: .sample(id), capture: capture.sink)
+    let ref = try await library.retain(native.drawing, reason: "synthetic legacy fixture").reference
+    let flow = try await library.drawing(ref)
+    let height = candidate.requestedSize?.height ?? 100
+    await capture.finish(drawing: ref, boundInput: flow.input,
+      previewRecipe: .init(physicalHeightMM: height, appearance: candidate.appearance))
+    let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: photo.field.width, maxY: photo.field.height)
+    let shown = try [flow, saved].enumerated().map { index, drawing in
+      let geometry = CorpusPresentedGeometry(field: field, geometry: .authored(drawing.program,
+        physicalHeightMM: height, appearance: candidate.appearance))
+      return CorpusPresentedCandidate(id: drawing.program.id.rawValue, attempt: index == 0 ? id : (linked ? candidate.attempt : nil),
+        drawing: drawing.reference, program: drawing.program, previewPNG: try geometry.render(), source: source,
+        displayGeometry: geometry, attemptUnavailable: index == 1 && !linked ? "The exact Codex attempt is unavailable." : nil)
+    }
+    let match = CorpusMatchedDrawingComparison(input: photo.frozen.reference, referencePNG: photo.png,
+      field: photo.field, requestedSize: candidate.requestedSize, target: nil,
+      budget: candidate.budget, appearance: candidate.appearance, producers: [.nativeFlow, .codexStroke])
+    let legacy = CorpusComparison(id: UUID(), candidates: shown,
+      prompt: "Which drawing better describes the prepared reference with legible, economical lines?",
+      conditions: ["rubric": "crop-and-line-economy/1", "renderer": CorpusPresentedGeometry.renderer],
+      blind: true, source: source, matched: match)
+    try await library.retainCorpusComparison(legacy, consent: consent)
+    return legacy
   }
 
   #if DEBUG

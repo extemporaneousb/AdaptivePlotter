@@ -566,7 +566,7 @@ import Testing
   @Test("A quit canceled by an admitted autosave failure restores standalone Drawing handoff admission")
   func canceledQuitRestoresDrawingAdmission() async throws {
     let fixture = try await DestinationFixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
-    let authoring = PortraitAuthoringModel(library: fixture.library, purpose: .validationFixture)
+    let authoring = PortraitAuthoringModel(library: fixture.library)
     await authoring.open()
     let gate = StudioDocumentCommitGate()
     try await fixture.library.holdStudioPublication(gate, failAfterRelease: true)
@@ -581,9 +581,11 @@ import Testing
     delegate.openDestination = { _ in openings += 1 }
     #expect(!authoring.needsRecovery)
     #expect(delegate.applicationShouldTerminate(NSApplication.shared) == .terminateLater)
+    #expect(!authoring.acceptsChanges)
     gate.release(); await autosave.value
     try await waitForTermination { !replies.isEmpty }
     #expect(replies == [false] && foregrounds == 1 && authoring.needsRecovery)
+    #expect(authoring.acceptsChanges)
     await fixture.library.clearStudioPublicationFault()
     await authoring.recoverAutosave()
     #expect(!authoring.needsRecovery)

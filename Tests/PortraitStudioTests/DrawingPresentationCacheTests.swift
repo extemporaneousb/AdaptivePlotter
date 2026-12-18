@@ -13,7 +13,7 @@ struct DrawingPresentationCacheTests {
   func deduplicationAndProfile() async throws {
     let gate = PresentationReadGate(FlowAuthoringFixture.image(1))
     defer { gate.release() }
-    let cache = FlowPresentationImageCache()
+    let cache = StudioImageCache()
     let first = Task { @MainActor in await cache.load(identity: "exact-source", read: { await gate.read() }).map(ObjectIdentifier.init) }
     try await gate.waitForStarts(1)
     let second = Task { @MainActor in await cache.load(identity: "exact-source", read: { await gate.read() }).map(ObjectIdentifier.init) }
@@ -30,17 +30,17 @@ struct DrawingPresentationCacheTests {
   @Test("Resident pixels and entries are independently bounded; oversized results are presented without retention")
   func byteAndEntryBounds() async throws {
     let data = FlowAuthoringFixture.image(2)
-    let probe = FlowPresentationImageCache()
+    let probe = StudioImageCache()
     _ = try #require(await probe.load(data: data, identity: "probe"))
     let pixels = try #require(probe.statistics["decodedBytes"])
     let cost = try #require(probe.statistics["residentByteCost"])
-    let bytes = FlowPresentationImageCache(maximumEntries: 80, maximumBytes: cost * 2)
+    let bytes = StudioImageCache(maximumEntries: 80, maximumBytes: cost * 2)
     for index in 0..<4 { _ = try #require(await bytes.load(data: data, identity: "immutable-\(index)")) }
     #expect(bytes.statistics["entries"] == 2 && bytes.statistics["decodedBytes"] == pixels * 2 && bytes.statistics["residentByteCost"] == cost * 2)
-    let entries = FlowPresentationImageCache(maximumEntries: 1)
+    let entries = StudioImageCache(maximumEntries: 1)
     for index in 0..<3 { _ = try #require(await entries.load(data: data, identity: "entry-\(index)")) }
     #expect(entries.statistics["entries"] == 1)
-    let oversized = FlowPresentationImageCache(maximumBytes: cost - 1)
+    let oversized = StudioImageCache(maximumBytes: cost - 1)
     _ = try #require(await oversized.load(data: data, identity: "too-large-to-retain"))
     #expect(oversized.statistics["entries"] == 0 && oversized.statistics["decodedBytes"] == 0)
   }
@@ -49,7 +49,7 @@ struct DrawingPresentationCacheTests {
   func cancellationAndInflightBounds() async throws {
     let gate = PresentationReadGate(FlowAuthoringFixture.image(3))
     defer { gate.release() }
-    let cache = FlowPresentationImageCache(maximumInflight: 2)
+    let cache = StudioImageCache(maximumInflight: 2)
     let requests = (0..<6).map { index in Task { @MainActor in await cache.load(identity: "request-\(index)", read: { await gate.read() }) != nil } }
     try await gate.waitForStarts(2)
     #expect(cache.statistics["inflight"] == 2)
@@ -107,12 +107,12 @@ struct DrawingPresentationCacheTests {
     try #require(UInt64(padded.count) <= ExchangeCarrierLimits().maximumEncodedImageBytes)
     let admitted = try #require(CGImageSourceCreateWithData(padded as CFData, nil))
     #expect(CGImageSourceGetCount(admitted) == 1)
-    let cache = FlowPresentationImageCache(maximumBytes: 1024 * 1024)
+    let cache = StudioImageCache(maximumBytes: 1024 * 1024)
     let preview = try #require(await cache.load(data: padded, identity: "large-encoded-image", maximumDimension: 20))
     var rect = NSRect(origin: .zero, size: preview.size)
     #expect(try #require(preview.cgImage(forProposedRect: &rect, context: nil, hints: nil)).width == 20)
     #expect(cache.statistics["entries"] == 0 && cache.statistics["residentByteCost"] == 0)
-    let thumbnails = FlowAuthoringThumbnailCache(maximumBytes: 1)
+    let thumbnails = StudioThumbnailCache(maximumBytes: 1)
     let original = padded
     let encodedThumbnail = try await thumbnails.load(key: "large-encoded-image") { original }
     #expect(!encodedThumbnail.isEmpty && encodedThumbnail.count < padded.count)
@@ -123,7 +123,7 @@ struct DrawingPresentationCacheTests {
   func encodedThumbnails() async throws {
     let gate = PresentationReadGate(FlowAuthoringFixture.image(1))
     defer { gate.release() }
-    let cache = FlowAuthoringThumbnailCache(maximumEntries: 1, maximumBytes: 1024 * 1024, maximumInflight: 1)
+    let cache = StudioThumbnailCache(maximumEntries: 1, maximumBytes: 1024 * 1024, maximumInflight: 1)
     let first = Task { try await cache.load(key: "source") { await gate.read() } }
     try await gate.waitForStarts(1)
     let second = Task { try await cache.load(key: "source") { await gate.read() } }
@@ -133,7 +133,7 @@ struct DrawingPresentationCacheTests {
     _ = try await cache.load(key: "other") { FlowAuthoringFixture.image(2) }
     let stats = await cache.statistics
     #expect(stats["entries"] == 1 && stats["encodedBytes", default: 0] <= 1024 * 1024 && stats["inflight"] == 0)
-    let tooSmall = FlowAuthoringThumbnailCache(maximumBytes: 1)
+    let tooSmall = StudioThumbnailCache(maximumBytes: 1)
     let presented = try await tooSmall.load(key: "uncached") { FlowAuthoringFixture.image(1) }
     #expect(!presented.isEmpty)
     #expect(await tooSmall.statistics["entries"] == 0)

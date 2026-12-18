@@ -222,35 +222,6 @@ struct PortraitSourcePreparationTests {
     #expect(first != differentRevision)
   }
 
-  @Test("byte-bounded LRU shares identical source content, evicts least recent and drops removed photos")
-  func sourceRetention() throws {
-    let image = try sourceFixtureImage(width: 80, height: 80) { x, _ in UInt8(x) }
-    let first = try sourceFixturePreparation(image: image, keyByte: 1)
-    let second = try sourceFixturePreparation(image: image, keyByte: 2)
-    let third = try sourceFixturePreparation(image: image, keyByte: 3)
-    let ids = (0..<4).map { _ in UUID() }
-    var cache = PortraitRenderCache(sourceByteLimit: first.retainedByteCount * 2)
-    cache.insertSourcePreparation(first, for: ids[0])
-    cache.insertSourcePreparation(second, for: ids[1])
-    #expect(cache.sourcePreparationCount == 2)
-    #expect(cache.sourcePreparation(for: ids[0])?.key == first.key)
-    cache.insertSourcePreparation(third, for: ids[2])
-    #expect(cache.sourcePreparation(for: ids[1]) == nil)
-    #expect(cache.sourcePreparationBytes <= first.retainedByteCount * 2)
-    cache.insertSourcePreparation(first, for: ids[3])
-    #expect(cache.sourcePreparationCount == 2)
-    cache.remove(photoID: ids[0])
-    #expect(cache.sourcePreparation(for: ids[3])?.key == first.key)
-    cache.remove(photoID: ids[3])
-    #expect(cache.sourcePreparationCount == 1)
-    cache.insertSourcePreparation(first, for: ids[2])
-    #expect(cache.sourcePreparation(for: ids[2])?.key == first.key)
-    #expect(cache.sourcePreparationCount == 1)
-    var tooSmall = PortraitRenderCache(sourceByteLimit: first.retainedByteCount - 1)
-    tooSmall.insertSourcePreparation(first, for: ids[0])
-    #expect(tooSmall.sourcePreparationCount == 0)
-  }
-
   @Test("render accepts prepared analysis across resolution changes and records warm stage timing")
   func warmRender() async throws {
     let data = try portraitTestImage()
@@ -264,12 +235,6 @@ struct PortraitSourcePreparationTests {
     #expect(result.timings?.rasterCacheHit == false)
     #expect(try #require(result.timings?.cropMS) >= 0)
     #expect(result.preparedSource?.key == prepared.key)
-    let key = PortraitRenderCacheKey(photoID: UUID(), configuration: .init(style: .hatch, vectors: .init(),
-      analysis: .init(cropToFace: false, removeBackground: false)), strokeStyle: try portraitTestStyle())
-    var cache = PortraitRenderCache()
-    cache.insert(result, for: key)
-    #expect(cache.sourcePreparation(for: key.photoID)?.key == prepared.key)
-    #expect(cache.result(for: key)?.preparedSource == nil)
   }
 
   @Test("a no-lines recipe returns reusable preparation for the next crop")
@@ -283,8 +248,8 @@ struct PortraitSourcePreparationTests {
       maskCalls += 1
       return .init(image: nil, status: .noPerson, requestRevision: 1, unavailableReason: "fixture")
     })
-    let analyzer = PortraitImageAnalyzer(), pen = try portraitTestStyle(), photoID = UUID()
-    var cache = PortraitRenderCache()
+    let analyzer = PortraitImageAnalyzer(), pen = try portraitTestStyle()
+    var cached: PortraitSourcePreparation?
     do {
       _ = try await analyzer.render(.init(data: data, pose: .front, style: .contours,
         options: .init(cropToFace: true, removeBackground: false, faceCropMargin: 0.05),
@@ -301,9 +266,8 @@ struct PortraitSourcePreparationTests {
       }
       #expect(original == .hash(data))
       #expect(failure.timings.sourceCacheHit)
-      cache.insertSourcePreparation(failure.preparedSource, for: photoID)
+      cached = failure.preparedSource
     }
-    let cached = cache.sourcePreparation(for: photoID)
     let retained = try #require(cached)
     let recovered = try await analyzer.render(.init(data: data, pose: .front, style: .hatch,
       options: .init(cropToFace: true, removeBackground: false, faceCropMargin: 0.8),

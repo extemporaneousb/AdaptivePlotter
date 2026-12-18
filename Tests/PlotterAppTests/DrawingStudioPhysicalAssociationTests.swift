@@ -14,20 +14,21 @@ struct DrawingStudioPhysicalAssociationTests {
   @Test("successful projection pins exact candidate despite gallery selection with identical vectors")
   func exactProjection() async throws {
     let library = DrawingFirstTestStorage.library()
-    let model = PortraitStudioModel(library: library)
+    let model = ReceivedDrawingStore(library: library)
     let program = try DrawingProgramCatalog.program(for: .line, style: portraitTestStyle())
     let receipt = try DrawingProducerReceipt(id: "example.physical-association", version: "1", recordJSON: Data("{}".utf8))
     let value = try Drawing(program: program, input: .none, parent: .none, producer: receipt)
     let a = try await library.retain(value, reason: "save"), b = try await library.retain(value, reason: "save")
     let first = try await library.drawing(a.reference), sibling = try await library.drawing(b.reference)
     #expect(first.program == sibling.program && first.reference != sibling.reference)
-    #expect(await model.acceptDrawingProjection(first, operation: {}) == nil)
+    try await model.projectDrawing(first)
     try await model.sketches.select(b.reference)
     #expect(model.projectedDrawing?.executionReference(for: program)?.candidateID == a.reference.digest.description)
-    enum Refused: Error { case projection }
-    #expect(await model.acceptDrawingProjection(sibling) { throw Refused.projection } != nil)
+    await #expect(throws: CancellationError.self) {
+      try await model.projectDrawing(sibling, isStillCurrent: { false })
+    }
     #expect(model.projectedDrawing?.reference == a.reference)
-    #expect(await model.acceptDrawingProjection(sibling, operation: {}) == nil)
+    try await model.projectDrawing(sibling)
     #expect(model.projectedDrawing?.executionReference(for: program)?.candidateID == b.reference.digest.description)
     await model.shutdown(); await library.closeLibrary()
   }

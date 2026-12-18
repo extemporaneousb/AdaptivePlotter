@@ -54,23 +54,43 @@ struct PortraitPrototypeRecipeTests {
     #expect(programs[2].strokes.map(\.path) != baseExaggeration.strokes.map(\.path))
   }
 
-  @Test("Saved prototype recipes and exact candidates retain active overlays")
+  @Test("Prototype vector option coding preserves active overlays")
   func archiveRoundTrip() throws {
     let raster = try regionalFixture()
     var options = PortraitPrototypeRecipe.angularComic.options()
     options.regionalAdjustments = [.init(scope: .eyes, skinSuppression: 0, angularity: 0.8)]
     options.eyeExaggeration = .init(amount: 0.25)
-    let recipe = PortraitStyleRecipe(id: "regional-archive", title: "Comic with eyes", seed: 17,
-      style: .flowEdges, vectorOptions: options, analysisOptions: .init())
     let program = try PortraitVectorizer.program(from: raster, pose: .front, style: .flowEdges,
       strokeStyle: portraitTestStyle(), vectorOptions: options)
-    let candidate = try PortraitCandidate(sourceData: Data("synthetic-regional".utf8), sourcePixelExtent: raster.sourceCropExtent,
-      raster: raster, recipe: recipe, program: program, photoID: UUID(), captureSessionID: UUID(), pose: .front)
-    let bytes = try PortraitCandidateCoding.encoder().encode(candidate)
-    let restored = try JSONDecoder().decode(PortraitCandidate.self, from: bytes)
-    try restored.validateIntegrity()
-    #expect(restored.recipe == recipe && restored.program == program)
+    let bytes = try PortraitCandidateCoding.encoder().encode(options)
+    let restored = try JSONDecoder().decode(PortraitVectorOptions.self, from: bytes)
+    #expect(restored == options)
+    #expect(try PortraitVectorizer.program(from: raster, pose: .front, style: .flowEdges,
+      strokeStyle: portraitTestStyle(), vectorOptions: restored) == program)
     #expect(try PortraitCandidateCoding.encoder().encode(restored) == bytes)
+  }
+
+  @Test("legacy stacks retain exact geometry until edited, and new edits cannot grow indefinitely")
+  func historicalStack() throws {
+    let raster = try regionalFixture()
+    var old = PortraitVectorOptions()
+    old.regionalAdjustments = (0..<8).map { _ in .init(scope: .face, skinSuppression: 0, featureProtection: 1) }
+    let encoded = try PortraitCandidateCoding.encoder().encode(old)
+    let decoded = try JSONDecoder().decode(PortraitVectorOptions.self, from: encoded)
+    #expect(decoded == old)
+    let pen = try portraitTestStyle()
+    let original = try PortraitVectorizer.program(from: raster, pose: .front, style: .contours, strokeStyle: pen, vectorOptions: old)
+    #expect(try PortraitVectorizer.program(from: raster, pose: .front, style: .contours, strokeStyle: pen, vectorOptions: decoded) == original)
+    for region in [PortraitTreatmentRegion.eyes, .mouth, .skin, .silhouette, .face] {
+      old.setTreatment(.init(scope: region, skinSuppression: 0, featureProtection: 1))
+      #expect((old.regionalAdjustments?.count ?? 0) <= 12)
+      _ = try PortraitVectorizer.program(from: raster, pose: .front, style: .contours, strokeStyle: pen, vectorOptions: old)
+    }
+    #expect(old.regionalAdjustments?.count == 5)
+    for index in 0..<100 {
+      old.setTreatment(.init(scope: .eyes, skinSuppression: 0, angularity: Double(index % 10)/10))
+    }
+    #expect(old.regionalAdjustments?.count == 5)
   }
 
   @Test("Optional real-photo prototype contact sheet and measured warm times")

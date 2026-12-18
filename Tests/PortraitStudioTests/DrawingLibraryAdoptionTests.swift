@@ -8,20 +8,6 @@ import PortraitStudioUI
 @testable import PortraitLibrary
 import Testing
 
-private extension DrawingLibrary {
-  func removeAdoptedSourceAfterCommit(_ url: URL) throws {
-    let catalog = try commonCatalog()
-    var armed = true
-    catalog.injectFault = { boundary in
-      if armed, boundary == .afterSQLCommit {
-        armed = false
-        try FileManager.default.removeItem(at: url)
-      }
-    }
-  }
-  func clearAdoptionFault() { cachedExchangeCatalog?.injectFault = nil }
-}
-
 @Suite("Existing canonical Photo adoption", .serialized)
 struct DrawingLibraryAdoptionTests {
   @Test("PNG and JPEG adoption preserves occurrence, original bytes and cleared neutral metadata", arguments: [false, true])
@@ -46,20 +32,16 @@ struct DrawingLibraryAdoptionTests {
     let patch = DrawingLibraryPhotoMetadataPatch(title: .set(nil), subjectID: .set("subject"), sessionID: .set(nil), excluded: true)
     try await library.updatePhotoMetadata(photo.reference, patch: patch)
     let originalMetadata = try await library.photoMetadata(photo.reference)
-    let store = FlowPortfolioStore(directory: root, library: library)
-    try await store.loadRecords()
-    let adopted = try await store.adoptExistingPhoto(photo.reference)
-    #expect(adopted.photo == photo.reference && adopted.title == "Photo")
-    #expect(adopted.subjectID == "subject" && adopted.sessionID == nil && adopted.excluded)
-    #expect(try await store.sourceData(adopted.id) == data)
-    #expect(try await library.photoMetadata(photo.reference) == originalMetadata)
-    let same = try await store.adoptExistingPhoto(photo.reference)
-    #expect(same.id == adopted.id)
+    let store = StudioPhotoStore(library: library)
+    let before = try await library.recordRevision()
+    let adopted = try await store.load(photo.reference)
+    #expect(adopted.reference == photo.reference && adopted.metadata == originalMetadata)
+    #expect(adopted.metadata.subjectID == "subject" && adopted.metadata.sessionID == nil && adopted.metadata.excluded)
+    #expect(adopted.data == data)
     #expect(try await library.photos().entries.count == 1)
-    let reopened = FlowPortfolioStore(directory: root, library: library)
-    try await reopened.loadRecords()
-    #expect(await reopened.snapshot().sources.map(\.photo) == [photo.reference])
-    #expect(try await reopened.sourceData(adopted.id) == data)
+    #expect(try await library.recordRevision() == before)
+    let reopened = StudioPhotoStore(library: library)
+    #expect(try await reopened.load(photo.reference).data == data)
     let exact = try await library.photo(photo.reference)
     #expect(exact.record.originalJSON == photo.record.originalJSON)
     #expect(exact.acquired == photo.acquired && exact.imported == photo.imported)
@@ -71,8 +53,7 @@ struct DrawingLibraryAdoptionTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-name-drain-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let production = try await CatalogDrawingProducer().produce(input: .square, settings: .init(style: StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID(UUID()))))
-    let ref = try await library.retain(production.drawing, reason: "name fixture").reference
+    let ref = try await library.retain(DrawingEditFixture.value(), reason: "name fixture").reference
     let sketches = PortraitSketchCollection(library: library)
     try await sketches.select(ref)
     let original = try await library.drawing(ref)
@@ -138,7 +119,7 @@ struct DrawingLibraryAdoptionTests {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("dx10-source-load-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let model = PortraitAuthoringModel(directory: root, library: library, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: root, library: library)
     await model.open(); await model.addPhoto(data: FlowAuthoringFixture.image(1), title: "A")
     let a = try #require(model.currentPhotoRef)
     #expect(model.sourceData != nil)
@@ -146,12 +127,11 @@ struct DrawingLibraryAdoptionTests {
     try await library.commitRecords([], closure: .init(photo: photo))
     let object = root.appendingPathComponent("objects/sha256/" + photo.record.original.object.description)
     let original = try Data(contentsOf: object)
-    try await library.removeAdoptedSourceAfterCommit(object)
+    try FileManager.default.removeItem(at: object)
     let failure = await model.selectPhoto(photo.reference)
-    await library.clearAdoptionFault()
     #expect(failure != nil && model.error != nil)
     #expect(model.currentPhotoRef != a)
-    #expect(model.sourceData == nil && model.program == nil)
+    #expect(model.sourceData == nil && model.loadedPhoto == nil)
     try original.write(to: object)
     _ = await model.shutdown(); await library.closeLibrary()
   }
@@ -168,10 +148,8 @@ struct DrawingLibraryAdoptionTests {
     let ref = PhotoRef(issuer: photo.reference.issuer, revision: photo.reference.revision, digest: .hash(bytes))
     try await library.commitRecords([], assets: photo.assets.map { .init(descriptor: $0.descriptor, bytes: $0.bytes) },
       closure: .init(records: [.init(reference: .photo(ref), originalJSON: bytes)]))
-    let store = FlowPortfolioStore(directory: library.directoryURL, library: library)
-    try await store.loadRecords()
-    await #expect(throws: (any Error).self) { try await store.adoptExistingPhoto(ref) }
-    #expect(await store.snapshot().sources.isEmpty)
+    let store = StudioPhotoStore(library: library)
+    await #expect(throws: (any Error).self) { try await store.load(ref) }
     let entries = try await library.photos().entries
     #expect(entries.first?.reference == ref && entries.first?.unsupportedReasons.isEmpty == false)
     let destination = root.appendingPathComponent("export")
@@ -190,10 +168,8 @@ struct DrawingLibraryAdoptionTests {
     let photo = try DrawingImageRecords.photo(identity: .init(issuer: UUID()), original: image, width: 2, height: 2,
       acquired: .unknown(provenance: "Synthetic unknown acquisition"), imported: .unknown(provenance: "Synthetic unknown import"))
     try await library.commitRecords([], closure: .init(photo: photo))
-    let store = FlowPortfolioStore(directory: root, library: library)
-    try await store.loadRecords()
-    await #expect(throws: (any Error).self) { try await store.adoptExistingPhoto(photo.reference) }
-    #expect(await store.snapshot().sources.isEmpty)
+    let store = StudioPhotoStore(library: library)
+    await #expect(throws: (any Error).self) { try await store.load(photo.reference) }
     #expect(try await library.photos().entries.map(\.reference) == [photo.reference])
     #expect(try await library.photo(photo.reference).record.originalJSON == photo.record.originalJSON)
     await library.closeLibrary()

@@ -28,16 +28,16 @@ package struct FlowPortfolioSource: Codable, Identifiable, Equatable, Sendable {
   package var sessionID: String?
   package var excluded = false
   package var importProvenance: FlowPortfolioSourceImport? = nil
-  package var captureProvenance: FlowPortfolioCaptureProvenance? = nil
+  package var captureProvenance: StudioCaptureProvenance? = nil
   package var photo: PhotoRef? = nil
   /// The selected derivation never changes the original Photo or holdout group.
   package var authoringOptions: PortraitAnalysisOptions? = nil
-  /// Exact source identity is the minimum grouping boundary. Declared identities
-  /// are joined transitively by the training consumer, never inferred from pixels.
-  package var groupKeys: [String] {
-    ["source:" + image.sha256] + (subjectID.map { ["subject:" + $0] } ?? [])
-      + (sessionID.map { ["session:" + $0] } ?? [])
-  }
+}
+
+package struct FlowPortfolioSourceImport: Codable, Equatable, Sendable {
+  package let collectionID: String
+  package let entryID: String
+  package let manifest: FlowPortfolioBlob
 }
 
 package enum FlowPortfolioRoundStatus: String, Codable, Sendable { case generating, completed, cancelled, interrupted }
@@ -156,75 +156,50 @@ package struct FlowPortfolioRanking: Codable, Identifiable, Equatable, Sendable 
   package var feedback: FlowPortfolioFeedbackReference? = nil
 }
 
-package struct FlowPortfolioTrainingSnapshot: Codable, Identifiable, Equatable, Sendable {
-  package let id: UUID
-  package let createdAt: Date
-  package let portfolioID: UUID
-  package let portfolioRevision: Int
-  package let purpose: FlowPortfolioPurpose
-  package let document: FlowPortfolioBlob
-  package let contentSHA256: String
-  package var manifest: ExchangeAsset? = nil
-  package var publication: DrawingLibraryFeedbackRef? = nil
+/// Frozen learning inputs survive a rank without retaining the compared geometry.
+package struct FlowPortfolioFeatureProvenance: Codable, Equatable, Sendable {
+  package let id: String
+  package let version: String
+  package let record: ExchangeAsset
+  /// Records only the capability actually observed at extraction time.
+  package let nativeVerified: Bool
 }
-package struct FlowPortfolioFit: Codable, Identifiable, Equatable, Sendable {
+package struct FlowPortfolioFeatureCapsule: Codable, Sendable {
+  package let profile: String
   package let id: UUID
-  package let createdAt: Date
-  package let snapshotID: UUID
-  package let checkpoint: FlowPortfolioBlob?
-  package var hasCheckpoint: Bool { checkpoint != nil }
-  package let report: FlowPortfolioBlob
-}
-package struct FlowPortfolioActivation: Codable, Identifiable, Equatable, Sendable {
-  package let id: UUID
-  package let createdAt: Date
-  package let previousFitID: UUID?
-  package let fitID: UUID?
+  package let candidateID: UUID
+  package let sourceID: UUID
+  package let programDigest: ExchangeDigest
+  package let rootFeatures: ExchangeAsset?
+  package let strokeIDs: [StrokeID]
+  package let recipe: FlowArtistRecipe
+  package let producer: FlowPortfolioFeatureProvenance
+  package let extractor: FlowPortfolioFeatureProvenance
+  package let drawing: [Double]
+  package var strokes: [[Double]]
+  package let removedIndices: [Int]
+  package var requiredFeatures: [String] = []
+  package var asset: ExchangeAsset {
+    get throws { try ExchangeAsset(bytes: DrawingArtifactCoding.encoder().encode(self), mediaType: "application/json", encoding: "utf8-json") }
+  }
 }
 
-package struct FlowPortfolioSnapshot: Codable, Equatable, Sendable {
-  package let schemaVersion: Int
-  package let purpose: FlowPortfolioPurpose
-  package let id: UUID
-  package let createdAt: Date
-  package var revision: Int
-  package var frozenManifest: ExchangeAsset? = nil
-  package var frozenTrainingPublication: DrawingLibraryFeedbackRef? = nil
-  package var sources: [FlowPortfolioSource]
-  package var rounds: [FlowPortfolioRound]
-  package var candidates: [FlowPortfolioCandidate]
-  package var choices: [FlowPortfolioChoice]
-  package var pruneRevisions: [FlowPortfolioPruneRevision]
-  package var presentations: [FlowPortfolioPresentation]
-  package var rankings: [FlowPortfolioRanking]
-  package var trainingSnapshots: [FlowPortfolioTrainingSnapshot]
-  package var fits: [FlowPortfolioFit]
-  package var activations: [FlowPortfolioActivation]
-  package var selectedSourceID: UUID?
-  package var currentRoundID: UUID?
-  package var currentCandidateID: UUID?
-  package var currentPruneRevisionID: UUID?
-  package var activeFitID: UUID?
-  package var currentPresentationID: UUID?
+struct FlowLibraryEntity<Value: Codable>: Codable {
+  let profile: String
+  let ordinal: Int
+  let value: Value
+}
 
-  package static func empty(purpose: FlowPortfolioPurpose = .artist) -> Self {
-    Self(schemaVersion: 2, purpose: purpose, id: UUID(), createdAt: Date(), revision: 0,
-      sources: [], rounds: [], candidates: [], choices: [], pruneRevisions: [],
-      presentations: [], rankings: [], trainingSnapshots: [], fits: [], activations: [],
-      selectedSourceID: nil, currentRoundID: nil, currentCandidateID: nil,
-      currentPruneRevisionID: nil, activeFitID: nil, currentPresentationID: nil)
-  }
-  package var latestRankings: [FlowPortfolioRanking] {
-    let superseded = Set(rankings.compactMap(\.supersedesID))
-    return rankings.filter { !superseded.contains($0.id) }
-  }
-  package func latestPrune(candidateID: UUID) -> FlowPortfolioPruneRevision? {
-    pruneRevisions.last { $0.candidateID == candidateID }
-  }
-  /// Multiple retained authoring occurrences may adopt one exact Photo. Keep
-  /// their historical IDs and answers while navigating the Photo's full history.
-  package func photoSourceIDs(for sourceID: UUID) -> Set<UUID> {
-    guard let photo = sources.first(where: { $0.id == sourceID })?.photo else { return [sourceID] }
-    return Set(sources.filter { $0.photo == photo }.map(\.id))
-  }
+struct FlowPortfolioSession: Codable, Identifiable, Sendable {
+  let profile: String
+  let purpose: FlowPortfolioPurpose
+  let id: UUID
+  let createdAt: Date
+  let revision: Int
+  let selectedSourceID: UUID?
+  let currentRoundID: UUID?
+  let currentCandidateID: UUID?
+  let currentPruneRevisionID: UUID?
+  let activeFitID: UUID?
+  let currentPresentationID: UUID?
 }

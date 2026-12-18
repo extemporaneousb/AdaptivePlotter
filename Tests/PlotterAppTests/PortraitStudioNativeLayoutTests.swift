@@ -38,12 +38,12 @@ struct PortraitStudioNativeLayoutTests {
     try await runPanelChecks(requiresAX: true)
   }
 
-  @Test("Portrait Studio exposes compact photo navigation and a separate Flow archive")
+  @Test("Portrait Studio exposes compact photo navigation and framing without archive controls")
   func productionPortraitWorkspace() async throws {
     try await runPortraitChecks(requiresAX: false)
   }
 
-  @Test("native authoring navigation and archive opening require an AX-capable host",
+  @Test("native authoring navigation and crop controls require an AX-capable host",
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_AX_CHECK"] == "1"))
   func authoringAXInteraction() async throws {
     HostedAccessibility.enable()
@@ -63,104 +63,73 @@ struct PortraitStudioNativeLayoutTests {
       await authoring.open()
       let photo = try portraitTestImage()
       await authoring.addPhoto(data: photo, title: "Source 01")
-      authoring.count = 3; await authoring.generate(refining: false)
-      let anchor = try #require(authoring.roundCandidates.first)
-      await authoring.browseCandidate(anchor.id)
-      await authoring.generate(refining: true)
-      await authoring.generate(refining: false)
-      await authoring.browseCandidate(anchor.id, prune: true)
-      // The production outline can have just one stroke. Removing the last
-      // one would correctly leave a blank revision with no Open action.
-      let strokes = try #require(authoring.program).strokes
-      try #require(!strokes.isEmpty)
-      if strokes.count > 1 { await authoring.edit(.remove, ids: [strokes[0].id]) }
-      await authoring.edit(.completeTarget)
-      try #require(authoring.presentationIndex?.latestPrunes[anchor.id]?.drawing != nil)
-      await authoring.presentRanking(scope: .round(try #require(authoring.round?.id)), count: 2)
-      await authoring.fit()
+      let anchor = try #require(authoring.currentPhotoRef)
       for index in 2...18 { await authoring.addPhoto(data: photo, title: String(format: "Source %02d", index)) }
-      await authoring.browseCandidate(anchor.id)
-      try #require(authoring.error == nil && authoring.document?.sources.count == 18)
-      try #require(authoring.document?.rounds.count == 3)
-      #expect(authoring.document?.purpose == .artist && authoring.directory.path.hasPrefix(directory.path))
-      let store = try #require(authoring.store)
-      let renders = authoring.document?.candidates.count ?? 0
-      let stages: [PortraitAuthoringModel.Stage] = [.explore, .history]
+      await authoring.selectPhoto(anchor)
+      try #require(authoring.error == nil && authoring.currentPhotoRef == anchor)
+      try #require(try await owner.library.photos().entries.count == 18)
+      #expect(authoring.directory.path.hasPrefix(directory.path))
+      let revision = try await owner.library.recordRevision()
       for size in [NSSize(width: 1000, height: 550), NSSize(width: 1280, height: 650)] {
-        for stage in stages {
-          authoring.stage = stage
-          let revision = authoring.document?.revision, choices = authoring.document?.choices.count
-          let selectedSource = authoring.selectedSource?.id, selectedCandidate = authoring.candidate?.id
-          let programHash = authoring.program?.contentHash
-          let generationHistory = authoring.population.rounds
-          let photoRef = try #require(authoring.currentPhotoRef)
-          let retained = try await owner.library.drawings(in: .photo(photoRef)).entries.map(\.reference)
-          var opened: DrawingRef?
-          let host = NSHostingController(rootView:
-            PortraitAuthoringView(model: authoring, camera: owner, selectCamera: { nil }, openSavedDrawing: { photo, drawing in
-              #expect(photo == photoRef)
-              opened = drawing
-            })
-              .background(Color(nsColor: .windowBackgroundColor))
-              .environment(\.colorScheme, .light))
-          host.sizingOptions = []
-          let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
-            styleMask: [.borderless], backing: .buffered, defer: false)
-          window.isReleasedWhenClosed = false
-          window.appearance = NSAppearance(named: .aqua)
-          window.backgroundColor = .windowBackgroundColor
-          window.contentViewController = host; window.setContentSize(size); window.orderFront(nil)
-          do {
-            if stage == .explore {
-              let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-              while !views(host.view).contains(where: { $0 is PortraitPhotoRegionNSView }) && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-              }
+        let generationHistory = authoring.population.rounds
+        let photoRef = try #require(authoring.currentPhotoRef)
+        let retained = try await owner.library.drawings(in: .photo(photoRef)).entries.map(\.reference)
+        var opened: DrawingRef?
+        let host = NSHostingController(rootView:
+          PortraitAuthoringView(model: authoring, openSavedDrawing: { photo, drawing in
+            #expect(photo == photoRef)
+            opened = drawing
+          })
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.colorScheme, .light))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -10000, y: -10000), size: size),
+          styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.backgroundColor = .windowBackgroundColor
+        window.contentViewController = host; window.setContentSize(size); window.orderFront(nil)
+        do {
+          let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+          while !views(host.view).contains(where: { $0 is PortraitPhotoRegionNSView }) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+          }
+          await settle(host.view)
+          let name = "authoring-framing"
+          try captureOptionalSnapshots(host: host.view, width: Int(size.width), stage: name)
+          try assertAuthoringGeometry(host: host.view, window: window, size: size)
+          #expect(!owner.cameraIsRunning && !owner.isCapturing && owner.preview.frame == nil)
+          #expect(try await owner.library.recordRevision() == revision)
+          #expect(authoring.currentPhotoRef == anchor)
+          #expect(authoring.population.rounds == generationHistory && authoring.population.selectedID == nil)
+          #expect(opened == nil)
+          if requiresAX {
+            try await exerciseAuthoringAX(authoring, in: window, host: host.view)
+          } else {
+            let scrollers = views(host.view).compactMap { $0 as? NSScrollView }.filter {
+              !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 && $0.bounds.height > 0
             }
-            await settle(host.view)
-            let name = "authoring-" + stage.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")
-            try captureOptionalSnapshots(host: host.view, width: Int(size.width), stage: name)
-            try assertAuthoringGeometry(host: host.view, window: window, size: size, stage: stage)
-            #expect(authoring.store === store)
-            #expect((authoring.document?.candidates.count ?? 0) == renders)
-            #expect(!owner.cameraIsRunning && !owner.isCapturing && owner.preview.frame == nil)
-            #expect(authoring.document?.revision == revision && authoring.document?.choices.count == choices)
-            #expect(authoring.selectedSource?.id == selectedSource && authoring.candidate?.id == selectedCandidate)
-            #expect(authoring.program?.contentHash == programHash && authoring.stage == stage)
-            #expect(authoring.population.rounds == generationHistory && authoring.population.selectedID == nil)
-            #expect(opened == nil)
-            if requiresAX {
-              try await exerciseAuthoringAX(authoring, in: window, host: host.view, opened: { opened })
-              #expect((authoring.document?.candidates.count ?? 0) == renders)
-            } else {
-              let scrollers = views(host.view).compactMap { $0 as? NSScrollView }.filter {
-                !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 && $0.bounds.height > 0
-              }
-              for scroll in scrollers { try await assertReachableDocument(scroll, host: host.view) }
-              #expect(authoring.document?.revision == revision && authoring.document?.choices.count == choices,
-                "Scrolling photos and archive previews must not create feedback or navigation records.")
-              #expect(try await owner.library.drawings(in: .photo(photoRef)).entries.map(\.reference) == retained)
-              #expect(opened == nil)
-              #expect(authoring.selectedSource?.id == selectedSource && authoring.candidate?.id == selectedCandidate)
-              #expect(authoring.document?.candidates.count ?? 0 == renders)
-              try captureOptionalSnapshots(host: host.view, width: Int(size.width), stage: name + "-scrolled")
-              let observation = try renderedAuthoringLabels(host.view)
-              let visible = observation.labels.map(normalizeAuthoringLabel)
-              let actions = stage == .history ? ["Crop & draw", "Save & open"] : ["Generate population", "Draw background"]
-              for title in actions {
-                #expect(visible.contains { $0.contains(normalizeAuthoringLabel(title)) },
-                  "\(stage.rawValue) controls must remain reachable after scrolling at \(size): \(visible). OCR modes: \(observation.diagnostic)")
-              }
+            for scroll in scrollers { try await assertReachableDocument(scroll, host: host.view) }
+            #expect(try await owner.library.drawings(in: .photo(photoRef)).entries.map(\.reference) == retained)
+            try captureOptionalSnapshots(host: host.view, width: Int(size.width), stage: name + "-scrolled")
+            let observation = try renderedAuthoringLabels(host.view)
+            let visible = observation.labels.map(normalizeAuthoringLabel)
+            let actions = ["Generate population", "Draw background"]
+            for title in actions {
+              #expect(visible.contains { $0.contains(normalizeAuthoringLabel(title)) },
+                "framing controls must remain reachable after scrolling at \(size): \(visible). OCR modes: \(observation.diagnostic)")
             }
-            window.close()
-          } catch { window.close(); throw error }
-        }
+          }
+          #expect(try await owner.library.recordRevision() == revision)
+          #expect(authoring.currentPhotoRef == anchor && opened == nil)
+          window.close()
+        } catch { window.close(); throw error }
       }
       _ = await authoring.shutdown(); await owner.shutdown(); await application.shutdown()
     } catch { _ = await authoring.shutdown(); await owner.shutdown(); await application.shutdown(); throw error }
   }
 
-  private func assertAuthoringGeometry(host: NSView, window: NSWindow, size: NSSize, stage: PortraitAuthoringModel.Stage) throws {
+  private func assertAuthoringGeometry(host: NSView, window: NSWindow, size: NSSize) throws {
     #expect(!window.isKeyWindow)
     #expect(abs(host.bounds.width - size.width) < 2 && abs(host.bounds.height - size.height) < 2)
     let bounds = host.bounds.insetBy(dx: -2, dy: -2)
@@ -172,21 +141,17 @@ struct PortraitStudioNativeLayoutTests {
     #expect(sidebar.count == 1, "Photos and saved drawings must share one tree viewport.")
     for scroll in scrolls {
       let rect = scroll.convert(scroll.bounds, to: host)
-      #expect(bounds.contains(rect), "Embedded \(stage.rawValue) viewport is clipped at \(size): \(rect)")
+      #expect(bounds.contains(rect), "Embedded framing viewport is clipped at \(size): \(rect)")
       let document = try #require(scroll.documentView)
       #expect(document.bounds.width <= scroll.contentView.bounds.width + 2,
-        "Embedded \(stage.rawValue) document unexpectedly overflows horizontally: \(document.bounds), \(scroll.contentView.bounds)")
+        "Embedded framing document unexpectedly overflows horizontally: \(document.bounds), \(scroll.contentView.bounds)")
     }
     let browser = try #require(sidebar.first)
     #expect((238...312).contains(browser.bounds.width), "The sidebar must fit its compact size range.")
-    if stage == .history {
-      try assertVisiblePhotoRow(browser.contentView, host: host, size: size, stage: stage)
-    }
-    if stage == .explore {
-      let crop = try #require(all.first { $0 is PortraitPhotoRegionNSView })
-      #expect(crop.bounds.width >= 340 && crop.bounds.height >= 180)
-      #expect(bounds.contains(crop.convert(crop.bounds, to: host)))
-    }
+    try assertVisiblePhotoRow(browser.contentView, host: host, size: size)
+    let crop = try #require(all.first { $0 is PortraitPhotoRegionNSView })
+    #expect(crop.bounds.width >= 340 && crop.bounds.height >= 180)
+    #expect(bounds.contains(crop.convert(crop.bounds, to: host)))
     let controls = all.compactMap { $0 as? NSControl }.filter {
       !$0.isHiddenOrHasHiddenAncestor && $0.bounds.width > 0 && $0.bounds.height > 0 && !($0 is NSTableView)
     }
@@ -202,20 +167,19 @@ struct PortraitStudioNativeLayoutTests {
     }
     let observation = try renderedAuthoringLabels(host)
     let labels = observation.labels.map(normalizeAuthoringLabel)
-    var required = ["Drawing", "Capture Photo", "Photos & Drawings", "Group by date"]
-    if stage == .explore { required += ["Start a population", "Whole photo", "Previous", "Draw background"] }
-    else { required += ["Flow archive", "Crop & draw", "Open drawing", "Save & open"] }
-    for obsolete in ["Hierarchy", "Earlier sets", "Prune", "Rank", "Flow training", "Review earlier training",
+    let required = ["Photos & Drawings", "Group by date",
+      "Start a population", "Whole photo", "Previous", "Draw background"]
+    for obsolete in ["Flow archive", "Train A/B", "Adaptive", "Hierarchy", "Earlier sets", "Prune", "Rank", "Flow training", "Review earlier training",
       "Compare this set", "Rank by artistic preference", "Finish pruning", "Fit portfolio"] {
       #expect(!labels.contains(normalizeAuthoringLabel(obsolete)), "Obsolete action '\(obsolete)' visible at \(size).")
     }
     for title in required {
       #expect(labels.contains { $0.contains(normalizeAuthoringLabel(title)) },
-        "Embedded \(stage.rawValue) core control '\(title)' is not visible at \(size): \(labels). OCR modes: \(observation.diagnostic)")
+        "Embedded framing core control '\(title)' is not visible at \(size): \(labels). OCR modes: \(observation.diagnostic)")
     }
   }
 
-  private func assertVisiblePhotoRow(_ clip: NSClipView, host: NSView, size: NSSize, stage: PortraitAuthoringModel.Stage) throws {
+  private func assertVisiblePhotoRow(_ clip: NSClipView, host: NSView, size: NSSize) throws {
     // Verify the selected source is revealed in the photo browser itself.
     // Cache the composited host first: caching the clip alone leaves its inherited
     // background transparent, making black heading glyphs invisible to OCR.
@@ -231,7 +195,7 @@ struct PortraitStudioNativeLayoutTests {
     let image = try #require(hostImage.cropping(to: pixels))
     let bitmap = NSBitmapImageRep(cgImage: image)
     if let path = ProcessInfo.processInfo.environment["PORTRAIT_NATIVE_LAYOUT_SNAPSHOT_DIR"], path.hasPrefix("/") {
-      let name = stage.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")
+      let name = "framing"
       let url = URL(fileURLWithPath: path).appendingPathComponent("studio-\(Int(size.width))-authoring-\(name)-photos.png")
       try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
     }
@@ -240,7 +204,7 @@ struct PortraitStudioNativeLayoutTests {
     try VNImageRequestHandler(cgImage: image).perform([request])
     let labels = (request.results ?? []).flatMap { $0.topCandidates(5).map { normalizeAuthoringLabel($0.string) } }
     #expect(labels.contains { $0.contains("source01") },
-      "The archive must keep the selected photo visible at \(size). Browser labels: \(labels)")
+      "The navigator must keep the selected photo visible at \(size). Browser labels: \(labels)")
     #expect(!labels.contains("drawing1") && !labels.contains("1removedtarget"),
       "Unopened archive candidates must not appear as rows in the sidebar.")
   }
@@ -296,7 +260,7 @@ struct PortraitStudioNativeLayoutTests {
       let request = VNRecognizeTextRequest(); request.recognitionLevel = level
       request.recognitionLanguages = ["en-US"]; request.minimumTextHeight = 0.005
       request.usesLanguageCorrection = true
-      request.customWords = ["Flow archive", "Open drawing", "Save & open", "Group by date"]
+      request.customWords = ["Generate population", "Draw background", "Group by date"]
       try VNImageRequestHandler(cgImage: image).perform([request])
       let candidates = (request.results ?? []).flatMap { $0.topCandidates(5).map(\.string) }
       labels += candidates
@@ -315,44 +279,19 @@ struct PortraitStudioNativeLayoutTests {
     value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
   }
 
-  private func exerciseAuthoringAX(_ authoring: PortraitAuthoringModel, in window: NSWindow, host: NSView,
-    opened: () -> DrawingRef?) async throws {
-    _ = try requiredElement("flowAuthoring.workspace", in: window)
-    // SwiftUI can expose the workspace's inherited identifier on these header
-    // buttons. Their exact accessible action label is the native fallback.
-    for (id, title) in [("flowAuthoring.openCamera", "Capture Photo")] {
-      _ = try #require(HostedAccessibility.tree(window).first { element in
-        element.accessibilityIdentifier() == id || (element.accessibilityRole() == .button
-          && [element.accessibilityLabel(), (element.object as? NSButton)?.title].compactMap { $0 }
-            .contains { normalizeAuthoringLabel($0) == normalizeAuthoringLabel(title) })
-      }, "Missing native header action: \(title).")
-    }
+  private func exerciseAuthoringAX(_ authoring: PortraitAuthoringModel, in window: NSWindow, host: NSView) async throws {
+    _ = try requiredElement("studioNavigator.workspace", in: window)
     #expect(!HostedAccessibility.tree(window).contains {
-      ["portrait.style", "portrait.adjustmentInspector", "portrait.exploration.next", "flowAuthoring.broad", "flowAuthoring.refine",
+      ["studioNavigator.openCamera", "portrait.style", "portrait.adjustmentInspector", "portrait.exploration.next", "flowAuthoring.broad", "flowAuthoring.refine",
         "flowAuthoring.hierarchy", "flowAuthoring.trainingFeedback", "flowAuthoring.finishPruning", "flowAuthoring.fit"]
         .contains($0.accessibilityIdentifier() ?? "")
     })
-    if authoring.stage == .explore {
-      for id in ["population.crop.previous", "population.crop.background", "population.generate"] {
-        let control = try requiredElement(id, in: window)
-        reveal(control, in: window); await settle(host)
-        #expect(control.isAccessibilityEnabled() && window.frame.contains(control.accessibilityFrame()))
-      }
-      #expect(authoring.population.selectedID == nil && authoring.population.rounds.isEmpty)
-      return
+    for id in ["population.crop.previous", "population.crop.background", "population.generate"] {
+      let control = try requiredElement(id, in: window)
+      reveal(control, in: window); await settle(host)
+      #expect(control.isAccessibilityEnabled() && window.frame.contains(control.accessibilityFrame()))
     }
-    try #require(authoring.stage == .history)
-    let originalChoices = authoring.document?.choices.count ?? 0
-    let candidate = try #require(authoring.roundCandidates.first)
-    let reference = try #require(authoring.presentationIndex?.latestPrunes[candidate.id]?.drawing)
-    let browse = try requiredElement("flowArchive.open." + String(candidate.slot), in: window)
-    reveal(browse, in: window); await settle(host)
-    #expect(browse.accessibilityPerformPress())
-    let browseDeadline = ContinuousClock.now.advanced(by: .seconds(3))
-    while opened() == nil && ContinuousClock.now < browseDeadline { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(opened() == reference)
-    #expect(authoring.stage == .history && authoring.candidate?.id == candidate.id)
-    #expect(authoring.document?.choices.count == originalChoices, "Opening a drawing must not cast a preference vote.")
+    #expect(authoring.population.selectedID == nil && authoring.population.rounds.isEmpty)
   }
 
   private func runPanelChecks(requiresAX: Bool) async throws {
@@ -361,10 +300,10 @@ struct PortraitStudioNativeLayoutTests {
     defer { fixture.stores.remove() }
     let application = fixture.application
     do {
-      let first = try portraitPersistenceCandidate(seed: 801)
-      let second = try portraitPersistenceCandidate(seed: 802)
-      let firstValue = try await application.receivedDrawings.sketches.retain(drawingTestValue(program: first.program), reason: "save")
-      let secondValue = try await application.receivedDrawings.sketches.retain(drawingTestValue(program: second.program), reason: "save")
+      let first = try portraitPersistenceProgram()
+      let second = try portraitPersistenceProgram()
+      let firstValue = try await application.receivedDrawings.sketches.retain(drawingTestValue(program: first), reason: "save")
+      let secondValue = try await application.receivedDrawings.sketches.retain(drawingTestValue(program: second), reason: "save")
       let firstRef = try #require(firstValue.reference), secondRef = try #require(secondValue.reference)
       #expect(application.drawingMaterials.createNominal(name: "Native layout nominal material", widthMM: 1.2) == nil)
       // Only the synthetic draft owner is touched. No Draw or movement request
@@ -372,9 +311,9 @@ struct PortraitStudioNativeLayoutTests {
       let selectionProjection = application.plotterUIProjection(
         selectedItemID: application.testCurrentLearningPathItemID,
         manualDraft: ManualMotionDraft(), includesLearningPath: true,
-        pendingDrawingProgram: first.program)
+        pendingDrawingProgram: first)
       let selectionRequest = try #require(selectionProjection.semantic.request(
-        matching: .drawingDraft(.selectProgram(first.program))))
+        matching: .drawingDraft(.selectProgram(first))))
       let selectionOutcome = await application.submitPlotterUIRequest(selectionRequest)
       try #require(selectionOutcome == .accepted(requestID: selectionRequest.id),
         "Synthetic draft selection was refused: \(selectionOutcome).")

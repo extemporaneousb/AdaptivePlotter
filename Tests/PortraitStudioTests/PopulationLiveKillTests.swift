@@ -8,7 +8,7 @@ import Testing
 @Suite("Live population rejection", .serialized)
 struct PopulationLiveKillTests {
   private func fixture(_ directory: URL) async throws -> PortraitAuthoringModel {
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Live rejection")
     let state = model.population
@@ -59,7 +59,7 @@ struct PopulationLiveKillTests {
     #expect(Set(child.summary.breeders ?? []).isDisjoint(with: [a, b]))
     #expect(state.gallery.panel[4].id == state.gallery.updated)
     for i in expected.indices where i != 4 { #expect(state.gallery.panel[i] == expected[i]) }
-    let store = try #require(model.store)
+    let store = try #require(model.populationStore)
     let previous = try await store.population(parent.summary)
     #expect(previous.review.events.map(\.targets) == [[a], [b]])
     let task = state.clock
@@ -69,32 +69,31 @@ struct PopulationLiveKillTests {
     #expect(await model.shutdown())
   }
 
-  @Test("Killing a repeated A/B winner changes Adaptive scoring without shortening a live run")
-  func adaptiveBudget() async throws {
+  @Test("Removing a repeated winner leaves fixed scoring and the playback limit unchanged")
+  func fixedBudget() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
     let model = try await fixture(directory)
     let state = model.population
-    state.adaptive = true
+    state.fixedRounds = 1
     let winner = try #require(state.gallery.panel.last)
     for opponent in state.gallery.panel.prefix(4) {
       await model.judgePopulation(.preferFirst, targets: [winner.id, opponent.id])
     }
-    try #require(state.training?.comparisonCount == 4 && state.runLimit == 24)
+    try #require(state.review?.events.count == 4 && state.runLimit == 12)
     model.startEvolution { _ in try await Task.sleep(for: .seconds(90)) }
     let run = try #require(state.liveRun)
     try #require(try await until { state.runStep == 1 && !model.isBusy })
     try #require(state.gallery.more.count == 1 && state.gallery.panel.last?.id == winner.id)
-    // Simulate a run already beyond the smaller budget the refit will suggest.
-    state.runStep = 13
+    state.runStep = 10
     await model.judgePopulation(.reject, targets: [winner.id])
-    try #require(state.training?.comparisonCount == 0 && state.displayedRounds == 1)
-    #expect(state.runLimit == 24 && state.playback === run)
+    try #require(state.review?.killed.contains(winner.id) == true && state.fixedRounds == 1)
+    #expect(state.runLimit == 12 && state.playback === run)
     try #require(state.gallery.more.isEmpty)
     let victim = try #require(state.gallery.panel.first)
     await model.judgePopulation(.reject, targets: [victim.id])
-    try #require(try await until { !model.isBusy && (state.runStep == 14 || !state.playing) })
-    #expect(state.runStep == 14 && state.playback === run)
+    try #require(try await until { !model.isBusy && (state.runStep == 11 || !state.playing) })
+    #expect(state.runStep == 11 && state.playback === run)
     #expect(state.current?.search.steps.count == 2)
     #expect(state.gallery.panel.count == PopulationStudy.panelSize)
     let task = state.clock
@@ -126,7 +125,7 @@ struct PopulationLiveKillTests {
     #expect(state.gallery.removed == [displaced])
     #expect(state.gallery.panel.count == PopulationStudy.panelSize)
     #expect(state.gallery.panel[0].id != displaced.id)
-    let store = try #require(model.store)
+    let store = try #require(model.populationStore)
     #expect(try await store.population(first.summary).review.events.isEmpty)
     #expect(try await store.population(child.summary).review.killed == [displaced.id])
     #expect(await model.shutdown())

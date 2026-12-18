@@ -131,12 +131,11 @@ physical gates remain unfinished; historical schemas/files/layout continuity sta
 of this release.
 
 **DX-11 — Interactive performance and cache discipline.** Allowed:
-DX-08/10 UI/model files, `Sources/PortraitStudioUI/{PortraitAuthoringRenderer,FlowPresentationImageCache,FlowAuthoringPresentation,FramePresentationImageCache,PortraitPlanePreview}.swift`,
-`Sources/PortraitLibrary/` query/cache implementations and targeted performance tests.
-Remove decode/allocation from SwiftUI body (including `NSImage(data:)` in
-`PortraitAuthoringView`), avoid checkpoint revalidation/training-summary rebuild on every
-`PortraitAuthoringModel.refresh`, bound preview cache and key by exact revision/input/render
-context. Add cancellation and generation guards against stale async selection.
+DX-08/10 UI and model files, the Studio browser, frame and Drawing preview
+caches, Library queries and targeted performance tests. Keep decoding and image
+allocation out of SwiftUI body. Key cached previews by exact revision, input and
+render context. Cancel stale selection work and verify the navigation generation
+before display. Ordinary selection must do no historical Flow work.
 Gate: budgets below, unchanged geometry/feedback hashes, decode/query instrumentation,
 rapid navigation and close/reopen tests. Recovery: invalidate derived caches only;
 never evict retained originals to achieve budgets.
@@ -245,7 +244,9 @@ never mutate a checkpoint's prior dataset or activate physical correction.
 **DX-17a/b — Personal archive conversion.** The offline converter recovers original photos,
 archived geometry and attributable historical runs into a new current-format library. The
 [operator instructions](PORTRAIT_STUDIO.md#recover-historical-photos-and-plotted-drawings)
-cover source photos, additional candidates and raw plot evidence. Offline Flow Edge recovery also restores the artist’s decisions and preserves the original fit artifacts.
+cover source photos, additional candidates and raw plot evidence. An existing
+Library may contain recoverable historical selections. Keep original Flow
+archives intact. The converter imports no earlier learning state.
 
 **DX-18 — Current-format apps and supported tools.** Package the Studio and Plotter applications with their existing bundle IDs. Exercise launch, current file
 handling and explicit export/import between fresh libraries. A retired format
@@ -347,17 +348,11 @@ boundaries in [Product Contract](PRODUCT_CONTRACT.md), and software receipts in
 [Current Evidence](CURRENT_EVIDENCE.md). The current artist catalog identifies
 which earlier generators supply admissible geometry to the shared stroke bank.
 
-Two integration questions remain open after the Studio UI cleanup.
-
-- Can framing and population generation open a photo without restoring Flow
-  candidates, ranks or checkpoints? Verify cold open on a large catalog and a
-  damaged archival asset. Require explicit archive access to diagnose missing
-  evidence and restore the original drawing and stroke mask.
-- Which operations can an artist actually perform on this input? Define and
-  test availability of blank or photo input, generation, comparison, redraw
-  and learning against real adapters. Keep source-layer study membership
-  separate from whole-drawing capabilities. Prove this with text, Codex,
-  a population selection and a Flow redraw before onboarding offline artists.
+Acquisition and population opening use the photo and generation indexes.
+Only explicit recovery resolves earlier Flow candidate material. Studio now
+binds four artwork operations to one registry. Comparison, saved Drawing
+identity and learning eligibility are distinct checks. Run the regression
+suites for those boundaries before extending the registry.
 
 The next population tests should use the same crop and pen width for every arm.
 
@@ -373,9 +368,10 @@ The next population tests should use the same crop and pen width for every arm.
   memory on growing rosters. Recheck model cancellation, inference provenance
   and geometry after crop changes. Physical plotting requires separate evidence.
 
-### Historical Flow evidence and conditional follow-up
+### Historical Flow evidence
 
-The following work applies if the separate portfolio fitter is revisited.
+The portfolio fitter was retired. These observations describe earlier work.
+
 The revision-527 artist audit found 50 new rounds and 358 drawings on one new
 photo, 99 weaker choice comparisons, one current completed target (78 removals,
 228 retained lines), no explicit rankings and no fitted checkpoint. Six source-hash
@@ -389,36 +385,11 @@ cannot establish false-deletion cost, so completed targets and explicit comparis
 across additional photos remain the next evidence requirement rather than automatic
 threshold tuning.
 
-Remaining acceptance and conditional improvement work:
-
-- Collect the artist's explicit within-round, cross-round, pruned-revision and
-  cross-photo rankings, along with remove/restore corrections and completed masks.
-  Measure preference and correction burden on excluded photo groups. A synthetic
-  fitting/deployment loop establishes mechanics, not learned human taste.
-- Compare the deployed two-component artist against untrained Flow Edge sampling
-  and keep-all deletion on the same held-out inputs. Preserve exact proposal
-  identities, model versions, thresholds and source/group declarations. A small
-  personal archive does not establish new-subject generalization.
-- Measure native broad-round and refinement latency, cancellation, warm source
-  reuse, reopening larger portfolios and edit-to-durable-commit latency. Test
-  rollover of the local fitting capacity against realistic curated portfolios;
-  do not silently trim observations or rewrite committed history.
-- Evaluate whether the native parameter range produces enough useful variation
-  across organic, straight-tonal, angular, wavy and closed-mark constructions. Diverse parameter
-  vectors alone do not prove visible diversity or artistic value. Preserve failed
-  and duplicate attempts when measuring usable results.
-- Expand feature/model capacity only if retained failures show a limitation of the
-  current regularized preference and deletion models. Freeze new feature/model
-  revisions and compare on held-out groups before activation. Flow Edge plus exact
-  line selection remains the declared drawing representation; new generators,
-  line-addition tools or alternate authoring workflows are not implied.
-- Validate exported drawings through the existing attended Drawing flow when
-  separately authorized, recording actual pen separation and ink quality. Model
-  fitting, UI screenshots and controller settlement cannot establish physical art.
-
-These are acceptance gaps, not a second implementation sequence. The current
-portfolio format and model lifecycle remain owned by their canonical guide and
-contract; future changes must update those owners rather than add competing plans.
+Keep those historical observations separate from the current crop-specific
+ranking study. Do not reactivate a historical checkpoint or reinterpret a
+mask as a new comparison. The next decision about default ranking requires
+separate authorization and held-out human evidence. Plotting requires its
+own attended verification.
 
 ## Drawing motion: attended continuous-polyline comparison
 

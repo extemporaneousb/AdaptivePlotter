@@ -43,9 +43,4 @@ enum PortraitPrototypeRecipe: String, CaseIterable, Identifiable, Sendable {
     }
     return result.bounded
   }
-
-  func recipe(analysisOptions: PortraitAnalysisOptions = .init(), seed: UInt64 = 0) -> PortraitStyleRecipe {
-    PortraitStyleRecipe(id: "prototype-v1-\(String(describing: self))", title: title, seed: seed,
-      style: style, vectorOptions: options(), analysisOptions: analysisOptions)
-  }
 }

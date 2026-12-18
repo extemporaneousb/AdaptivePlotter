@@ -16,6 +16,8 @@ struct PopulationSheet: Sendable {
   private let membership: [UUID: [Int]]
   let appearance: DrawingStrokeAppearance
   let requiresRegeneration: Bool
+  var nextRanking: PopulationRanking?
+  var fallback: String?
   var isReviewOnly: Bool { record.pool.isHistorical || requiresRegeneration }
 
   func geometry(for member: PopulationMember) -> DrawingRenderGeometry<FieldSpace>? {
@@ -52,10 +54,8 @@ struct PopulationSheet: Sendable {
       }
       members[member.id] = member.lines
       for (index, line) in zip(member.lines, lines) where shared[index] == nil {
-        let points: [Point2<FieldSpace>] = try line.map {
-          try Point2(x: $0.x * extent.width, y: (1 - $0.y) * extent.height)
-        }
-        let id = StrokeID(PortraitVectorizer.stableID("population|\(record.poolDigest)|mark=\(index)"))
+        let points = try PopulationNativeProducer.fieldPath(line, field: extent)
+        let id = PopulationNativeProducer.Evidence.displayedID(pool: record.poolDigest, index: index)
         shared[index] = DrawingRenderPath(id: id, points: points, appearance: ink, width: ink.widthMM)
       }
     }
@@ -69,26 +69,17 @@ struct PopulationSheet: Sendable {
 package final class PopulationWorkspace {
   package var options = PortraitAuthoringRenderer.analysisOptions
   package var study = PopulationStudy.styles
-  // nil rounds ask the renderer to use the current fit, including any
-  // exclusion changes that have not yet reached the displayed summary.
-  var adaptive = true
-  package var fixedRounds = 0 { didSet { adaptive = false } }
-  package var usePreference = true
-  var requestedRounds: Int? { adaptive ? nil : fixedRounds }
-  var displayedRounds: Int { requestedRounds ?? training?.recommendedRounds ?? 0 }
-  var training: PortraitPreference?
-  private(set) var trainingPhoto: PhotoRef?
-  private(set) var trainingExcluded = false
-  var trainingIssue: String?
-  @ObservationIgnored private(set) var reviewedPairs = Set<Set<UUID>>()
-  @ObservationIgnored private var trainingRequest: UUID?
+  package var fixedRounds = 0
+  var ranking: PopulationRanking?
+  var rankingIssue: String?
+  var rankingRequest = UUID()
+  var fitting: Task<StudioRankingPolicy, Error>?
+  @ObservationIgnored var rankingJobs = [UUID: Task<StudioRankingPolicy, Error>]()
   package var rounds: [PopulationSummary] = []
   var historyIssue: String?
   var seconds = 3
   var runStep = 0
-  // Killing a previous winner can retire several comparisons. Use the revised
-  // fit for the next birth, but honor the budget set when playback started.
-  var runLimit: Int { playback?.limit ?? (12 * (adaptive ? max(1, displayedRounds) : 1)) }
+  let runLimit = 12
   var clock: Task<Void, Never>?
   var playback: PopulationPlayback?
   var clockID: UUID? { playback?.id }
@@ -98,7 +89,10 @@ package final class PopulationWorkspace {
   var canContinue: Bool { !isReviewOnly && sheet?.record.search.lineage != nil && !playing }
 
   func pause() {
-    if playing { working?.cancel() }
+    if playing, let working {
+      working.cancel()
+      invalidateRanking("Birth cancelled.")
+    }
     clock?.cancel()
     playback?.cancel()
     playback = nil
@@ -108,40 +102,6 @@ package final class PopulationWorkspace {
   func stopClock() {
     pause()
     runStep = 0
-  }
-
-  // The trained model used at birth belongs to a historical search. This
-  // summary instead reflects current, corrected, non-excluded evidence.
-  func refreshTraining(from store: FlowPortfolioStore, photo: PhotoRef?) async {
-    let request = UUID()
-    trainingRequest = request
-    // Never show a previous portrait's fit or use its playback budget
-    // while the selected Photo's review records are still loading.
-    if trainingPhoto != photo || photo == nil {
-      trainingPhoto = nil
-      trainingExcluded = false
-      training = nil
-      reviewedPairs = []
-      trainingIssue = nil
-    }
-    guard let photo else { return }
-    do {
-      let snapshot = try await store.populationTraining(for: photo)
-      guard request == trainingRequest, !Task.isCancelled else { return }
-      trainingPhoto = photo
-      trainingExcluded = snapshot.excluded
-      training = snapshot.fit
-      reviewedPairs = snapshot.seen
-      trainingIssue = nil
-    } catch is CancellationError { return }
-    catch {
-      guard request == trainingRequest, !Task.isCancelled else { return }
-      trainingPhoto = nil
-      trainingExcluded = false
-      training = nil
-      reviewedPairs = []
-      trainingIssue = error.localizedDescription
-    }
   }
 
   func remember(_ summary: PopulationSummary) {
@@ -154,6 +114,9 @@ package final class PopulationWorkspace {
   var gallery = PopulationGallery()
   package var review: PopulationReview? {
     didSet {
+      if let review, review.round == oldValue?.round, review.events != oldValue?.events {
+        invalidateRanking("Review changed. Fit again to include new answers.")
+      }
       guard let review, review.round == oldValue?.round, let record = sheet?.record,
         !record.pool.isHistorical, review.killed != oldValue?.killed else { return }
       if record.search.reserve.isEmpty {
@@ -181,6 +144,7 @@ package final class PopulationWorkspace {
   }
 
   func setup(_ options: PortraitAnalysisOptions) {
+    endRanking()
     stopClock()
     openRevision &+= 1
     sheet = nil
@@ -191,7 +155,15 @@ package final class PopulationWorkspace {
 
   func display(_ next: PopulationSheet, followingBirth: Bool = false) {
     let continuing = followingBirth && selectedID != nil && next.record.summary.previous == selectedID
+    let previousRanking = ranking
+    endRanking(next.fallback)
+    if continuing, let updated = next.nextRanking, previousRanking?.policy.task == updated.policy.task {
+      ranking = updated
+    } else if continuing, previousRanking != nil, next.fallback == nil {
+      endRanking("Policy expired. Fit again before using local ranking.")
+    }
     sheet = next
+    sheet?.nextRanking = nil
     review = next.record.review
     gallery.display(next.record.search, killed: next.record.pool.isHistorical ? [] : next.record.review.killed,
       continuing: continuing, vacancy: continuing ? liveRun?.nextVacancy() : nil)
@@ -211,7 +183,6 @@ extension PortraitAuthoringModel {
   package func newPopulation() {
     guard !isBusy, !needsRecovery else { return }
     population.setup(population.options)
-    stage = .explore
   }
 
   package func generatePopulation(evolving: Bool = false, seed: UInt64 = .random(in: 1...UInt64.max),
@@ -228,7 +199,7 @@ extension PortraitAuthoringModel {
     retained: PopulationRecord?
   ) async {
     guard !Task.isCancelled, acceptsChanges, !isBusy, !needsRecovery,
-      let photo = currentPhotoRef, let data = sourceData, let store, stage == .explore else { return }
+      let photo = currentPhotoRef, let data = sourceData, let store = populationStore else { return }
     if let retained {
       guard population.selectedID == retained.summary.id, retained.summary.photo == photo,
         population.sheet?.requiresRegeneration == true else { return }
@@ -237,30 +208,43 @@ extension PortraitAuthoringModel {
     if let clockID {
       guard population.clockID == clockID else { return }
     } else if automatic || population.playing { return }
-    if evolving && (parent == nil || population.isReviewOnly) { return }
+    if evolving && (parent == nil || population.isReviewOnly || population.fitting != nil) { return }
     let width = strokeStyle.nominalLineWidth
     let options = retained?.summary.options ?? population.options, study = retained?.search.study ?? population.study
-    let rounds = population.requestedRounds
+    let rounds = population.fixedRounds
+    let ranking = evolving ? population.ranking : nil
     let visible = population.gallery.panel.map(\.id)
-    let worker = population.worker, learn = population.adaptive || population.usePreference
+    let worker = population.worker
     let roundID = UUID(), corpusStatus = corpusCaptureStatus
     let corpusAdmission = store.library.corpusAdmissionSnapshot()
-    await runPopulation(photo: photo, clockID: clockID, followingBirth: evolving, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
+    await runPopulation(photo: photo, clockID: clockID, followingBirth: evolving, publishing: true, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
       let corpus = study == .models && parent == nil
         ? await PortraitCorpusCapture.begin(store.library, id: roundID, source: photo, status: corpusStatus, admission: corpusAdmission) : nil
       try Task.checkCancellation()
       return try await worker.population(photo: photo, data: data, options: options, study: study,
-        rounds: rounds, learn: learn, parent: parent, store: store, seed: seed, width: width, automatic: automatic,
-        visibleIDs: visible, retainedCrop: retained?.pool.raster, id: roundID, corpus: corpus)
+        rounds: rounds, parent: parent, store: store, seed: seed, width: width, automatic: automatic,
+        visibleIDs: visible, retainedCrop: retained?.pool.raster, id: roundID, corpus: corpus, ranking: ranking)
     }
   }
 
   @discardableResult package func openPopulation(_ id: UUID, photo: PhotoRef) async -> Bool {
-    guard let summary = population.rounds.first(where: { $0.id == id && $0.photo == photo }),
-      let store, acceptsChanges, !needsRecovery else { return false }
+    guard let store = populationStore, acceptsChanges, !needsRecovery else { return false }
     population.stopClock()
     population.openRevision &+= 1
-    if currentPhotoRef != photo || stage != .explore {
+    let opening = population.openRevision, intent = photoPresentationRevision
+    let summary: PopulationSummary
+    if let visible = population.rounds.first(where: { $0.id == id && $0.photo == photo }) {
+      summary = visible
+    } else {
+      do { summary = try await store.populationSummary(id: id, photo: photo) }
+      catch {
+        blockOnOwnershipFailure(error)
+        return false
+      }
+      guard opening == population.openRevision, intent == photoPresentationRevision, !Task.isCancelled,
+        acceptsChanges, !needsRecovery else { return false }
+    }
+    if currentPhotoRef != photo {
       guard await selectPhoto(photo, preservingPreviousPhotoOnFailure: true) == nil else { return false }
     }
     guard currentPhotoRef == photo, !Task.isCancelled else { return false }
@@ -271,16 +255,42 @@ extension PortraitAuthoringModel {
     return published && currentPhotoRef == photo && population.selectedID == id && error == nil && !Task.isCancelled
   }
 
-  @discardableResult private func runPopulation(photo: PhotoRef, clockID: UUID? = nil, followingBirth: Bool = false, status: String,
+  @discardableResult private func runPopulation(photo: PhotoRef, clockID: UUID? = nil, followingBirth: Bool = false, publishing: Bool = false, status: String,
     operation: @escaping @Sendable () async throws -> PopulationSheet) async -> Bool {
     var published = false
     invalidateGeneration(includingAcquisition: clockID == nil)
     let intent = generationIntentRevision, presentation = photoPresentationRevision
-    let current: @MainActor () -> Bool = {
-      self.acceptsChanges && self.currentPhotoRef == photo && self.generationIntentRevision == intent && self.stage == .explore
-        && self.photoPresentationRevision == presentation && (clockID == nil || self.population.clockID == clockID)
+    let priorSelection = population.selectedID
+    let ownsPresentation: @MainActor () -> Bool = {
+      self.acceptsChanges && self.currentPhotoRef == photo && self.generationIntentRevision == intent
+        && self.photoPresentationRevision == presentation
     }
-    await perform(status, autosave: false, isStillCurrent: current) {
+    let current: @MainActor () -> Bool = {
+      ownsPresentation() && (clockID == nil || self.population.clockID == clockID)
+    }
+    // Retain the exact bytes and identity once the writer has been called.
+    // Recovery must finish this publication even after the view has changed.
+    var pending: PendingPopulationPublication?
+    await perform(status, kind: publishing ? .write : .read, isStillCurrent: current) {
+      if let pending {
+        let recovered: PopulationSheet
+        do { recovered = try await pending.retry() }
+        catch let refusal as StudioRankingError {
+          if ownsPresentation() { self.population.endRanking(refusal.localizedDescription) }
+          return
+        }
+        // A failed Step or timer has already retired its clock. Preserve its
+        // one committed birth on the same presentation, always paused.
+        guard ownsPresentation(), self.population.selectedID == priorSelection else { return }
+        if clockID != nil {
+          self.population.pause()
+          self.population.runStep += 1
+        }
+        self.population.display(recovered, followingBirth: followingBirth)
+        published = true
+        await PopulationTrace.shared.panel(self.population.gallery.panel, round: recovered.record.summary.id)
+        return
+      }
       guard current() else { return }
       self.generationActive = true
       let task = Task.detached(priority: .userInitiated, operation: operation)
@@ -289,13 +299,25 @@ extension PortraitAuthoringModel {
         self.population.working = nil
         self.generationActive = false
       }
-      let output = try await task.value
-      // Navigation can race the final Library transaction. Preserve committed
-      // history, but never replace a more recent photo or crop on screen.
-      guard current(), !task.isCancelled else {
-        self.population.remember(output.record.summary)
+      let output: PopulationSheet
+      do { output = try await task.value }
+      catch let admission as PendingPopulationPublication {
+        pending = admission
+        throw admission.failure
+      } catch is CancellationError { throw CancellationError() }
+      catch {
+        if self.blockOnOwnershipFailure(error) { return }
+        guard publishing else { throw error }
+        // No generation write was admitted yet.
+        if current() {
+          self.population.invalidateRanking(error.localizedDescription)
+          self.error = error.localizedDescription
+        }
         return
       }
+      // A concurrent navigation can outlive the final Library transaction.
+      // Only a fresh history read may present that superseded result.
+      guard current(), !task.isCancelled else { return }
       self.population.display(output, followingBirth: followingBirth)
       published = true
       await PopulationTrace.shared.panel(self.population.gallery.panel, round: output.record.summary.id)
@@ -304,11 +326,51 @@ extension PortraitAuthoringModel {
   }
 
   func canRejectPopulationMember(_ id: UUID) -> Bool {
-    guard acceptsChanges, !needsRecovery, stage == .explore, let sheet = population.sheet,
+    guard acceptsChanges, !needsRecovery, let sheet = population.sheet,
       sheet.record.summary.photo == currentPhotoRef, !sheet.isReviewOnly,
       population.review?.killed.contains(id) == false else { return false }
     if let live = population.liveRun { return !live.pending.contains(id) }
     return !isBusy
+  }
+
+  /// The ledger writes the judgment and its roster projection together.
+  /// A blocked autosave retains the original event ID, order and proof.
+  func recordPopulationPair(_ pair: StudioComparison, exposure: StudioPresentation.Exposure,
+    vote: PopulationVote, predecessor: UUID?, mirror: StudioPopulationExposure?,
+    signal: StudioDecision.Signal = .answer, admit: @escaping @Sendable () -> Bool) async -> StudioDecision? {
+    guard acceptsChanges, !needsRecovery, !isBusy, !population.isReviewOnly, !population.guidePresented,
+      let store = populationStore, let record = population.current,
+      record.summary.photo == currentPhotoRef, pair.presentation.context.photo == currentPhotoRef,
+      pair.presentation.candidates.allSatisfy({ candidate in
+        guard case let .member(round, id, pool, _) = candidate.source else { return false }
+        return round == record.summary.id && pool == record.poolDigest && !record.review.killed.contains(id)
+      }) else { return nil }
+    let id = UUID()
+    let ledger = StudioDecisionStore(library: store.library)
+    var accepted: StudioDecision?
+    await perform("Saving comparison…") {
+      let receipt: StudioDecision
+      do {
+        receipt = try await ledger.record(pair: pair, exposure: exposure, vote: vote,
+          predecessor: predecessor, id: id, signal: signal, admit: admit)
+      } catch let failure as StudioDecisionError {
+        // Refused before admission. A stale predecessor can never succeed
+        // by repeatedly submitting it through autosave recovery.
+        self.error = failure.localizedDescription
+        return
+      }
+      if signal == .answer {
+        let review = try await store.currentReview(in: record)
+        // A later correction can already have removed this judgment from
+        // the active roster. Its own receipt remains the exact mirror basis.
+        let event = receipt.response
+        if self.population.selectedID == review.round { self.population.review = review }
+        await mirror?.record(event, superseding: predecessor)
+        await PopulationTrace.shared.vote(event, round: review.round)
+      }
+      accepted = receipt
+    }
+    return accepted
   }
 
   package func judgePopulation(_ vote: PopulationVote, targets: [UUID]) async {
@@ -319,8 +381,8 @@ extension PortraitAuthoringModel {
   func judgePopulation(_ vote: PopulationVote, targets: [UUID],
     exposure: StudioPopulationExposure?, superseding prior: UUID? = nil) async -> PopulationDecision? {
     let live = vote == .reject ? population.liveRun : nil
-    guard acceptsChanges, !needsRecovery, !isBusy || live != nil, let store, let record = population.current,
-      stage == .explore, record.summary.photo == currentPhotoRef, !population.isReviewOnly, vote != .save,
+    guard acceptsChanges, !needsRecovery, !isBusy || live != nil, let store = populationStore, let record = population.current,
+      record.summary.photo == currentPhotoRef, !population.isReviewOnly, vote != .save,
       targets.count == vote.targetCount,
       Set(targets).count == targets.count,
       targets.allSatisfy({ id in record.search.reviewable.contains { $0.id == id } }) else { return nil }
@@ -342,7 +404,7 @@ extension PortraitAuthoringModel {
     var destination: PopulationRecord?
     var vacancy: Int?
     var recorded = false
-    await perform("Saving your judgment…", replayAfterPartialCommit: true) {
+    await perform("Saving your judgment…") {
       // The previous operation may have completed a birth while this exact
       // drawing was clicked. Follow its ID into that child, including the
       // reserve. Freeze the chosen record for any autosave retry.
@@ -359,7 +421,7 @@ extension PortraitAuthoringModel {
       if let exposure {
         let supersedes = vote == .skip ? nil : prior
           ?? (undoKill
-            ? destination.review.events.last(where: { $0.vote == .reject && $0.targets == targets })?.id
+            ? destination.review.rejectionSource(for: targets[0])
             : nil)
         await exposure.record(event, superseding: supersedes, restoringKill: undoKill)
       }
@@ -370,8 +432,7 @@ extension PortraitAuthoringModel {
           vacancy = before.firstIndex { $0.id == targets[0] }
         }
       }
-      await self.population.refreshTraining(from: store, photo: self.currentPhotoRef)
-      await PopulationTrace.shared.vote(event, round: next.round, fit: self.population.training)
+      await PopulationTrace.shared.vote(event, round: next.round)
       if self.population.selectedID == next.round, destination.review.killed != next.killed {
         await PopulationTrace.shared.panel(self.population.gallery.panel, round: next.round)
       }
@@ -390,8 +451,8 @@ extension PortraitAuthoringModel {
   }
 
   package func savePopulationMember(_ id: UUID) async -> DrawingRef? {
-    guard acceptsChanges, !needsRecovery, !isBusy, let store, let record = population.current,
-      stage == .explore, record.summary.photo == currentPhotoRef, let data = sourceData,
+    guard acceptsChanges, !needsRecovery, !isBusy, let store = populationStore, let record = population.current,
+      record.summary.photo == currentPhotoRef, let data = sourceData,
       let member = record.search.population.first(where: { $0.id == id }) else { return nil }
     population.stopClock()
     if let saved = record.review.savedDrawing(for: id) { return saved }
@@ -405,12 +466,14 @@ extension PortraitAuthoringModel {
     // Recovery replays the same transaction and exact review bytes.
     let eventID = UUID(), eventDate = Date()
     var saved: DrawingRef?
+    var attemptedRetention = false
+    var admittedDraft: PopulationNativeDrawing.Draft?
     var captureAdmitted = false
     var corpusParents: [UUID] = []
     var modelLineageUnavailable: String?
     let corpusAdmission = store.library.corpusAdmissionSnapshot()
     var corpus: PortraitCorpusCapture?
-    await perform("Saving drawing…", replayAfterPartialCommit: true) {
+    await perform("Saving drawing…") {
       if !captureAdmitted {
         captureAdmitted = true
         corpus = await PortraitCorpusCapture.begin(store.library, id: eventID,
@@ -428,31 +491,34 @@ extension PortraitAuthoringModel {
           }
         }
       }
-      if let next = try await store.reusePopulationSave(id, in: record) {
+      if let next = try await store.reusePopulationSave(id, in: record, eventID: eventID, eventDate: eventDate) {
         if self.population.selectedID == next.round { self.population.review = next }
         saved = next.savedDrawing(for: id)
+        // The original transaction may have committed despite its error.
+        if attemptedRetention { self.population.retentionRevision &+= 1 }
         if let saved, let corpus, await corpus.started,
           let drawing = try? await store.library.drawing(saved) {
           await corpus.finish(drawing: saved, boundInput: drawing.input, previewRecipe: .init(drawing), parents: corpusParents, lineageUnavailable: modelLineageUnavailable)
         }
         return
       }
-      guard maySaveNewGeometry, let paths = try? record.index.checkedPaths(for: member) else {
+      guard maySaveNewGeometry else {
         try Task.checkCancellation()
-        throw FlowPortfolioError.invalid(
-          "This study needs a current population geometry check. Regenerate from this crop to save new drawings.")
+        throw StudioPopulationHistoryError.requiresRegeneration
       }
       let prepared: DrawingLibraryPreparedRetention
       do {
-        prepared = try await PopulationNativeDrawing.prepare(in: store.library, photo: record.summary.photo,
-          source: data, raster: record.pool.raster, paths: paths,
-          style: style, nominalPenWidthMM: width, title: member.name,
-          provenance: record.provenance(member), candidateID: member.id, inputID: record.summary.root,
-          populationSeed: record.search.seed, capture: corpus?.sink)
+        if admittedDraft == nil {
+          admittedDraft = try await PopulationNativeDrawing.draft(in: store.library, record: record, member: member,
+            source: data, style: style, nominalPenWidthMM: width, capture: corpus?.sink)
+        }
       } catch {
         await corpus?.finish(rejecting: error)
         throw error
       }
+      guard let admittedDraft else { throw PopulationError.invalidHistory }
+      prepared = try await PopulationNativeDrawing.prepare(in: store.library, draft: admittedDraft, title: member.name)
+      attemptedRetention = true
       let next = try await store.retainPopulationMember(member.id, prepared: prepared,
         eventID: eventID, eventDate: eventDate, in: record)
       self.population.retentionRevision &+= 1

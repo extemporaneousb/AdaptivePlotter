@@ -11,8 +11,12 @@ struct PopulationView: View {
   @State private var detail: UUID?
   @State private var comparing: UUID?
   @State private var evolveDuringReview = false
+  private struct Match: Identifiable {
+    let id = UUID()
+    let source: StudioComparisonSession.Source
+  }
+  @State private var match: Match?
   @State private var parentComparison: UUID?
-  @State private var parentExposure: StudioPopulationExposure?
   @State private var cropPreview = PopulationCropPreview()
   private enum Collection { case more, removed }
   @State private var collection: Collection?
@@ -45,15 +49,19 @@ struct PopulationView: View {
           } else {
             if let selection = sheet.record.summary.selectionModel {
               Text(selection).font(.callout).foregroundStyle(.secondary)
-                .help("This birth used \(sheet.record.search.steps.count - 1) scored rounds.")
+                .help("This birth used \(sheet.record.search.steps.count - 1) refinement rounds.")
             }
             PopulationArtistGuideButton(model: model)
           }
         } else {
-          Text(model.selectedSource.map(model.photoName) ?? "Choose a photo").font(.title2.bold()).lineLimit(1)
+          Text(model.loadedPhoto.map(model.photoName) ?? "Choose a photo").font(.title2.bold()).lineLimit(1)
         }
         Spacer()
-        if !history.isEmpty {
+        if model.generationIndexRequired {
+          Button("Index earlier generations") { Task { await model.indexGenerations() } }
+            .disabled(model.isBusy || model.loadingGenerations)
+        }
+        if !history.isEmpty || model.earlierGenerations != nil {
           Menu {
             ForEach(sessions, id: \.first?.root) { session in
               if let latest = session.first {
@@ -74,12 +82,17 @@ struct PopulationView: View {
                 }
               }
             }
+            if model.earlierGenerations != nil {
+              Divider()
+              Button("Load earlier generations") { Task { await model.loadEarlierGenerations() } }
+                .disabled(model.loadingGenerations)
+            }
           } label: { Label("Evolution history", systemImage: "clock.arrow.circlepath") }
           .fixedSize().disabled(model.isBusy).accessibilityIdentifier("population.history")
         }
       }
-      if workspace.sheet != nil, !workspace.isReviewOnly {
-        PopulationTrainingView(workspace: workspace, excluded: workspace.trainingPhoto == model.currentPhotoRef && workspace.trainingExcluded)
+      if model.currentPhotoRef != nil, !workspace.isReviewOnly {
+        PopulationRankingControls(model: model)
       }
       if let issue = workspace.historyIssue {
         Label(issue, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
@@ -108,15 +121,28 @@ struct PopulationView: View {
       }
     }
     .disabled(model.needsRecovery)
-    .task(id: TrainingInput(photo: model.currentPhotoRef,
-      excluded: model.document?.sources.filter(\.excluded).map(\.id) ?? [])) {
-      if let store = model.store, model.currentPhotoRef != nil { await workspace.refreshTraining(from: store, photo: model.currentPhotoRef) }
+    .sheet(item: $match, onDismiss: { Task { await model.checkPopulationPolicy() } }) { selection in
+      if let store = model.populationStore {
+        StudioComparisonView(library: store.library, source: selection.source, close: { match = nil },
+          retained: { workspace.retentionRevision &+= 1 })
+          .frame(width: 940, height: 550)
+      }
     }
-    .onDisappear { workspace.stopClock() }
+    .onDisappear {
+      if workspace.ranking != nil { workspace.working?.cancel() }
+      workspace.stopClock()
+      workspace.endRanking()
+      match = nil
+    }
+    .onChange(of: model.needsRecovery) { _, blocked in
+      // A replay can commit this choice. Retire its answer controls and
+      // require a fresh comparison if the operator wants to continue.
+      if blocked { comparing = nil; resetInspection() }
+    }
     .onChange(of: workspace.openRevision) { _, _ in comparing = nil; resetInspection() }
     .onChange(of: workspace.selectedID) { _, _ in resetInspection() }
     .onChange(of: workspace.review?.killed) { _, killed in
-      if let detail, killed?.contains(detail) == true { self.detail = nil; parentComparison = nil; parentExposure = nil }
+      if let detail, killed?.contains(detail) == true { self.detail = nil; parentComparison = nil }
       if collection == .more && workspace.gallery.more.isEmpty { collection = nil }
       if collection == .removed && workspace.gallery.removed.isEmpty { collection = nil }
     }
@@ -128,21 +154,23 @@ struct PopulationView: View {
   }
 
   private func resetInspection() {
+    match = nil
     detail = nil
     parentComparison = nil
-    parentExposure = nil
     collection = nil
   }
 
-  private struct TrainingInput: Equatable {
-    let photo: PhotoRef?
-    let excluded: [UUID]
+  private var generationAvailable: Bool {
+    let context: StudioArtists.Context = model.currentPhotoRef == nil ? .missing
+      : cropPreview.isReady(for: model) ? .photo : .verifying
+    return StudioArtists.population.descriptor.availability(context).ready
   }
 
   private var setup: some View {
     let photo = model.currentPhotoRef
+    let route = StudioArtists.population.descriptor
     return HStack(alignment: .top, spacing: 20) {
-      PopulationCropView(model: model, options: $workspace.options, previous: history.map(\.options), preview: cropPreview)
+      PopulationCropView(model: model, options: $workspace.options, preview: cropPreview)
         .frame(minWidth: 352, maxWidth: .infinity, maxHeight: .infinity)
       Divider()
       VStack(alignment: .leading, spacing: 10) {
@@ -153,7 +181,7 @@ struct PopulationView: View {
         }
         ScrollView {
           VStack(alignment: .leading, spacing: 4) {
-            ForEach(PopulationStudy.allCases, id: \.self) { study in
+            ForEach(StudioArtists.studies, id: \.self) { study in
               let selected = workspace.study == study
               Button { workspace.study = study } label: {
                 HStack(spacing: 8) {
@@ -184,21 +212,22 @@ struct PopulationView: View {
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } else {
           PopulationScoring(workspace: workspace)
-          Text("Adaptive increases scoring rounds as you judge pairs. Turn it off to set rounds manually.")
+          Text("Set the number of scoring rounds. Zero skips scoring.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Divider()
         Button {
           performIfCurrent(round: nil) {
-            guard photo == model.currentPhotoRef, cropPreview.isReady(for: model) else { return }
+            guard photo == model.currentPhotoRef, generationAvailable else { return }
             await model.generatePopulation()
           }
         } label: {
-          Label("Generate population", systemImage: "square.grid.3x2.fill")
+          Label(route.title, systemImage: route.symbol)
             .frame(maxWidth: .infinity)
         }.buttonStyle(.borderedProminent).controlSize(.large)
-          .disabled(!cropPreview.isReady(for: model))
-          .accessibilityIdentifier("population.generate")
+          .disabled(!generationAvailable)
+          .help(route.help)
+          .accessibilityIdentifier(route.accessibilityID)
         if let recent = history.first {
           Button("Resume last generation", systemImage: "arrow.counterclockwise") {
             Task { await model.openPopulation(recent.id, photo: recent.photo) }
@@ -213,13 +242,15 @@ struct PopulationView: View {
     let cards = workspace.gallery.panel
     let killed = workspace.review?.killed ?? []
     if !sheet.isReviewOnly && comparing == sheet.record.summary.root {
-      PopulationPairReview(model: model, sheet: sheet, evolving: evolveDuringReview, close: { comparing = nil }) {
-        printView(sheet, member: $0)
-      }.id(sheet.record.summary.root)
+      PopulationPairReview(model: model, sheet: sheet, evolving: evolveDuringReview, close: { comparing = nil })
+        .id(sheet.record.summary.root)
     } else if !sheet.isReviewOnly, let target = search.population.first(where: { $0.id == parentComparison }),
       let source = search.reference(for: target), source.id != target.id,
       !killed.contains(target.id), !killed.contains(source.id) {
-      comparison(sheet, target: target, against: source)
+      PopulationPairReview(model: model, sheet: sheet, evolving: false, fixed: [source, target], close: {
+        parentComparison = nil
+        detail = nil
+      }).id(target.id)
     } else if let member = search.population.first(where: { $0.id == detail }), !killed.contains(member.id) {
       HStack {
         Button(collection == .more ? "More drawings" : "All drawings", systemImage: "chevron.left") { detail = nil }
@@ -228,8 +259,6 @@ struct PopulationView: View {
         if !sheet.isReviewOnly, let source = sheet.record.search.reference(for: member), source.id != member.id,
           !killed.contains(source.id) {
           Button("Compare source", systemImage: "rectangle.split.2x1") {
-            parentExposure = model.populationExposure(for: [source, member], sheet: sheet,
-              prompt: search.study.question, conditions: ["surface": "Population compare source", "sides": "source, variant"])
             parentComparison = member.id
           }.disabled(model.isBusy).accessibilityIdentifier("population.compareParent")
         }
@@ -240,10 +269,8 @@ struct PopulationView: View {
         Text(sheet.record.index.composition(member))
         Spacer()
         if !sheet.isReviewOnly {
-          let model = search.preference ?? search.breederPreference
-          let score = model?.selectionScore(member.metrics) ?? member.metrics.score
-          Text((model?.isTrained == true ? "Learned score " : "Fixed score ") + score.formatted(.number.precision(.fractionLength(3))))
-            .help("Score at creation. Open Fitness to see how the current model ranks survivors.")
+          Text("Fixed score " + member.metrics.score.formatted(.number.precision(.fractionLength(3))))
+            .help("The stored geometry score for this drawing.")
         }
       }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
       specimen(sheet, member: member, large: true)
@@ -290,7 +317,7 @@ struct PopulationView: View {
         }
       }
       if !sheet.record.pool.isHistorical {
-        PopulationPlaybackControls(model: model, workspace: workspace, train: {
+        PopulationPlaybackControls(model: model, workspace: workspace, compare: {
           evolveDuringReview = workspace.playing
           workspace.pause()
           comparing = sheet.record.summary.root
@@ -387,6 +414,15 @@ struct PopulationView: View {
             .disabled(!model.canRejectPopulationMember(member.id))
             .accessibilityIdentifier("population.reject.\(identifier)")
         }
+        if !sheet.isReviewOnly {
+          Button("Compare") {
+            workspace.pause()
+            match = Match(source: .member(sheet.record, member, model.strokeStyle))
+          }
+          .disabled(model.isBusy || workspace.playing)
+          .help("Compare this drawing with native Flow on the same crop.")
+          .accessibilityIdentifier("population.match.\(identifier)")
+        }
         Spacer()
         Button(saved ? "Open" : "Save", systemImage: saved ? "arrow.up.right" : "square.and.arrow.down") {
           performIfCurrent(round: sheet.record.summary.id) {
@@ -413,14 +449,14 @@ struct PopulationView: View {
     let opening = workspace.openRevision, intent = model.photoPresentationRevision
     Task {
       guard workspace.openRevision == opening, model.photoPresentationRevision == intent,
-        round == workspace.selectedID, model.stage == .explore else { return }
+        round == workspace.selectedID else { return }
       await operation()
     }
   }
 
   private func judge(_ vote: PopulationVote, _ member: PopulationMember, in sheet: PopulationSheet, surface: String) {
     let id = member.id, round = sheet.record.summary.id
-    let admission = model.store?.library.corpusAdmissionSnapshot()
+    let admission = model.populationStore?.library.corpusAdmissionSnapshot()
     var conditions = ["surface": surface]
     if let slot = workspace.gallery.panel.firstIndex(where: { $0.id == id }) {
       conditions["slot"] = String(slot + 1)
@@ -441,40 +477,5 @@ struct PopulationView: View {
         await model.judgePopulation(vote, targets: [id], exposure: exposure)
       }
     }
-  }
-
-  private func comparison(_ sheet: PopulationSheet, target: PopulationMember, against source: PopulationMember) -> some View {
-    let shown = [source, target]
-    func answer(_ vote: PopulationVote) {
-      let opening = sheet.record.summary.id
-      performIfCurrent(round: opening) {
-        guard let recorded = await model.judgePopulation(vote, targets: shown.map(\.id), exposure: parentExposure),
-          recorded.vote == vote, opening == workspace.selectedID, model.error == nil else { return }
-        parentComparison = nil; parentExposure = nil; detail = nil
-      }
-    }
-    return VStack(spacing: 14) {
-      HStack {
-        Button(collection == .more ? "More drawings" : "All drawings", systemImage: "chevron.left") {
-          parentComparison = nil; parentExposure = nil; detail = nil
-        }
-        Spacer()
-        Text("Source / " + change(sheet, member: target)).monospacedDigit()
-      }
-      Text(sheet.record.search.study.question).font(.headline)
-      HStack(spacing: 14) {
-        ForEach(shown) { member in
-          Button { answer(member.id == shown.first?.id ? .preferFirst : .preferSecond) } label: {
-            printView(sheet, member: member)
-          }.buttonStyle(.plain).accessibilityLabel("Prefer drawing \(member.id == shown.first?.id ? 1 : 2)")
-        }
-      }
-      Text("Choose the drawing you prefer. Only Kill removes a drawing from breeding.")
-        .font(.callout).foregroundStyle(.secondary)
-      HStack {
-        Button("Both") { answer(.both) }
-        Button("Skip") { answer(.skip) }
-      }
-    }.disabled(model.isBusy)
   }
 }

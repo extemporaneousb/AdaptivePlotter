@@ -26,9 +26,10 @@ struct DrawingTransferRouteTests {
         await app.prepareDestinationDrawing(drawing, isStillCurrent: { request.isCurrent })
       })
       let handoff = try #require(shared.handoff)
-      let production = try await CatalogDrawingProducer().produce(input: .metricSquare40, settings: .init(style: app.drawingStrokeStyle))
-      #expect(production.drawing.units.nominalPenWidthMM == nil && production.drawing.input == .none)
-      let parent = try await studio.sketches.retain(production.drawing, reason: "explicit-save")
+      let drawing = try Drawing(program: DrawingProgramCatalog.program(for: .metricSquare40, style: app.drawingStrokeStyle),
+        input: .none, parent: .none, producer: .init(id: "example.transfer", version: "1", recordJSON: Data("{}".utf8)))
+      #expect(drawing.units.nominalPenWidthMM == nil && drawing.input == .none)
+      let parent = try await studio.sketches.retain(drawing, reason: "explicit-save")
       let parentRef = try #require(parent.reference)
       let browser = DrawingLibraryBrowserModel(sketches: shared.sketches)
       await browser.select(parentRef).value

@@ -9,9 +9,11 @@ import Drawing
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root.appendingPathComponent("active"))
     let style = try StrokeStyle(nominalLineWidth: 0.8, penProfileID: PenProfileID(UUID()))
-    let program = try DrawingProgramCatalog.program(for: .line, style: style)
+    let result = try await ArtistHost.shared.draw(PublicArtist(), request: .init(input: .blank,
+      settings: style, identity: .init(artist: "example.public-client", revision: "1")))
+    let program = try result.requireProgram()
     let receipt = try DrawingProducerReceipt(id: "example.public-client", version: "1", recordJSON: Data("{}".utf8))
-    let value = try await PublicArtist().produce(input: program, settings: receipt).drawing
+    let value = try Drawing(program: program, input: .none, parent: .none, producer: receipt)
     let intent = DrawingLibraryRetentionIntent()
     let first = try await library.retain(value, title: "First", reason: "explicit-save", intent: intent)
     let second = try await library.retain(value, reason: "explicit-save")
@@ -119,8 +121,8 @@ import Drawing
   enum ClientFailure: Error { case identity, retry, page, value, copy, conflict, records, parents, photo }
 }
 
-private struct PublicArtist: DrawingProducing {
-  func produce(input: DrawingProgram, settings: DrawingProducerReceipt) async throws -> DrawingProduction<String> {
-    DrawingProduction(drawing: try Drawing(program: input, input: .none, parent: .none, producer: settings), artifacts: "public artist result")
+private struct PublicArtist: Artist {
+  func draw(_ request: ArtistRequest<StrokeStyle>, using context: ArtistContext) async throws -> StrokeDocument {
+    try DrawingProgramCatalog.document(for: .line, style: request.settings)
   }
 }

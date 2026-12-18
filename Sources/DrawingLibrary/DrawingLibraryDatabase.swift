@@ -17,6 +17,13 @@ package final class DrawingLibraryDatabase {
   private var statements: [String: OpaquePointer] = [:]
   private static let statementLimit = 64
   package var cachedStatementCount: Int { statements.count }
+  /// SQLite reports the live pager and statement allocations on this connection.
+  package var readCacheBytes: Int? {
+    var pages: Int32 = 0, statements: Int32 = 0, peak: Int32 = 0
+    guard let db, sqlite3_db_status(db, SQLITE_DBSTATUS_CACHE_USED, &pages, &peak, 0) == SQLITE_OK,
+      sqlite3_db_status(db, SQLITE_DBSTATUS_STMT_USED, &statements, &peak, 0) == SQLITE_OK else { return nil }
+    return Int(pages) + Int(statements)
+  }
   package private(set) var selectedFileValidationCount = 0
   private let decoder = JSONDecoder()
   private let encoder: JSONEncoder = {
@@ -41,9 +48,16 @@ package final class DrawingLibraryDatabase {
       try LibraryExchangeCatalogSelection.validate(root: rootURL, database: url)
     }
     var selected = stat()
-    if lstat(catalogPath, &selected) == 0 {
+    let existingFile = lstat(catalogPath, &selected) == 0
+    if existingFile {
       guard selected.st_mode & S_IFMT == S_IFREG, selected.st_nlink == 1 else { throw DrawingLibraryDatabaseError.database("Catalog must be a regular private file") }
     } else if errno != ENOENT { throw DrawingLibraryDatabaseError.database("Catalog path unavailable") }
+    // Only creation in a clean directory establishes empty receipt coverage.
+    // Never infer freshness from a missing table or zero rows in an old copy.
+    let cleanRoot: Bool
+    if !readOnly && !existingFile {
+      cleanRoot = try FileManager.default.contentsOfDirectory(atPath: rootURL.path).allSatisfy { $0 == "library-writer.lock" }
+    } else { cleanRoot = false }
     try writerLease?.claimDatabase()
     do {
       let flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) | SQLITE_OPEN_FULLMUTEX
@@ -61,10 +75,18 @@ package final class DrawingLibraryDatabase {
       if !readOnly {
         try execute("PRAGMA journal_mode=DELETE")
         try execute("PRAGMA synchronous=FULL")
-        if existingVersion == "0" { try execute(Self.schema) }
+        if existingVersion == "0" {
+          try execute(Self.schema)
+          if cleanRoot { try setState("record_catalog_origin", "empty/1") }
+        }
       }
       let dataVersion = try scalar("PRAGMA data_version")
       try validateProfile()
+      // Issuer identity stays unassigned on a result-only mount. A separate
+      // catalog identity can bind receipts before the first retained Drawing.
+      if !readOnly, try recordCatalogIdentity() == nil {
+        try setState("record_catalog_uuid", UUID().uuidString.lowercased())
+      }
       validatedProfileState = try DrawingLibraryFileState(url)
       validatedDataVersion = dataVersion
     } catch { closeConnection(); throw error }
@@ -185,18 +207,23 @@ package final class DrawingLibraryDatabase {
   private func textColumn(_ stmt: OpaquePointer, _ index: Int32) -> String? {
     sqlite3_column_type(stmt, index) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, index))
   }
-  package func rows(_ sql: String, _ values: [String?] = [], work: ((Int, Int) -> Void)? = nil) throws -> [[String?]] {
+  /// The optional stop predicate includes the triggering row as a lookahead.
+  package func rows(_ sql: String, _ values: [String?] = [], stoppingWhen: (([String?]) -> Bool)? = nil,
+    work: ((Int, Int) -> Void)? = nil) throws -> [[String?]] {
     try withStatement(sql, values) { stmt in
       defer {
         work?(Int(sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_VM_STEP, 0)),
           Int(sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_FULLSCAN_STEP, 0)))
       }
       var result: [[String?]] = []
+      defer { DrawingLibraryDiagnostics.shared.trace("sqlRows", count: result.count) }
       while true {
         let code = sqlite3_step(stmt)
         if code == SQLITE_DONE { return result }
         guard code == SQLITE_ROW else { throw failure() }
-        result.append((0..<sqlite3_column_count(stmt)).map { textColumn(stmt, $0) })
+        let row = (0..<sqlite3_column_count(stmt)).map { textColumn(stmt, $0) }
+        result.append(row)
+        if stoppingWhen?(row) == true { return result }
       }
     }
   }
@@ -205,12 +232,14 @@ package final class DrawingLibraryDatabase {
       let code = sqlite3_step(stmt)
       if code == SQLITE_DONE { return nil }
       guard code == SQLITE_ROW else { throw failure() }
+      DrawingLibraryDiagnostics.shared.trace("sqlRows")
       return textColumn(stmt, 0)
     }
   }
   package func encode<T: Encodable>(_ value: T) throws -> String { String(decoding: try encoder.encode(value), as: UTF8.self) }
   package func decode<T: Decodable>(_ type: T.Type, _ value: String?) throws -> T {
     guard let value else { throw DrawingLibraryDatabaseError.database("required payload missing") }
+    DrawingLibraryDiagnostics.shared.trace("sqlDecodeCalls")
     return try decoder.decode(type, from: Data(value.utf8))
   }
   /// A cached reader must release its actual SQLite snapshot even if the

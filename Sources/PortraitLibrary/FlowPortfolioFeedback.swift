@@ -14,9 +14,11 @@ struct FlowFeedbackNavigation: Codable, Identifiable {
   let feedback: FlowPortfolioFeedbackReference
   let drawing: DrawingRef?
 }
-struct FlowPreparedFeedback: Sendable {
-  let package: ValidatedExchangePackage
-  let temporaryRoot: URL
+/// Frozen v2 dimensions are a decoding constraint, never an extraction API.
+package enum FlowArtistFeatures {
+  package static let revision = "flow-artist-image-and-mask-features-v2"
+  package static let drawingCount = 153
+  package static let strokeCount = 106
 }
 package struct FlowFeatureExtractorConfiguration: Codable, Equatable, Sendable {
   package let profile: String
@@ -45,11 +47,6 @@ struct FlowCanonicalChoiceAnswer: Codable {
   let selectedItemID: UUID
   let offeredItems: [FlowPortfolioPresentationItem]
   let purpose: String
-  init(_ value: FlowPortfolioChoice) {
-    id = value.id; createdAt = value.createdAt; roundID = value.roundID; candidateID = value.candidateID
-    offeredCandidateIDs = value.offeredCandidateIDs; selectedItemID = value.selectedItemID
-    offeredItems = value.offeredItems; purpose = value.purpose
-  }
   var projection: FlowPortfolioChoice {
     .init(id: id, createdAt: createdAt, roundID: roundID, candidateID: candidateID,
       offeredCandidateIDs: offeredCandidateIDs, selectedItemID: selectedItemID, offeredItems: offeredItems, purpose: purpose)
@@ -66,12 +63,8 @@ struct FlowCanonicalPruneAnswer: Codable {
   let operationID: UUID?
   let undoOperationIDs: [UUID]
   let redoOperationIDs: [UUID]
-  init(_ value: FlowPortfolioPruneRevision, basis: [StrokeID]) {
-    id = value.id; createdAt = value.createdAt; candidateID = value.candidateID; parentRevisionID = value.parentRevisionID
-    action = value.action; affectedStrokeIDs = value.affectedIndices.map { basis[$0] }; removedStrokeIDs = value.removedIndices.map { basis[$0] }
-    operationID = value.operationID; undoOperationIDs = value.undoOperationIDs; redoOperationIDs = value.redoOperationIDs
-  }
   func projection(basis: [StrokeID]) throws -> FlowPortfolioPruneRevision {
+    guard Set(basis).count == basis.count else { throw FlowPortfolioError.invalid("Repeated canonical stroke identity.") }
     let positions = Dictionary(uniqueKeysWithValues: basis.enumerated().map { ($0.element, $0.offset) })
     func indices(_ ids: [StrokeID]) throws -> [Int] {
       guard Set(ids).count == ids.count else { throw FlowPortfolioError.invalid("Duplicate canonical stroke label.") }
@@ -81,65 +74,6 @@ struct FlowCanonicalPruneAnswer: Codable {
       action: action, affectedIndices: indices(affectedStrokeIDs), removedIndices: indices(removedStrokeIDs), modelID: nil,
       operationID: operationID, inheritedFromRevisionID: nil, historicalRecord: nil, probabilities: nil, threshold: nil,
       policy: nil, undoOperationIDs: undoOperationIDs, redoOperationIDs: redoOperationIDs)
-  }
-}
-
-extension FlowPortfolioStore {
-  func canonicalValue<T: Decodable>(_ type: T.Type, reference: FlowPortfolioFeedbackReference,
-    id: UUID) async throws -> T {
-    let package = try await storage.library.feedback(reference.publication)
-    return try autoreleasepool { try FlowFeedbackReader.value(type, reference: reference, id: id, package: package) }
-  }
-  package func feedbackReference(for judgmentID: UUID) throws -> FlowPortfolioFeedbackReference {
-    guard let ref = state.rankings.first(where: { $0.id == judgmentID })?.feedback
-      ?? state.choices.first(where: { $0.id == judgmentID })?.feedback
-      ?? state.pruneRevisions.first(where: { $0.id == judgmentID })?.feedback else {
-      throw FlowPortfolioError.unavailable("Canonical feedback is unavailable.")
-    }; return ref
-  }
-  package func exportFeedback(judgmentID: UUID, to destination: URL) async throws {
-    try await storage.library.exportFeedback(feedbackReference(for: judgmentID).publication, to: destination)
-  }
-  func feedbackRows<T: Codable>(_ type: T.Type, name: String, budget: FlowFeatureReadBudget = .init()) async throws -> [T] {
-    try budget.beginNavigationCategory()
-    let key = kind(name), records = try await storage.library.records(kind: key)
-    var values: [(Int, T)] = []
-    let ordered = try records.map { row -> (DrawingLibraryRecord, [String: Any], Int) in
-      let json = try ExchangeJSON.validate(row.payload)
-      guard let ordinal = json["ordinal"] as? Int, ordinal >= 0 else { throw FlowPortfolioError.invalid("Feedback navigation order.") }
-      return (row, json, ordinal)
-    }.sorted { $0.2 < $1.2 }
-    // One bounded read invocation reuses exact immutable contexts. Chronological
-    // rows from a feedback batch are adjacent; eight contexts cap open roots.
-    var publications: [DrawingLibraryFeedbackRef: ValidatedExchangePackage] = [:]
-    var publicationOrder: [DrawingLibraryFeedbackRef] = []
-    for (row, json, _) in ordered {
-      if type == FlowPortfolioPruneRevision.self, let raw = json["value"] as? [String: Any], raw["feedback"] == nil {
-        let attributed = try JSONDecoder().decode(FlowLibraryEntity<FlowPortfolioPruneRevision>.self, from: row.payload)
-        guard attributed.profile == key, attributed.ordinal >= 0, attributed.value.id == row.id,
-          attributed.value.action == .modelProposal || attributed.value.action == .inheritedSelection,
-          let typed = attributed.value as? T else { throw FlowPortfolioError.invalid("Human pruning has no canonical assessment.") }
-        values.append((attributed.ordinal, typed)); committedRecords.insert(row.key); continue
-      }
-      let locator = try JSONDecoder().decode(FlowLibraryEntity<FlowFeedbackNavigation>.self, from: row.payload)
-      guard locator.profile == key, locator.ordinal >= 0, locator.value.id == row.id else { throw FlowPortfolioError.invalid("Feedback navigation identity.") }
-      let reference = locator.value.feedback
-      let package: ValidatedExchangePackage
-      if let cached = publications[reference.publication] { package = cached }
-      else {
-        package = try await storage.library.feedback(reference.publication)
-        if publicationOrder.count == 8 { publications.removeValue(forKey: publicationOrder.removeFirst()) }
-        publications[reference.publication] = package; publicationOrder.append(reference.publication)
-      }
-      let value = try autoreleasepool { try FlowFeedbackReader.value(type, reference: reference, id: locator.value.id, package: package, budget: budget) }
-      if var edit = value as? FlowPortfolioPruneRevision {
-        edit.drawing = locator.value.drawing; edit.feedback = locator.value.feedback
-        guard let typed = edit as? T else { throw FlowPortfolioError.invalid("Pruning navigation type.") }; values.append((locator.ordinal, typed))
-      } else { values.append((locator.ordinal, value)) }
-      committedRecords.insert(row.key)
-    }
-    guard Set(values.map { $0.0 }).count == values.count else { throw FlowPortfolioError.invalid("Feedback navigation order.") }
-    return values.sorted { $0.0 < $1.0 }.map { $0.1 }
   }
 }
 
@@ -322,7 +256,7 @@ enum FlowFeedbackReader {
       guard current.supersedes.isEmpty, let result = rank as? T else { throw FlowPortfolioError.invalid("Ranking revision origin.") }; return try finish(result)
     }
     let expected = type == FlowPortfolioChoice.self ? "adaptiveplotter.flow-choice" : "adaptiveplotter.flow-pruning"
-    guard answerType == expected, question["id"] as? String == expected,
+    guard reference.ranking == nil, answerType == expected, question["id"] as? String == expected,
       question["text"] as? String == (type == FlowPortfolioChoice.self ? "Which offered direction did you choose?" : "Which original strokes should remain?"),
       reviewer["kind"] as? String == "human", reviewer["id"] as? String == "local-operator", assessment.supersedes.isEmpty,
       assessment.targets.count == 1, case .asset = assessment.targets[0] else { throw FlowPortfolioError.invalid("Feedback task answer/question.") }
@@ -353,7 +287,7 @@ enum FlowFeedbackReader {
       let region = try decode(record["regionOrStrokes"], ExchangeAsset.self)
       let regionBytes = try exactJSON(region, package: package, budget: budget, maximumBytes: 1024 * 1024)
       guard root.id == prune.candidateID, root.candidateID == prune.candidateID, root.removedIndices.isEmpty,
-        edit.id == prune.id, edit.candidateID == prune.candidateID, edit.programDigest == root.programDigest,
+        edit.rootFeatures == target, edit.id == prune.id, edit.candidateID == prune.candidateID, edit.programDigest == root.programDigest,
         edit.strokeIDs == root.strokeIDs, edit.strokes == root.strokes, edit.removedIndices == prune.removedIndices,
         try JSONDecoder().decode([StrokeID].self, from: regionBytes) == root.strokeIDs,
         prune.affectedIndices.allSatisfy({ root.strokeIDs.indices.contains($0) }),
@@ -476,61 +410,10 @@ extension FlowFeedbackReader {
     budget.features[cacheKey] = value
     return value
   }
-  static func featureAssets(_ package: ValidatedExchangePackage, budget: FlowFeatureReadBudget = .init()) throws -> [ExchangeAsset] {
-    var assets: [ExchangeAsset] = []
-    for capsule in package.rankingCapsules.values {
-      try Task.checkCancellation()
-      let json = try ExchangeJSON.validate(capsule.originalJSON)
-      guard let shown = json["presentations"] as? [[String: Any]] else { throw FlowPortfolioError.invalid("Ranking presentations.") }
-      for value in shown { assets.append(try decodeJSON(value["features"], ExchangeAsset.self)) }
-    }
-    for assessment in package.assessments.values where ["adaptiveplotter.flow-choice", "adaptiveplotter.flow-pruning"].contains(assessment.answerType) {
-      for asset in assessment.supportingAssets {
-        _ = try feature(asset, package: package, budget: budget)
-        assets.append(asset)
-      }
-    }
-    for asset in assets {
-      try Task.checkCancellation()
-      let value = try feature(asset, package: package, budget: budget)
-      if let root = value.rootFeatures { assets.append(root) }
-    }
-    if budget.batchedFiles !== package.files { try package.files.revalidateSelected() }
-    return Array(Set(assets)).sorted { $0.object.description < $1.object.description }
-  }
   static func decodeJSON<T: Decodable>(_ value: Any?, _ type: T.Type) throws -> T {
     guard let value else { throw FlowPortfolioError.invalid("Canonical field unavailable.") }
     return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]))
   }
 
-  /// Both paths use Foundation's JSON and Double decoding. The diagnostic path
-  /// retains the synthesized capsule decoder as an independent parity oracle.
-}
 
-private struct FlowFeedbackProjection: Encodable {
-  let choices: [FlowPortfolioChoice]
-  let pruneRevisions: [FlowPortfolioPruneRevision]
-  let rankings: [FlowPortfolioRanking]
-}
-extension FlowPortfolioStore {
-  /// Diagnostic digest of typed canonical answers plus their exact navigation.
-  /// A frozen original snapshot limits this to preexisting judgments, so adding
-  /// new generated candidates/model masks cannot hide a changed historical row.
-  package func feedbackProjectionDigest(matching original: FlowPortfolioSnapshot? = nil) throws -> String {
-    let choiceIDs = original.map { Set($0.choices.map(\.id)) }
-    let pruneIDs = original.map { Set($0.pruneRevisions.map(\.id)) }
-    let rankingIDs = original.map { Set($0.rankings.map(\.id)) }
-    let projection = FlowFeedbackProjection(
-      choices: state.choices.filter { choiceIDs?.contains($0.id) ?? true },
-      pruneRevisions: state.pruneRevisions.filter { pruneIDs?.contains($0.id) ?? true },
-      rankings: state.rankings.filter { rankingIDs?.contains($0.id) ?? true })
-    if let original {
-      guard projection.choices.count == original.choices.count,
-        projection.pruneRevisions.count == original.pruneRevisions.count,
-        projection.rankings.count == original.rankings.count else {
-        throw FlowPortfolioError.invalid("A preexisting feedback row is missing from the projection.")
-      }
-    }
-    return DrawingArtifactCoding.sha256(try DrawingArtifactCoding.encoder().encode(projection))
-  }
 }

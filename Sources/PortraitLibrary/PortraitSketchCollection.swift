@@ -78,11 +78,18 @@ package final class PortraitSketchCollection {
     return try await library.drawing(receipt.reference)
   }
   package func retainAuthoredStroke(_ drawing: Drawing, intent: DrawingLibraryRetentionIntent,
-    reason: String = "hand-authored-stroke", preparedCrop: FrozenImageInputRecord? = nil) async throws -> Drawing {
+    reason: String = "hand-authored-stroke", preparedCrop: FrozenImageInputRecord? = nil,
+    approval: StudioCodexProof? = nil) async throws -> Drawing {
     try admit(); defer { finished() }
     if let preparedCrop, drawing.input != .present(preparedCrop.reference) { throw DrawingExchangeError.mismatchedParent }
-    let receipt = try await library.retainUnlessCancelled(drawing, reason: reason,
-      closure: preparedCrop.map { .init(input: $0) } ?? .empty, intent: intent)
+    let closure: DrawingLibraryRetainedClosure = preparedCrop.map { .init(input: $0) } ?? .empty
+    let receipt: DrawingLibraryRetention
+    if let approval {
+      receipt = try await approval.retain(drawing, reason: reason, closure: closure, intent: intent, in: library)
+    } else {
+      guard !StudioCodexProof.hasApprovalDigest(drawing) else { throw DrawingExchangeError.mismatchedParent }
+      receipt = try await library.retainUnlessCancelled(drawing, reason: reason, closure: closure, intent: intent)
+    }
     return try await library.drawing(receipt.reference)
   }
   package func retainRedrawnDrawing(_ drawing: Drawing, dependencies: [DrawingRef],

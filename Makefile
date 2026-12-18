@@ -9,7 +9,7 @@ APP_CONFIGURATION ?= $(if $(filter app portrait-studio-app release release-build
 NATIVE_LAYOUT_TEST_FILTER := PortraitStudioWorkspaceLayoutTests|PortraitStudioNativeLayoutTests
 JOURNEY_TEST_FILTER := $(NATIVE_LAYOUT_TEST_FILTER)|PlotterApplicationRuntimeSparseTipCalibrationTests/(fullFourCornerMarkAcceptance|checkpointRevalidationRestoresWithoutAnotherMark|stageFourConsumesExactTipRevision)|PlotterBoundaryEpisodeTests/(boundaryRepeatActionsAggregateAndReplaceAcceptedSet|boundaryAtomicFailurePreservesAcceptedAuthority)|PlotterApplicationRuntimeTests/(resetBoundaryForwardRetainsEarlierLearning|resetObservedTrialAtomically)|PlotterCausalEpisodeEnvironmentTests/(drawingCompletion|cooperativeBoundaryStopRaces|cooperativeBoundaryAtTruth)
 RESPONSIVENESS_TEST_FILTER := Plotter(PenInteraction|CameraCalibration|SpeechEffect|ControllerSession)EpisodeTests|PlotterEpisodeCompositionTests|PlotterApplicationRuntimeTests/resetAllKeepsCameraCalibrationReusable|OperatorWorkspaceAuthorityTests|OperatorWorkspaceSparseTipCalibrationTests|CameraCaptureTests|OverlayStateTests|WorkbenchTopBarLayoutTests|PlotterEpisodeUIActionabilityTests|PlotterLearningPresentationCompilerTests
-DRAWING_APP_TEST_FILTER := DrawingBrowserTests|DrawingEditLifetimeTests|DrawingTransferRouteTests|DrawingLibraryAtomicRetentionTests|DrawingLibraryPhotoQueryTests|DrawingLibraryResultDiscoveryTests/discoverDrawingAfterReopen|FlowAuthoringNavigationTests|DrawingLibraryNavigationTests|DrawingLibraryAdoptionTests|DrawingLibraryWorkspaceTests|DrawingReviewerLayoutTests|WorkbenchStopCompositionTests
+DRAWING_APP_TEST_FILTER := DrawingBrowserTests|DrawingEditLifetimeTests|DrawingTransferRouteTests|DrawingLibraryAtomicRetentionTests|DrawingLibraryPhotoQueryTests|DrawingLibraryResultDiscoveryTests/discoverDrawingAfterReopen|StudioArchiveIsolationTests|StudioArchiveRecoveryTests|PhotoOpeningRegressionTests|StudioPhotoCollectionTests|DrawingLibraryNavigationTests|DrawingLibraryAdoptionTests|DrawingLibraryWorkspaceTests|DrawingReviewerLayoutTests|WorkbenchStopCompositionTests
 
 help:
 	@printf '%s\n' \
@@ -43,7 +43,7 @@ help:
 		'  journey-test       Run retained causal and native layout journeys sequentially.' \
 		'  native-layout-test Run native geometry, rendered controls and scrolling checks.' \
 		'  drawing-architecture-test Verify the evaluated Drawing dependency closure.' \
-		'  test               Run the complete Swift test suite in parallel.' \
+		'  test               Run the complete Swift test suite serially.' \
 		'  check              Validate the app, tests, and repository contract.' \
 		'  strict-check       Run check with strict concurrency and warnings as errors.'
 
@@ -131,8 +131,9 @@ drawing-architecture-test:
 journey-test:
 	swift test --no-parallel --filter '$(JOURNEY_TEST_FILTER)' $(SWIFT_FLAGS)
 
+# Concurrent person segmentation can exhaust Vision's queue across test suites.
 test: drawing-architecture-test
-	swift test --parallel $(SWIFT_FLAGS)
+	swift test --no-parallel $(SWIFT_FLAGS)
 
 check: validate-app test docs-check
 	@git diff --check

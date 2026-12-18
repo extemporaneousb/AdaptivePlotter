@@ -3,16 +3,55 @@ import DrawingLibrary
 import Foundation
 import ImageIO
 import PlotterModel
-import PortraitArtists
+@testable import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 @testable import PortraitStudioUI
 import Testing
 
+// Exact ordered geometry for the portable and device gates. Decode the same
+// bank wire format that a reopened population uses and run the registered route.
+enum PopulationNativeFixture {
+  static func record(photo: PhotoRef, raster: PortraitRaster, paths: [[CGPoint]], id: UUID = UUID(),
+    root: UUID = UUID()) throws -> PopulationRecord {
+    struct Layer: Encodable { let artist: PopulationArtist; let marks: [PopulationMark] }
+    struct Bank: Encodable {
+      let raster: PortraitRaster
+      let bank: [Layer]
+      let order: [PopulationArtist]
+      let fieldWidth: Double
+    }
+    let marks = paths.enumerated().map { i, path in
+      PopulationMark(points: path, region: .face, salience: 0.7,
+        length: hypot(path[1].x - path[0].x, path[1].y - path[0].y), rank: Double(i) / Double(paths.count))
+    }
+    let bank = Bank(raster: raster, bank: [.init(artist: .flow, marks: marks)], order: [.flow], fieldWidth: 0.4)
+    let pool = try JSONDecoder().decode(PortraitLinePool.self, from: JSONEncoder().encode(bank))
+    let index = try pool.indexed()
+    let lines = Array(marks.indices)
+    let members = [PopulationMember(id: id, name: "Two marks", lines: lines, parents: [], metrics: index.evaluate(lines)),
+      PopulationMember(id: UUID(), name: "A short stroke", lines: [1], parents: [], metrics: index.evaluate([1]))]
+    let search = PopulationSearch(seed: 71, study: .styles, steps: [members])
+    let summary = PopulationSummary(id: root, photo: photo, title: "Geometry", previous: nil,
+      createdAt: Date(timeIntervalSince1970: 100))
+    return .init(summary: summary, pool: pool, index: index,
+      poolDigest: try StudioPopulationStore.populationAsset(pool).descriptor.asset.object,
+      search: search, decisionIDs: [], review: .init(round: root, search: search, previous: nil))
+  }
+
+  static func selection(source: Data, raster: PortraitRaster, paths: [[CGPoint]], style: StrokeStyle,
+    id: UUID = UUID()) async throws -> DrawingProgram {
+    let photo = try PortraitDrawingImages.photo(data: source, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: Date())
+    let value = try record(photo: photo.reference, raster: raster, paths: paths, id: id)
+    let proof = try value.provenance(value.search.members[0], style: style)
+    return try await StudioArtists.population.make().produce(photo: photo, source: source, pool: value.pool,
+      index: value.index, provenance: proof).drawing.program
+  }
+}
+
 @Suite("Selected population drawings")
 struct PopulationNativeTests {
   private let source = FlowAuthoringFixture.image(3)
-  private let provenance = Data(#"{"generation":2,"layers":["flow","stippling"]}"#.utf8)
   private let paths: [[CGPoint]] = [
     [.init(x: 0.1, y: 0.1), .init(x: 0.25, y: 0.1)],
     [.init(x: 0.4, y: 0.2), .init(x: 0.42, y: 0.2)],
@@ -31,7 +70,7 @@ struct PopulationNativeTests {
   @MainActor func cropReuseAcrossWidth() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
-    let model = PortraitAuthoringModel(directory: root, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: root)
     await model.open()
     await model.addPhoto(data: source, title: "Width control")
     model.population.options = .init(cropToFace: false, removeBackground: false)
@@ -52,10 +91,10 @@ struct PopulationNativeTests {
   }
 
   @Test("A normalized mark in the top left stays there in the actual retained PNG preview")
-  func preview() throws {
+  func preview() async throws {
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
-    let program = try PopulationNativeProducer.program(raster: analysis(source), paths: paths,
-      style: style, candidateID: UUID(), provenance: provenance)
+    let program = try await PopulationNativeFixture.selection(source: source, raster: analysis(source),
+      paths: paths, style: style)
     #expect(program.fieldExtent.width == 50 && program.fieldExtent.height == 100)
     #expect(program.strokes[0].path.start.x == 5 && program.strokes[0].path.start.y == 90)
     let png = try PortraitDrawingPreview.png(program)
@@ -89,10 +128,22 @@ struct PopulationNativeTests {
     try await library.commitRecords([], closure: .init(photo: sameBytes))
     let id = UUID(), pool = UUID(), event = UUID(), raster = try analysis(source)
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+    let record = try PopulationNativeFixture.record(photo: photo.reference, raster: raster, paths: paths, id: id, root: pool)
+    let provenance = try record.provenance(record.search.members[0], style: style)
+    let host = ArtistHost()
     func prepare(_ owner: DrawingLibrary) async throws -> DrawingLibraryPreparedRetention {
-      try await PopulationNativeDrawing.prepare(in: owner, photo: photo.reference, source: source,
-        raster: raster, paths: paths, style: style, title: "Two marks",
-        provenance: provenance, candidateID: id, inputID: pool)
+      let member = record.search.members[0]
+      let draft = try await PopulationNativeDrawing.draft(in: owner, record: record, member: member,
+        source: source, style: style, host: host)
+      let displayed = try #require(try PopulationSheet(record).geometry(for: member))
+      #expect(draft.artifacts.pool == record.poolDigest && draft.artifacts.candidateID == member.id)
+      #expect(draft.artifacts.marks.map(\.index) == member.lines)
+      #expect(draft.artifacts.marks.map(\.displayed) == displayed.paths.map(\.id))
+      #expect(draft.artifacts.marks.map(\.stroke) == draft.drawing.program.strokes.map(\.id))
+      #expect(draft.drawing.program.strokes.map(\.path.points) == displayed.paths.map(\.points))
+      #expect(draft.drawing.program.strokes.allSatisfy { $0.style == style })
+      #expect(draft.dependencies.isEmpty && draft.provenance.seed == record.search.seed)
+      return try await PopulationNativeDrawing.prepare(in: owner, draft: draft, title: member.name)
     }
     let key = DrawingLibraryRecordKey(kind: "test.population-selection", id: pool)
     func publish(_ prepared: DrawingLibraryPreparedRetention, in owner: DrawingLibrary) async throws {
@@ -108,15 +159,18 @@ struct PopulationNativeTests {
     let reopened = DrawingLibrary(directoryURL: directory)
     let retry = try await prepare(reopened)
     #expect(retry.reference == ref)
+    let counts = await host.statistics()
+    #expect(counts.compilations == 1 && counts.cacheHits == 1)
     try await publish(retry, in: reopened)
     #expect(try await reopened.record(key)?.drawings == [ref])
     let page = try await reopened.drawings(in: .photo(photo.reference))
     #expect(page.entries.map(\.reference) == [ref])
     #expect(page.entries.first?.title == "Two marks")
     #expect(try await reopened.drawings(in: .photo(sameBytes.reference)).entries.isEmpty)
-    let sibling = try await PopulationNativeDrawing.prepare(in: reopened, photo: photo.reference,
-      source: source, raster: raster, paths: [paths[1]], style: style, title: "A short stroke",
-      provenance: Data(#"{"generation":3,"layers":["stippling"]}"#.utf8), candidateID: UUID(), inputID: pool)
+    let second = record.search.members[1]
+    let siblingDraft = try await PopulationNativeDrawing.draft(in: reopened, record: record, member: second,
+      source: source, style: style)
+    let sibling = try await PopulationNativeDrawing.prepare(in: reopened, draft: siblingDraft, title: second.name)
     #expect(try await reopened.commitRetention(sibling).reference != ref)
     let inputs = try await reopened.inputs(for: photo.reference)
     #expect(inputs.entries.map(\.reference.revision) == [pool])
@@ -127,8 +181,8 @@ struct PopulationNativeTests {
     let receiver = DrawingLibrary(directoryURL: root.appendingPathComponent("receiver"))
     #expect(try await receiver.importDrawings(from: destination) == [ref])
     let drawing = try await receiver.drawing(ref)
-    let original = try PopulationNativeProducer.program(raster: raster, paths: paths,
-      style: style, candidateID: id, provenance: provenance)
+    let original = prepared.drawing.program
+    try PopulationNativeProducer.verify(drawing, photo: photo, pool: record.pool, index: record.index)
     #expect(drawing.program == original)
     #expect(drawing.units.nominalPenWidthMM == nil)
     #expect(drawing.producer.id == "adaptiveplotter.population")
@@ -155,32 +209,67 @@ struct PopulationNativeTests {
   func safeguards() async throws {
     let photo = try PortraitDrawingImages.photo(data: source, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: Date())
     let other = FlowAuthoringFixture.image(5)
-    let settings = try PopulationNativeProducer.Settings(candidateID: UUID(),
-      style: StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID()),
-      nominalPenWidthMM: nil, provenance: provenance)
+    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
     let raster = try analysis(source)
-    let producer = PopulationNativeProducer()
+    let record = try PopulationNativeFixture.record(photo: photo.reference, raster: raster, paths: paths)
+    let member = record.search.members[0]
+    let proof = try record.provenance(member, style: style)
+    let host = ArtistHost()
+    let producer = StudioArtists.population.make(host: host)
     await #expect(throws: DrawingExchangeError.self) {
-      try await producer.produce(input: .init(photo: photo, source: other, raster: raster, paths: paths), settings: settings)
+      try await producer.produce(photo: photo, source: other, pool: record.pool, index: record.index, provenance: proof)
     }
-    let stale = try analysis(other)
+    let stale = try PopulationNativeFixture.record(photo: photo.reference, raster: analysis(other), paths: paths)
     await #expect(throws: DrawingExchangeError.self) {
-      try await producer.produce(input: .init(photo: photo, source: source, raster: stale, paths: paths), settings: settings)
+      try await producer.produce(photo: photo, source: source, pool: stale.pool, index: stale.index, provenance: proof)
     }
-    do {
-      _ = try await producer.produce(input: .init(photo: photo, source: source, raster: raster,
-        paths: [[.zero, .zero]]), settings: settings)
-      Issue.record("A degenerate selected mark reached retention")
-    } catch let refusal as ArtistInvocationFailure {
-      #expect(refusal.underlyingError as? PlotterModelError == .invalidValue("Population stroke contains redundant microsegments"))
-      #expect(refusal.provenance.identity.artist == "adaptiveplotter.population")
-      #expect(refusal.provenance.attempt == .replay)
-      guard case .image(let digest, let crop, _) = refusal.provenance.input else {
-        Issue.record("The failed selection lost its exact crop provenance")
-        return
-      }
-      #expect(digest == photo.record.original.object)
-      #expect(crop.cropX == 10 && crop.cropY == 0 && crop.cropWidth == 20 && crop.cropHeight == 40)
+    let substituted = try PopulationNativeFixture.record(photo: photo.reference, raster: raster, paths: Array(paths.reversed()))
+    await #expect(throws: PopulationError.self) {
+      try await producer.produce(photo: photo, source: source, pool: substituted.pool, index: substituted.index, provenance: proof)
+    }
+    await #expect(throws: PopulationError.self) {
+      try await producer.produce(photo: photo, source: source, pool: record.pool, index: substituted.index, provenance: proof)
+    }
+    await #expect(throws: ArtistDiagnostic.self) {
+      try await producer.produce(photo: photo, source: source, pool: record.pool, index: record.index,
+        provenance: proof, budget: .init(maximumStrokes: 1, maximumPoints: 10, maximumFeedbackCalls: 0))
+    }
+    #expect(await host.statistics().compilations == 0)
+    let draft = try await producer.produce(photo: photo, source: source, pool: record.pool, index: record.index, provenance: proof)
+    #expect(draft.provenance.identity.artist == "adaptiveplotter.population")
+    #expect(draft.provenance.attempt == .replay)
+    guard case .image(let digest, let crop, let ref) = draft.provenance.input else {
+      Issue.record("The selected member lost its exact crop provenance")
+      return
+    }
+    #expect(digest == photo.record.original.object && ref == draft.drawing.input)
+    #expect(crop.cropX == 10 && crop.cropY == 0 && crop.cropWidth == 20 && crop.cropHeight == 40)
+    let swapped = try await producer.produce(photo: photo, source: source, pool: record.pool, index: record.index,
+      provenance: record.provenance(record.search.members[1], style: style))
+    let wrong = try Drawing(program: swapped.drawing.program, input: draft.drawing.input, parent: .none,
+      producer: draft.drawing.producer, units: draft.drawing.units)
+    #expect(throws: PopulationError.self) {
+      try PopulationNativeProducer.verify(wrong, photo: photo, pool: record.pool, index: record.index)
+    }
+    let otherRaster = try PortraitImageAnalyzer.analyze(data: source,
+      options: .init(cropToFace: false, removeBackground: false), maximumDimension: 40)
+    let foreign = try #require(try PortraitDrawingImages.input(raster: otherRaster, field: draft.drawing.program.fieldExtent,
+      data: source, photo: photo, identity: .init(issuer: photo.reference.issuer, revision: record.summary.root)))
+    let wrongCrop = try Drawing(program: draft.drawing.program, input: .present(foreign.reference), parent: .none,
+      producer: draft.drawing.producer, units: draft.drawing.units)
+    #expect(wrongCrop.input != draft.drawing.input)
+    #expect(throws: PopulationError.self) {
+      try PopulationNativeProducer.verify(wrongCrop, photo: photo, pool: record.pool, index: record.index)
+    }
+    let attempt = ArtistAttempt.sample(UUID())
+    let sample = try await producer.produce(photo: photo, source: source, pool: record.pool, index: record.index,
+      provenance: proof, attempt: attempt)
+    #expect(sample.provenance.attempt == attempt)
+    #expect(sample.drawing.program == draft.drawing.program)
+    guard case .compilerReplay = sample.use else { Issue.record("Comparison unexpectedly recompiled"); return }
+    let degenerate = [[CGPoint.zero, .zero], paths[1]]
+    #expect(throws: PortraitDrawingError.self) {
+      try PopulationNativeFixture.record(photo: photo.reference, raster: raster, paths: degenerate)
     }
   }
 }

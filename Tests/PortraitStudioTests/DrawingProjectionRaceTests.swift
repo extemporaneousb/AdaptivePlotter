@@ -2,22 +2,12 @@ import DrawingLibrary
 import Foundation
 import PlotterModel
 import PortraitCore
+import PortraitLibrary
 import PortraitStudioUI
 import Testing
 
-private actor DrawingReadGate {
-  private var entered = false
-  private var observer: CheckedContinuation<Void, Never>?
-  private var pending: CheckedContinuation<Void, Never>?
-  func pause() async {
-    entered = true; observer?.resume(); observer = nil
-    await withCheckedContinuation { pending = $0 }
-  }
-  func waitUntilEntered() async {
-    if entered { return }
-    await withCheckedContinuation { observer = $0 }
-  }
-  func release() { pending?.resume(); pending = nil }
+private extension DrawingLibrary {
+  func holdSelectionRead(_ gate: DrawingEditCommitGate) throws { try gate.hold() }
 }
 
 @Suite("Exact drawing projection arbitration", .serialized)
@@ -68,111 +58,78 @@ struct DrawingProjectionRaceTests {
     return reference
   }
 
-  @Test("Unsupported per-record plot requirements remain inspectable but cannot replace projected selection")
+  @Test("Unsupported per-record plot requirements remain inspectable but cannot be sent")
   func unsupportedPlotCannotPublish() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-unsupported-projection-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root.appendingPathComponent("library"))
     let (prior, _) = try await pair(library)
-    let model = PortraitStudioModel(library: library)
-    try await model.projectDrawing(prior)
+    let model = DrawingLibraryBrowserModel(sketches: PortraitSketchCollection(library: library))
+    await model.select(prior.reference).value
+    let request = try #require(model.makeHandoffRequest())
     let bag = root.appendingPathComponent("unsupported-exchange")
     let reference = try unsupportedExchange(program: prior.program, at: bag)
     #expect(try await library.importDrawings(from: bag) == [reference])
     let exact = try await library.drawing(reference)
     #expect(exact.program == prior.program && exact.capabilities.supported.isEmpty)
     #expect(try await library.drawings().entries.contains { $0.reference == reference })
-    await #expect(throws: DrawingExchangeError.unsupportedFeature("example.unsupported-plot/1")) {
-      try await model.projectDrawing(exact)
-    }
-    #expect(model.currentDrawing?.reference == prior.reference)
-    #expect(model.projectedDrawing?.reference == prior.reference)
-    #expect(model.sketches.selected?.reference == prior.reference)
+    await model.select(reference).value
+    #expect(model.sketches.selected?.reference == reference)
+    #expect(!request.isCurrent && !model.canSendSelected)
+    #expect(model.makeHandoffRequest() == nil)
     var callbackWasInvoked = false
-    let refusal = await model.acceptDrawingProjection(exact) { callbackWasInvoked = true }
-    #expect(refusal != nil && !callbackWasInvoked)
-    #expect(model.currentDrawing?.reference == prior.reference)
-    #expect(model.projectedDrawing?.reference == prior.reference)
-    #expect(model.sketches.selected?.reference == prior.reference)
+    await model.sendSelected { _, _ in callbackWasInvoked = true; return nil }
+    #expect(!callbackWasInvoked)
     try await library.exportDrawing(reference, to: root.appendingPathComponent("preserved.zip"))
     #expect(try await library.drawing(reference).requiredFeatures == ["example.unsupported-plot/1"])
-    await model.shutdown(); await library.closeLibrary()
+    model.close()
+    await model.sketches.shutdown()
+    await library.closeLibrary()
   }
 
-  @Test("An older delayed read cannot overwrite a newer equal-geometry exact ref")
-  func newerSelectionWins() async throws {
+  @Test("An interrupted Library read cannot overwrite a newer exact selection, clear or close",
+    arguments: ["selection", "save", "clear", "collection", "cancel", "shutdown", "close"])
+  func newerSelectionWins(mode: String) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-projection-race-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
     let (first, second) = try await pair(library)
     #expect(first.program == second.program && first.reference != second.reference)
-    let gate = DrawingReadGate()
-    let model = PortraitStudioModel(library: library, drawingLoader: { ref in
-      if ref == first.reference { await gate.pause() }
-      return try await library.drawing(ref)
-    })
-    let older = Task { try await model.projectDrawing(first) }
-    await gate.waitUntilEntered()
-    try await model.projectDrawing(second)
-    await gate.release()
-    await #expect(throws: CancellationError.self) { try await older.value }
-    #expect(model.projectedDrawing?.reference == second.reference)
-    #expect(model.currentDrawing?.reference == second.reference)
-    #expect(model.sketches.selected?.reference == second.reference)
-    await model.shutdown(); await library.closeLibrary()
-  }
-
-  @Test("Save, explicit clear and a loaded collection selection invalidate an older projection read")
-  func otherSelectionPublicationsWin() async throws {
-    for mode in ["save", "clear", "collection"] {
-      let root = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-selection-race-" + UUID().uuidString)
-      defer { try? FileManager.default.removeItem(at: root) }
-      let library = DrawingLibrary(directoryURL: root)
-      let (first, second) = try await pair(library), gate = DrawingReadGate()
-      let model = PortraitStudioModel(library: library, drawingLoader: { ref in
-        if ref == first.reference { await gate.pause() }
-        return try await library.drawing(ref)
-      })
-      let old = Task { try await model.projectDrawing(first) }
-      await gate.waitUntilEntered()
-      switch mode {
-      case "save": _ = try await model.saveAuthoredDrawing(second, isStillCurrent: { true })
-      case "clear": model.clearDrawingSelection()
-      default: try model.sketches.selectLoaded(second)
-      }
-      await gate.release()
-      await #expect(throws: CancellationError.self) { try await old.value }
-      #expect(model.currentDrawing?.reference != first.reference)
-      #expect(model.projectedDrawing?.reference != first.reference)
-      if mode != "clear" { #expect(model.sketches.selected?.reference == second.reference) }
-      await model.shutdown(); await library.closeLibrary()
+    let sketches = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel(sketches: sketches)
+    let saved = try await sketches.retain(second, reason: "save")
+    let gate = DrawingEditCommitGate()
+    let blocker = Task.detached { try await library.holdSelectionRead(gate) }
+    defer { gate.release() }
+    try #require(await gate.waitUntilHeld())
+    let old = browser.select(first.reference)
+    while sketches.inFlight == 0 { await Task.yield() }
+    var expected: DrawingRef?
+    var pending: Task<Void, Never>?
+    switch mode {
+    case "selection":
+      pending = browser.select(second.reference)
+      expected = second.reference
+    case "save":
+      try sketches.selectLoaded(saved)
+      expected = saved.reference
+    case "clear": sketches.clearSelection()
+    case "collection":
+      try sketches.selectLoaded(second)
+      expected = second.reference
+    case "cancel": old.cancel()
+    case "shutdown":
+      pending = Task { await sketches.shutdown() }
+      while !sketches.isClosing { await Task.yield() }
+    default: browser.close()
     }
-  }
-
-  @Test("Cancellation, shutdown and a changed caller predicate cannot publish a delayed selection")
-  func invalidatedReadCannotPublish() async throws {
-    for mode in ["cancel", "shutdown", "caller"] {
-      let root = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-projection-invalid-" + UUID().uuidString)
-      defer { try? FileManager.default.removeItem(at: root) }
-      let library = DrawingLibrary(directoryURL: root)
-      let (first, _) = try await pair(library)
-      let gate = DrawingReadGate()
-      let model = PortraitStudioModel(library: library, drawingLoader: { ref in
-        await gate.pause()
-        return try await library.drawing(ref)
-      })
-      var callerIsCurrent = true
-      let delayed = Task { try await model.projectDrawing(first, isStillCurrent: { callerIsCurrent }) }
-      await gate.waitUntilEntered()
-      switch mode {
-      case "cancel": delayed.cancel()
-      case "shutdown": await model.shutdown()
-      default: callerIsCurrent = false
-      }
-      await gate.release()
-      await #expect(throws: CancellationError.self) { try await delayed.value }
-      #expect(model.projectedDrawing == nil && model.currentDrawing == nil && model.sketches.selected == nil)
-      await model.shutdown(); await library.closeLibrary()
-    }
+    gate.release()
+    try await blocker.value
+    await old.value
+    await pending?.value
+    #expect(sketches.selected?.reference == expected)
+    browser.close()
+    await sketches.shutdown()
+    await library.closeLibrary()
   }
 }

@@ -24,6 +24,7 @@ package enum LibraryExchangeCatalogSelection {
     }
     let fd = Darwin.open(markerPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
     guard fd >= 0 else { throw DrawingLibraryDatabaseError.database("Exchange authority marker cannot be opened") }
+    DrawingLibraryDiagnostics.shared.trace("authorityReadOpens")
     defer { Darwin.close(fd) }
     var opened = stat()
     guard fstat(fd, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino else {
@@ -31,6 +32,7 @@ package enum LibraryExchangeCatalogSelection {
     }
     var bytes = [UInt8](repeating: 0, count: 4097)
     let count = Darwin.read(fd, &bytes, bytes.count)
+    if count > 0 { DrawingLibraryDiagnostics.shared.trace("authorityReadBytes", count: count) }
     guard count > 0, count <= 4096, database.lastPathComponent == "drawing-library.sqlite" else {
       throw DrawingLibraryDatabaseError.database("Unknown or corrupt exchange authority marker; explicit recovery required")
     }

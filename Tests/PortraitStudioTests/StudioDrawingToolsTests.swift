@@ -28,7 +28,7 @@ struct StudioDrawingToolsTests {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let authoring = PortraitAuthoringModel(directory: root, library: library, purpose: .validationFixture)
+    let authoring = PortraitAuthoringModel(directory: root, library: library)
     let source = FlowAuthoringFixture.image(3)
     await authoring.open(forFraming: true)
     await authoring.addPhoto(data: source, title: "Current crop")

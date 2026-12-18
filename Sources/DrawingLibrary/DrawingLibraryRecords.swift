@@ -12,7 +12,7 @@ public struct DrawingLibraryRecordKey: Hashable, Codable, Sendable {
   public let id: UUID
   public init(kind: String, id: UUID) { self.kind = kind; self.id = id }
 }
-public struct DrawingLibraryRecord: Codable, Sendable {
+public struct DrawingLibraryRecord: Codable, Equatable, Sendable {
   public let kind: String
   public let id: UUID
   public let payload: Data
@@ -24,16 +24,6 @@ public struct DrawingLibraryRecord: Codable, Sendable {
   public init(kind: String, id: UUID, payload: Data, drawings: [DrawingRef] = [], photos: [PhotoRef] = [], inputs: [ImageInputRef] = [], assets: [ExchangeDigest] = []) {
     self.kind=kind;self.id=id;self.payload=payload;self.drawings=drawings;self.photos=photos;self.inputs=inputs;self.assets=assets
   }
-}
-public struct DrawingLibraryRecordCursor: Sendable {
-  let drawing: DrawingRef
-  let kind: String
-  let generation: DrawingLibraryGeneration
-  let id: String
-}
-public struct DrawingLibraryRecordPage: Sendable {
-  public let entries: [DrawingLibraryRecord]
-  public let next: DrawingLibraryRecordCursor?
 }
 package struct DrawingLibraryExistingRetention: Codable, Sendable {
   let metadata:LibraryExchangeMetadata
@@ -51,60 +41,75 @@ package struct DrawingLibraryRecordBatch: Codable, Sendable {
   let removing:[DrawingLibraryRecordKey]
   let photoMetadata:[DrawingLibraryPhotoMetadataUpdate]?
   let drawingRetention:[DrawingLibraryRetentionMutation]?
-  init(records:[DrawingLibraryRecord],removing:[DrawingLibraryRecordKey],photoMetadata:[DrawingLibraryPhotoMetadataUpdate]=[],drawingRetention:[DrawingLibraryRetentionMutation]=[]) {
+  let expectedRevision: DrawingLibraryRevision?
+  let immutableKinds: [String]?
+  init(records:[DrawingLibraryRecord],removing:[DrawingLibraryRecordKey],photoMetadata:[DrawingLibraryPhotoMetadataUpdate]=[],
+    drawingRetention:[DrawingLibraryRetentionMutation]=[], expectedRevision: DrawingLibraryRevision? = nil,
+    immutableKinds: Set<String> = []) {
     self.records=records;self.removing=removing;self.photoMetadata=photoMetadata;self.drawingRetention=drawingRetention
+    self.expectedRevision = expectedRevision
+    self.immutableKinds = immutableKinds.isEmpty ? nil : immutableKinds.sorted()
   }
 }
 
 extension DrawingLibrary {
   public func record(_ key:DrawingLibraryRecordKey)throws->DrawingLibraryRecord? {
+    try record(key, maximumPayloadBytes: nil)
+  }
+  /// Bound the SQL envelope before copying it into Swift. A present, oversized
+  /// row must fail closed rather than be interpreted as an absent dependency.
+  package func record(_ key: DrawingLibraryRecordKey, maximumPayloadBytes: Int?) throws -> DrawingLibraryRecord? {
+    DrawingLibraryDiagnostics.shared.trace("domainQueries." + key.kind)
     guard let db=try commonReadDatabase(),try tableExists("domain_record",in:db) else { return nil }
     return try db.readSnapshot { db in
-      guard let raw=try db.scalar("SELECT payload FROM domain_record WHERE kind=? AND id=?",[key.kind,key.id.uuidString.lowercased()]) else { return nil }
+      let raw: String
+      let args = [key.kind, key.id.uuidString.lowercased()]
+      if let maximumPayloadBytes {
+        guard maximumPayloadBytes > 0 else { throw DrawingLibraryError.invalidQuery }
+        let sql = "SELECT CASE WHEN length(CAST(payload AS BLOB))<=CAST(? AS INTEGER) THEN payload END FROM domain_record WHERE kind=? AND id=?"
+        guard let row = try db.rows(sql, [String(maximumPayloadBytes)] + args).first else { return nil }
+        guard let value = row[0] else { throw DrawingExchangeError.limit("Library record size") }
+        raw = value
+      } else {
+        guard let value = try db.scalar("SELECT payload FROM domain_record WHERE kind=? AND id=?",args) else { return nil }
+        raw = value
+      }
       let value=try db.decode(DrawingLibraryRecord.self,raw)
+      DrawingLibraryDiagnostics.shared.trace("domainRows." + key.kind)
       guard value.key==key else { throw DrawingLibraryError.invalidIdentity };return value
     }
   }
   public func records(kind:String) throws -> [DrawingLibraryRecord] {
+    DrawingLibraryDiagnostics.shared.trace("domainQueries." + kind)
     guard let db=try commonReadDatabase(),try tableExists("domain_record",in:db) else { return [] }
     return try db.readSnapshot { db in
-      try db.rows("SELECT payload FROM domain_record WHERE kind=? ORDER BY id",[kind]).map { try db.decode(DrawingLibraryRecord.self,$0[0]) }
-    }
-  }
-  /// Bounded exact-reference navigation. Oversized domain payloads are refused
-  /// before SQLite returns them; artwork belongs in CAS, not navigation rows.
-  public func records(kind: String, for drawing: DrawingRef, limit: Int = 50,
-    after: DrawingLibraryRecordCursor? = nil) throws -> DrawingLibraryRecordPage {
-    guard limit > 0, limit <= 500, !kind.isEmpty else { throw DrawingLibraryError.invalidQuery }
-    if let after, after.drawing != drawing || after.kind != kind { throw DrawingLibraryError.invalidQuery }
-    guard let db = try commonReadDatabase() else { return .init(entries: [], next: nil) }
-    return try db.readSnapshot { db in
-      try assertSourceReference(.drawing(drawing), database: db)
-      let generation = try db.generation
-      if let after, after.generation != generation { throw DrawingLibraryError.staleSelection }
-      let rows = try db.rows("SELECT r.id,length(CAST(r.payload AS BLOB)),CASE WHEN length(CAST(r.payload AS BLOB))<=65536 THEN r.payload ELSE NULL END FROM domain_reference d JOIN domain_record r ON r.kind=d.kind AND r.id=d.id WHERE d.target_kind='drawing' AND d.namespace=? AND d.identity=? AND d.digest=? AND d.kind=? AND r.id>? ORDER BY r.id LIMIT ?", [drawing.issuer.uuidString.lowercased(), drawing.revision.uuidString.lowercased(), drawing.digest.description, kind, after?.id ?? "", String(limit + 1)])
-      let page = Array(rows.prefix(limit))
-      let entries = try page.map { row -> DrawingLibraryRecord in
-        guard let size = row[1].flatMap(Int.init), size <= 65536, let raw = row[2] else { throw DrawingLibraryError.invalidQuery }
-        let record = try db.decode(DrawingLibraryRecord.self, raw)
-        guard record.kind == kind, record.id.uuidString.lowercased() == row[0], record.drawings.contains(drawing) else { throw DrawingLibraryError.invalidIdentity }
-        return record
+      try db.rows("SELECT payload FROM domain_record WHERE kind=? ORDER BY id",[kind]).map { row in
+        let value = try db.decode(DrawingLibraryRecord.self, row[0])
+        DrawingLibraryDiagnostics.shared.trace("domainRows." + kind)
+        return value
       }
-      let next: DrawingLibraryRecordCursor? = rows.count > limit ? .init(drawing: drawing, kind: kind, generation: generation, id: page.last![0]!) : nil
-      return .init(entries: entries, next: next)
     }
   }
   public func asset(_ digest:ExchangeDigest,maximumBytes:Int=DrawingExchangeLimits.maximumProgramBytes)throws->Data {
     guard let db=try commonReadDatabase(),try tableExists("dx_object",in:db),let raw=try db.scalar("SELECT byte_length FROM dx_object WHERE digest=?",[digest.description]),let length=UInt64(raw),length<=UInt64(max(0,maximumBytes)) else { throw DrawingLibraryError.corruptAsset(digest) }
     return try db.readSnapshot { db in
       let path="objects/sha256/"+digest.description
-      return try VerifiedExchangeFiles(catalogRoot:directoryURL,inventory:[.init(path:path,storagePath:path,digest:digest,byteLength:length)]).record(digest,maximumBytes:maximumBytes)
+      let data = try VerifiedExchangeFiles(catalogRoot:directoryURL,inventory:[.init(path:path,storagePath:path,digest:digest,byteLength:length)]).record(digest,maximumBytes:maximumBytes)
+      DrawingLibraryDiagnostics.shared.trace("assetReads")
+      DrawingLibraryDiagnostics.shared.trace("assetReadBytes", count: data.count)
+      return data
     }
   }
-  public func commitRecords(_ records:[DrawingLibraryRecord],removing:[DrawingLibraryRecordKey]=[],assets:[DrawingLibraryClosureAsset]=[],intent:DrawingLibraryCommitIntent = .init(),closure:DrawingLibraryRetainedClosure = .empty,photoMetadata:[DrawingLibraryPhotoMetadataUpdate]=[])throws {
+  /// Preconditions are checked before staging and during recovery in the
+  /// writer transaction. A retry of the identical committed intent is a no-op.
+  public func commitRecords(_ records: [DrawingLibraryRecord], removing: [DrawingLibraryRecordKey] = [],
+    assets: [DrawingLibraryClosureAsset] = [], intent: DrawingLibraryCommitIntent = .init(),
+    closure: DrawingLibraryRetainedClosure = .empty, photoMetadata: [DrawingLibraryPhotoMetadataUpdate] = [],
+    immutableKinds: Set<String> = [], ifUnchanged expected: DrawingLibraryRevision? = nil) throws {
     let catalog=try commonCatalog()
     defer { refreshOwnership() }
-    let batch=DrawingLibraryRecordBatch(records:records,removing:removing,photoMetadata:photoMetadata)
+    let batch = DrawingLibraryRecordBatch(records: records, removing: removing, photoMetadata: photoMetadata,
+      expectedRevision: expected, immutableKinds: immutableKinds)
     guard photoMetadata.count <= 10_000 else { throw DrawingLibraryError.invalidQuery }
     for update in photoMetadata { try catalog.validatePhotoPatch(update.patch) }
     let request=try domainRequest(batch,assets:assets+closure.assets,closureRecords:closure.records)
@@ -114,6 +119,15 @@ extension DrawingLibrary {
     let commit=DrawingLibraryDomainCommit(intent:intent.id,request:request,batch:batch,retained:[])
     _ = try catalog.publish(prepared.package,domainCommit:commit)
   }
+  /// Authenticate a records-only receipt against its original immutable
+  /// transaction. Replacing both a record and its current head is insufficient.
+  package func committedRecords(_ records: [DrawingLibraryRecord], intent: UUID) throws -> Bool {
+    guard let db = try commonReadDatabase(),
+      let digest = try db.scalar("SELECT request_digest FROM domain_commit WHERE id=?", [intent.uuidString.lowercased()])
+      else { return false }
+    return try domainRequest(.init(records: records, removing: []), assets: []).description == digest
+  }
+
   package func domainRequest(_ batch:DrawingLibraryRecordBatch,assets:[DrawingLibraryClosureAsset],retentionRequest:ExchangeDigest?=nil,closureRecords:[DrawingLibraryClosureRecord]=[])throws->ExchangeDigest {
     let recordCount: Int = batch.records.count + batch.removing.count
     let mutationCount: Int = (batch.photoMetadata?.count ?? 0) + (batch.drawingRetention?.count ?? 0)
@@ -128,6 +142,8 @@ extension DrawingLibrary {
     for size in assets.map({$0.bytes.count})+closureRecords.map({$0.originalJSON.count}) {
       guard size<=256*1024*1024-total else { throw DrawingExchangeError.limit("Commit asset bytes") };total += size
     }
+    // Preconditions protect an unpublished write. They are not part of its
+    // content digest, so a retry after an uncertain COMMIT keeps its identity.
     let ordered=DrawingLibraryRecordBatch(records:batch.records.sorted { ($0.kind,$0.id.uuidString)<($1.kind,$1.id.uuidString) },removing:batch.removing.sorted { ($0.kind,$0.id.uuidString)<($1.kind,$1.id.uuidString) },photoMetadata:batch.photoMetadata ?? [],drawingRetention:batch.drawingRetention ?? [])
     let encoder=DrawingArtifactCoding.encoder()
     let object:[String:Any] = ["batch":ExchangeDigest.hash(try encoder.encode(ordered)).description,"assets":try assets.map { value -> String in
@@ -219,10 +235,25 @@ extension LibraryExchangeCatalog {
     let recordKeys = Set(batch.records.map(\.key)), removedKeys = Set(batch.removing)
     guard recordKeys.count == batch.records.count,
       removedKeys.count == batch.removing.count, recordKeys.isDisjoint(with: removedKeys) else { throw DrawingExchangeError.limit("Domain records") }
+    if let expected = batch.expectedRevision, try database.recordRevision() != expected {
+      throw DrawingLibraryError.staleSelection
+    }
+    let immutable = Set(batch.immutableKinds ?? [])
+    guard immutable.count <= 10_000, immutable.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 256 }),
+      !batch.removing.contains(where: { immutable.contains($0.kind) }) else { throw DrawingLibraryError.invalidQuery }
     var bytes=0
     for record in batch.records {
       guard !record.kind.isEmpty,record.kind.utf8.count<=256,record.payload.count<=ExchangeJSON.maximumRecordBytes,record.payload.count<=16*1024*1024-bytes,record.drawings.count+record.photos.count+record.inputs.count+record.assets.count<=10_000 else { throw DrawingExchangeError.limit("Domain record bytes") };bytes += record.payload.count
       _ = try ExchangeJSON.validate(record.payload)
+      if immutable.contains(record.kind) {
+        DrawingLibraryDiagnostics.shared.trace("domainQueries." + record.kind)
+        if let raw = try database.scalar("SELECT payload FROM domain_record WHERE kind=? AND id=?",
+          [record.kind, record.id.uuidString.lowercased()]) {
+          let previous = try database.decode(DrawingLibraryRecord.self, raw)
+          DrawingLibraryDiagnostics.shared.trace("domainRows." + record.kind)
+          guard previous == record else { throw DrawingLibraryError.staleSelection }
+        }
+      }
       let refs:[LibraryExchangeReference]=record.drawings.map{.drawing($0)}+record.photos.map{.photo($0)}+record.inputs.map{.input($0)}
       for ref in refs where !included.contains(ref) { _ = try lookup(ref) }
       for digest in record.assets where !objects.contains(digest) {
@@ -245,11 +276,15 @@ extension LibraryExchangeCatalog {
       let refs:[LibraryExchangeReference]=record.drawings.map{.drawing($0)}+record.photos.map{.photo($0)}+record.inputs.map{.input($0)}
       let id=record.id.uuidString.lowercased()
       try database.execute("INSERT INTO domain_record(kind,id,payload) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload",[record.kind,id,try database.encode(record)])
+      DrawingLibraryDiagnostics.shared.trace("domainWrites." + record.kind)
       try database.execute("DELETE FROM domain_reference WHERE kind=? AND id=?",[record.kind,id])
       for ref in refs { try database.execute("INSERT OR IGNORE INTO domain_reference(kind,id,target_kind,namespace,identity,digest) VALUES(?,?,?,?,?,?)",[record.kind,id]+ref.key.map(Optional.some)+[ref.digest.description]) }
       try database.execute("DELETE FROM domain_asset WHERE kind=? AND id=?",[record.kind,id])
       for digest in Set(record.assets) { try database.execute("INSERT INTO domain_asset(kind,id,digest) VALUES(?,?,?)",[record.kind,id,digest.description]) }
     }
-    for key in batch.removing { try database.execute("DELETE FROM domain_record WHERE kind=? AND id=?",[key.kind,key.id.uuidString.lowercased()]) }
+    for key in batch.removing {
+      try database.execute("DELETE FROM domain_record WHERE kind=? AND id=?",[key.kind,key.id.uuidString.lowercased()])
+      DrawingLibraryDiagnostics.shared.trace("domainWrites." + key.kind)
+    }
   }
 }

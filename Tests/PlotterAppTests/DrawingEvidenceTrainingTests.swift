@@ -59,7 +59,7 @@ struct DrawingEvidenceTrainingTests {
         pose: .front, captureSessionID: sameSession ? session : UUID())
       let photo = try DrawingImageRecords.photo(identity: .init(issuer: UUID()), original: pixels, width: 2, height: 2,
         acquired: .unknown(provenance: "fixture"), imported: .unknown(provenance: "fixture"),
-        captureFactsJSON: encoder.encode(FlowPortfolioCaptureProvenance(photo: captured)))
+        captureFactsJSON: encoder.encode(StudioCaptureProvenance(photo: captured)))
       let input = try DrawingImageRecords.input(identity: .init(issuer: UUID()), photo: photo, raster: pixels, width: 2, height: 2,
         orientation: "up", sourceToInput: ExchangeTransform([1,0,0,0,1,0,0,0,1]), inputToField: ExchangeTransform([1,0,0,0,1,0,0,0,1]),
         mask: .none, operations: [DrawingImageOperation(kind: "identity", parametersJSON: Data("{}".utf8))],

@@ -16,9 +16,10 @@ struct ReceivedDrawingStoreTests {
     defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID(UUID()))
-    let produced = try await CatalogDrawingProducer().produce(input: .square, settings: .init(style: style))
-    let first = try await library.retain(produced.drawing, reason: "first occurrence").reference
-    let second = try await library.retain(produced.drawing, reason: "second occurrence").reference
+    let drawing = try Drawing(program: DrawingProgramCatalog.program(for: .square, style: style),
+      input: .none, parent: .none, producer: .init(id: "example.transfer", version: "1", recordJSON: Data("{}".utf8)))
+    let first = try await library.retain(drawing, reason: "first occurrence").reference
+    let second = try await library.retain(drawing, reason: "second occurrence").reference
     #expect(first != second)
     let selected = try await library.drawing(first)
     let store = ReceivedDrawingStore(library: library, selectionDefaults: defaults)

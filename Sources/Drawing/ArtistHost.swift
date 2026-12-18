@@ -27,7 +27,7 @@ public actor ArtistContext {
     remainingFeedback -= 1
     let value = try await evaluate(candidate)
     if let capture {
-      await capture.record(.feedback(.init(document: candidate, program: value.program,
+      await capture.record(.feedback(.init(use: value.use, document: candidate, program: value.program,
         diagnostics: value.diagnostics, provenance: provenance)))
     }
     return value.diagnostics
@@ -163,7 +163,7 @@ public actor ArtistHost {
     do {
       let value = try await context.evaluate(candidate)
       try Task.checkCancellation()
-      let result = ArtistResult(document: candidate, program: value.program, diagnostics: value.diagnostics, provenance: provenance)
+      let result = ArtistResult(use: value.use, document: candidate, program: value.program, diagnostics: value.diagnostics, provenance: provenance)
       await capture?.record(.evaluated(result, use: value.use))
       return result
     } catch {
@@ -193,7 +193,7 @@ public actor ArtistHost {
       let (strokes, points) = Self.limits(request.budget, target: request.target)
       let value = try await evaluate(candidate, strokeLimit: strokes, pointLimit: points)
       try Task.checkCancellation()
-      let result = ArtistResult(document: candidate, program: value.program, diagnostics: value.diagnostics, provenance: provenance)
+      let result = ArtistResult(use: value.use, document: candidate, program: value.program, diagnostics: value.diagnostics, provenance: provenance)
       await capture?.record(.evaluated(result, use: value.use))
       return result
     } catch {

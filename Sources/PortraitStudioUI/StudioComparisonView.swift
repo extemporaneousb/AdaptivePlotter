@@ -1,0 +1,356 @@
+import AppKit
+import DrawingLibrary
+import ImageIO
+import Observation
+import PlotterModel
+import PortraitArtists
+import PortraitCore
+import PortraitLibrary
+import SwiftUI
+
+@MainActor @Observable
+final class StudioComparisonSession {
+  enum Source: Sendable {
+    case member(PopulationRecord, PopulationMember, PlotterModel.StrokeStyle)
+    case codex(DrawingRef)
+  }
+  struct Display: Sendable {
+    let pair: StudioComparison
+    let images: [CGImage]
+
+    init(_ pair: StudioComparison) throws {
+      guard pair.images.count == 2 else { throw CorpusError.invalid("Incomplete display pair.") }
+      self.pair = pair
+      images = try Self.decode([pair.images[0], pair.referencePNG, pair.images[1]])
+    }
+
+    static func decode(_ pixels: [Data]) throws -> [CGImage] {
+      try pixels.map { bytes in
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0,
+            [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else {
+          throw CorpusError.invalid("The comparison could not be displayed.")
+        }
+        return image
+      }
+    }
+  }
+
+  private(set) var epoch = UUID()
+  private(set) var display: Display?
+  private(set) var exposure: StudioPresentation.Exposure?
+  private(set) var issue: String?
+  private(set) var saving = false
+  private(set) var saved: DrawingRef?
+  private(set) var answer: PopulationVote?
+  private(set) var previous: StudioDecision?
+  private(set) var retry: PopulationVote?
+  private var decisionID = UUID()
+  @ObservationIgnored private var recording: Task<StudioDecision, Error>?
+  private var saveIntent = DrawingLibraryRetentionIntent()
+  @ObservationIgnored private var submission: (owner: DrawingLibrary, task: Task<DrawingRef, Error>)?
+  @ObservationIgnored private var receipt: Task<Void, Never>?
+
+  func prepare(in library: DrawingLibrary, source: Source, flowFirst: Bool = Bool.random()) async {
+    dismiss()
+    let expected = epoch
+    decisionID = UUID()
+    answer = nil
+    previous = nil
+    retry = nil
+    saveIntent = .init()
+    saved = nil
+    issue = nil
+    do {
+      // Reconcile any earlier interrupted answer before choosing an opponent.
+      try await library.open()
+      let photo: PhotoRef
+      let matches: (StudioPresentation) -> Bool
+      switch source {
+      case .member(let record, let member, let width):
+        photo = record.summary.photo
+        matches = { proof in
+          proof.context.style == width && proof.candidates.contains { candidate in
+            guard case .member(_, let id, let pool, let indices) = candidate.source else { return false }
+            return id == member.id && pool == record.poolDigest && indices == member.lines
+          }
+        }
+      case .codex(let ref):
+        guard case .present(let input) = try await library.drawing(ref).input else { throw StudioCodexError.cropUnavailable }
+        photo = try await library.input(input).photo.reference
+        matches = { proof in proof.candidates.contains { $0.source == .saved(ref) } }
+      }
+      let history = try await StudioDecisionStore(library: library).history(for: photo)
+      let prior = history.effective.last { event in
+        guard let p = event.presentation, matches(p) else { return false }
+        return p.candidates.contains { if case .flow = $0.source { true } else { false } }
+      }
+      guard !Task.isCancelled, epoch == expected else { return }
+      let pair: StudioComparison
+      if let p = prior?.presentation {
+        let original = try await StudioComparison.replay(in: library, presentation: p)
+        pair = try await Task.detached { try original.renewed(epoch: expected) }.value
+      } else {
+        switch source {
+        case .member(let record, let member, let style):
+          pair = try await .prepare(in: library, record: record, member: member, style: style,
+            epoch: expected, flowFirst: flowFirst)
+        case .codex(let ref):
+          pair = try await .prepare(in: library, codex: ref, epoch: expected, flowFirst: flowFirst)
+        }
+      }
+      guard !Task.isCancelled, epoch == expected else { return }
+      let decoded = try await Task.detached(priority: .userInitiated) { try Display(pair) }.value
+      guard !Task.isCancelled, epoch == expected else { return }
+      previous = prior
+      display = decoded
+    } catch {
+      if !Task.isCancelled, epoch == expected { issue = error.localizedDescription }
+    }
+  }
+
+  /// Called from the single native canvas only after all three bitmaps have
+  /// actually been painted. Merely constructing the view is not exposure.
+  func painted(_ ticket: UUID) {
+    guard let pair = display?.pair, pair.presentation.epoch == epoch, pair.presentation.id == ticket,
+      exposure == nil, receipt == nil else { return }
+    let expected = epoch
+    receipt = Task {
+      do {
+        let value = try await Task.detached(priority: .userInitiated) {
+          try pair.presentation.displayed(images: pair.images, reference: pair.referencePNG, epoch: expected)
+        }.value
+        guard !Task.isCancelled, expected == epoch, display?.pair.presentation.id == ticket else { return }
+        try pair.presentation.validate(exposure: value, epoch: expected)
+        exposure = value
+      } catch {
+        guard !Task.isCancelled, expected == epoch else { return }
+        display = nil
+        issue = error.localizedDescription
+      }
+    }
+  }
+
+  func vote(_ vote: PopulationVote, in library: DrawingLibrary, ticket: UUID) async {
+    guard !Task.isCancelled, !saving, answer == nil, retry == nil || retry == vote,
+      let pair = display?.pair, !pair.presentation.aliases, pair.presentation.purpose == .ordinary,
+      let exposure, exposure.id == ticket, exposure.epoch == epoch,
+      [.preferFirst, .preferSecond, .skip, .clear].contains(vote), vote != .clear || previous != nil else { return }
+    let expected = epoch, predecessor = vote == .skip ? nil : previous?.id, id = decisionID
+    saving = true
+    retry = vote
+    issue = nil
+    defer { if epoch == expected { saving = false; recording = nil } }
+    let work = Task {
+      try await StudioDecisionStore(library: library).record(pair: pair, exposure: exposure,
+        vote: vote, predecessor: predecessor, id: id)
+    }
+    recording = work
+    do {
+      _ = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+      guard epoch == expected else { return }
+      answer = vote
+      retry = nil
+    } catch let error as StudioDecisionError {
+      guard epoch == expected else { return }
+      dismiss()
+      issue = error.localizedDescription
+    } catch {
+      if epoch == expected { issue = error.localizedDescription }
+    }
+  }
+
+  func dismiss() {
+    recording?.cancel()
+    recording = nil
+    saving = false
+    if let submission {
+      self.submission = nil
+      let token = saveIntent.id
+      submission.task.cancel()
+      Task {
+        _ = await submission.task.result
+        await submission.owner.discardPending(token)
+      }
+    }
+    epoch = UUID()
+    receipt?.cancel()
+    receipt = nil
+    display = nil
+    exposure = nil
+  }
+
+  func saveFlow(in library: DrawingLibrary, ticket: UUID, retained: () -> Void = {}) async {
+    guard !saving, retry == nil, saved == nil, let pair = display?.pair, let exposure, exposure.id == ticket else { return }
+    let expected = epoch
+    saving = true
+    defer { if epoch == expected { saving = false } }
+    do {
+      try pair.presentation.validate(exposure: exposure, epoch: expected)
+      let intent = saveIntent
+      let task = Task { try await pair.saveFlow(in: library, intent: intent, title: "Native Flow") }
+      submission = (library, task)
+      let result = try await task.value
+      retained()
+      if expected == epoch {
+        submission = nil
+        saved = result
+        issue = nil
+      }
+    } catch {
+      if expected == epoch { issue = error.localizedDescription }
+    }
+  }
+}
+
+/// One view confirms that each exact bitmap was drawn in the requested
+/// position. A completion for a replaced page cannot authorize another.
+struct StudioComparisonCanvas: NSViewRepresentable {
+  struct Content {
+    let ticket: UUID
+    let images: [CGImage]
+
+    init(_ display: StudioComparisonSession.Display) {
+      ticket = display.pair.presentation.id
+      images = display.images
+    }
+
+    init(ticket: UUID, images: [CGImage]) {
+      self.ticket = ticket
+      self.images = images
+    }
+  }
+
+  let content: Content
+  let painted: @MainActor (UUID) -> Void
+
+  init(display: StudioComparisonSession.Display, painted: @escaping @MainActor (UUID) -> Void) {
+    self.init(content: .init(display), painted: painted)
+  }
+
+  init(content: Content, painted: @escaping @MainActor (UUID) -> Void) {
+    self.content = content
+    self.painted = painted
+  }
+
+  final class Panel: NSView {
+    var content: Content?
+    var painted: (@MainActor (UUID) -> Void)?
+    private var announced: UUID?
+
+    override func draw(_ dirtyRect: NSRect) {
+      guard let content, (2...3).contains(content.images.count), let graphics = NSGraphicsContext.current?.cgContext,
+        bounds.width >= 90, bounds.height >= 30 else { return }
+      let column = bounds.width / CGFloat(content.images.count)
+      graphics.interpolationQuality = .high
+      for (index, image) in content.images.enumerated() {
+        let scale = min((column - 12) / CGFloat(image.width), bounds.height / CGFloat(image.height))
+        let w = CGFloat(image.width) * scale, h = CGFloat(image.height) * scale
+        let rect = CGRect(x: column * (CGFloat(index) + 0.5) - w / 2, y: bounds.midY - h / 2,
+          width: w, height: h)
+        graphics.draw(image, in: rect)
+      }
+      let ticket = content.ticket
+      guard announced != ticket, window?.isVisible == true, !isHiddenOrHasHiddenAncestor,
+        visibleRect.contains(bounds), dirtyRect.contains(bounds) else { return }
+      Task { @MainActor [weak self] in
+        guard let self, announced != ticket, window?.isVisible == true, !isHiddenOrHasHiddenAncestor,
+          ticket == self.content?.ticket else { return }
+        announced = ticket
+        painted?(ticket)
+      }
+    }
+  }
+
+  func makeNSView(context: Context) -> Panel {
+    let panel = Panel()
+    panel.setAccessibilityElement(true)
+    panel.setAccessibilityRole(.image)
+    return panel
+  }
+
+  func updateNSView(_ view: Panel, context: Context) {
+    view.painted = painted
+    if view.content?.ticket != content.ticket {
+      view.setAccessibilityLabel(content.images.count == 3
+        ? "Drawing A, prepared photograph, drawing B" : "Drawing, prepared photograph")
+      view.content = content
+      view.needsDisplay = true
+    }
+  }
+}
+
+struct StudioComparisonView: View {
+  let library: DrawingLibrary
+  let source: StudioComparisonSession.Source
+  let close: () -> Void
+  var retained: () -> Void = {}
+  @State private var session = StudioComparisonSession()
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        Text("Compare drawings").font(.title2.bold())
+        Spacer()
+        Button("Close") { session.dismiss(); close() }
+          .disabled(session.saving).accessibilityIdentifier("studio.comparison.close")
+      }
+      if let display = session.display {
+        Text(display.pair.presentation.question)
+        Text("Choices are saved locally. You may recognize a drawing you saw earlier.").foregroundStyle(.secondary)
+        HStack(spacing: 0) {
+          ForEach(["A", "Prepared photo", "B"], id: \.self) { label in
+            Text(label).font(.headline).frame(maxWidth: .infinity)
+          }
+        }
+        StudioComparisonCanvas(display: display, painted: session.painted)
+          .frame(maxWidth: .infinity, minHeight: 180, maxHeight: .infinity)
+        if display.pair.presentation.aliases {
+          Text("Both drawings show the same ink. This pair is for inspection only.")
+        }
+        if let ticket = session.exposure?.id {
+          if !display.pair.presentation.aliases {
+            HStack {
+              if let answer = session.answer {
+                Text(answer == .skip ? "Skipped. Previous choices are unchanged." :
+                  answer == .clear ? "Choice cleared." : "Saved choice \(answer == .preferFirst ? "A" : "B").")
+              } else if let retry = session.retry {
+                if session.saving { ProgressView().controlSize(.small) }
+                else { choice("Retry same response", retry, ticket) }
+              } else {
+                if let previous = session.previous {
+                  Text("Previous choice \(previous.vote == .preferFirst ? "A" : "B")").foregroundStyle(.secondary)
+                  choice("Clear", .clear, ticket)
+                }
+                choice("Prefer A", .preferFirst, ticket)
+                choice("Prefer B", .preferSecond, ticket)
+                choice("Skip", .skip, ticket)
+              }
+            }.disabled(session.saving)
+          }
+          HStack {
+            Text(session.saved == nil ? "Comparing keeps the gallery unchanged." : "Flow drawing saved.")
+              .foregroundStyle(.secondary)
+            Spacer()
+            Button("Save Flow") { Task { await session.saveFlow(in: library, ticket: ticket, retained: retained) } }
+              .disabled(session.saved != nil || session.saving || session.retry != nil)
+              .accessibilityIdentifier("studio.comparison.saveFlow")
+          }
+        }
+      } else if session.issue == nil {
+        ProgressView("Preparing matched drawings…").frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+      if let issue = session.issue { Text(issue).foregroundStyle(.red).textSelection(.enabled) }
+    }
+    .padding(20)
+    .frame(minWidth: 360, minHeight: 360)
+    .interactiveDismissDisabled(session.saving)
+    .task { await session.prepare(in: library, source: source) }
+    .onDisappear { session.dismiss() }
+  }
+
+  private func choice(_ title: String, _ vote: PopulationVote, _ ticket: UUID) -> some View {
+    Button(title) { Task { await session.vote(vote, in: library, ticket: ticket) } }
+      .accessibilityIdentifier("studio.comparison." + vote.rawValue)
+  }
+}

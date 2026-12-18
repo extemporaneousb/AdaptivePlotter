@@ -55,21 +55,38 @@ private struct References: Encodable {
 private enum HistoricalDrawingImport {
   static func main() async {
     do {
+      if let flag = CommandLine.arguments.dropFirst().first,
+        flag == "--export-acquisition-index" || flag == "--adopt-acquisition-index" {
+        let args = CommandLine.arguments
+        guard args.count == 4, args[2].hasPrefix("/"), args[3].hasPrefix("/") else {
+          throw DrawingExchangeError.malformed("Use \(flag) LIBRARY INDEX_FILE with absolute paths.")
+        }
+        let root = URL(fileURLWithPath: args[2], isDirectory: true).resolvingSymlinksInPath()
+        let file = URL(fileURLWithPath: args[3]).standardizedFileURL.resolvingSymlinksInPath()
+        guard FileManager.default.fileExists(atPath: root.appendingPathComponent("drawing-library.sqlite").path),
+          !file.pathComponents.starts(with: root.pathComponents) else {
+          throw DrawingExchangeError.malformed("Choose an existing Library and a separate index file.")
+        }
+        let library = DrawingLibrary(directoryURL: root)
+        let photos = StudioPhotoStore(library: library)
+        do {
+          if flag == "--export-acquisition-index" {
+            try await photos.exportAcquisitionIndex(to: file)
+          } else {
+            try await photos.adoptAcquisitionIndex(from: file)
+          }
+          await library.closeLibrary()
+        } catch {
+          await library.closeLibrary()
+          throw error
+        }
+        return
+      }
       if CommandLine.arguments.dropFirst().first == "--export-flow-history" {
         guard CommandLine.arguments.count == 5, let id = UUID(uuidString: CommandLine.arguments[3]) else { throw DrawingExchangeError.malformed("--export-flow-history LIBRARY ARCHIVE_ID NEW_DIRECTORY") }
         let library = DrawingLibrary(directoryURL: URL(fileURLWithPath: CommandLine.arguments[2]))
         do {
-          try await FlowHistoricalLearningRecovery.exportArchive(id: id, library: library, to: URL(fileURLWithPath: CommandLine.arguments[4]))
-          await library.closeLibrary()
-        } catch { await library.closeLibrary(); throw error }
-        return
-      }
-      if CommandLine.arguments.dropFirst().first == "--flow-learning" {
-        guard CommandLine.arguments.count == 5 else { throw DrawingExchangeError.malformed("Use Tools/DrawingExchange/recover_flow_learning.py") }
-        let args = CommandLine.arguments, library = DrawingLibrary(directoryURL: URL(fileURLWithPath: CommandLine.arguments[2]))
-        do {
-          let receipt = try await FlowHistoricalLearningRecovery.recover(planURL: URL(fileURLWithPath: args[3]), library: library)
-          try DrawingArtifactCoding.encoder().encode(receipt).write(to: URL(fileURLWithPath: args[4]), options: .atomic)
+          try await FlowHistoryExport.exportArchive(id: id, library: library, to: URL(fileURLWithPath: CommandLine.arguments[4]))
           await library.closeLibrary()
         } catch { await library.closeLibrary(); throw error }
         return
@@ -78,7 +95,7 @@ private enum HistoricalDrawingImport {
         try materializeFlowRevision()
         return
       }
-      guard CommandLine.arguments.count == 4 else {
+      guard CommandLine.arguments.count == 4, !CommandLine.arguments[1].hasPrefix("--") else {
         throw DrawingExchangeError.malformed("Use Scripts/convert_historical_drawings.py")
       }
       let args = CommandLine.arguments
@@ -108,7 +125,7 @@ private enum HistoricalDrawingImport {
   }
 
   /// Historical portfolios stored an ordered mask. Recreate the original export
-  /// program with the same identity and source string as FlowPortfolioStore v2.
+  /// program with the same identity and source string as the original v2 exporter.
   private static func materializeFlowRevision() throws {
     struct Mask: Decodable {
       let base: Blob

@@ -8,6 +8,41 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Portrait Studio artist and learning cutover, 2026-12-17
+
+These checks use disposable Libraries and synthetic inputs. The current
+[workflow](PORTRAIT_STUDIO.md) and [implementation boundaries](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md#studio-drawing-and-learning-integration)
+supersede the historical portfolio, fitting and authoring descriptions below.
+
+- [Photo opening](../Tests/PortraitStudioTests/PhotoOpeningRegressionTests.swift)
+  and [archive isolation](../Tests/PortraitStudioTests/StudioArchiveIsolationTests.swift)
+  exercised empty and damaged historical catalogs. Explicit
+  [recovery](../Tests/PortraitStudioTests/StudioArchiveRecoveryTests.swift)
+  checked exact parent and child geometry, cancellation, interrupted retention,
+  retries and refusal of ambiguous evidence using pre-cutover controls.
+- The [registry](../Tests/PortraitStudioTests/StudioArtistRegistryTests.swift)
+  and [offscreen comparisons](../Tests/PortraitStudioTests/StudioComparisonWindowTests.swift)
+  exercised typed routes and displayed alternatives. The
+  [handoff test](../Tests/PortraitStudioTests/StudioCutoverTests.swift)
+  corrected a choice, erased the private copy, saved and edited the selected
+  Flow drawing, independently imported the exchange carrier, checked overlay
+  coordinates, redrew from the retained input and inspected a refusal after
+  simulated preparation. This proves no motion or ink result.
+- [Long-run tests](../Tests/PortraitStudioTests/PopulationLifecycleTests.swift)
+  exercised 108 births each for seeds 173 and 809 against synthetic labels
+  favoring sparse output. A separate 137-mark fixture persisted 65 births,
+  crossed two reserve blocks and reopened the saved Drawing with unknown pen
+  width. Single-survivor and extinction checks exercised bounded exhaustion.
+- The [study rehearsal](../Tests/PortraitStudioTests/StudioStudyTests.swift)
+  used 20 generated groups, 260 simulated responses and 720 births across
+  three arms. One group deliberately lacked sufficient support. Its learned
+  arm used fixed scoring. The primary scripted judgments were ties.
+  The [independent reader](../Tests/Fixtures/StudioRanking/check.py)
+  reproduced five fitted weights within 2.23 × 10⁻¹⁶ on a frozen task.
+  Combined verification rejected a duplicated trial, swapped directory and
+  unrelated split registry. No human evaluation was run. The learned policy
+  remains opt-in and supplies no evidence of improved human preference.
+
 ## Portrait Studio navigation and authoring, 2026-12-15
 
 The [native layout suite](../Tests/PlotterAppTests/PortraitStudioNativeLayoutTests.swift)
@@ -160,7 +195,7 @@ Author Stroke reopened an exact zero-byte parser refusal, and a re-pinned
 syntactically valid substitution failed. A queued cancellation preserved its
 earlier successful compiler evaluation with an empty diagnostic list.
 
-The enabled [local model fixture](../Tests/PortraitStudioTests/PopulationPreferenceExperiment.swift)
+The enabled [local model fixture](../Tests/PortraitStudioTests/StudioLocalModelTests.swift)
 ran actual pinned CPU SwiftSketch inference at seed 42 on a synthetic photo.
 Studio saved an inherited Model member from an evolved round. Its corpus
 entry pointed to the exact founding bank and matched its admitted receipt.
@@ -234,7 +269,7 @@ pixel bases for rotation and mirroring. Separate mounted production rendering
 produced seven material-appearance bitmaps. The two-size viewport and density
 test produced 24 bitmaps. All 31 exactly matched their prior run.
 
-The enabled [pinned local model test](../Tests/PortraitStudioTests/PopulationPreferenceExperiment.swift)
+The enabled [pinned local model test](../Tests/PortraitStudioTests/StudioLocalModelTests.swift)
 ran the production SwiftSketch worker on a disposable synthetic crop and saved
 native and neural selections through the same host. Two fresh processes
 reported the same raw curve digest. Studio saved and reopened 33 neural strokes
@@ -622,7 +657,7 @@ These are single observations, excluding compositing and physical execution.
 
 ### Isolated preference experiment
 
-[PopulationPreferenceExperiment](../Tests/PortraitStudioTests/PopulationPreferenceExperiment.swift)
+The historical `PopulationPreferenceExperiment`
 used two distinct frozen photo inputs outside the live library. The first
 agent rated 24 training pairs on one crop and 12 pairs on the held-out crop,
 without access to scores, source names or the split. Fit used only the first
@@ -807,33 +842,33 @@ restart and pruning observations are separate from this implementation inventory
 | P03 | [`DrawingLibraryDatabase.withStatement`](../Sources/DrawingLibrary/DrawingLibraryDatabase.swift) reuses at most 64 idle prepared statements, clearing bindings and resetting each checked-out statement on success or failure. |
 | P04 | [`FlowFeedbackReader.feature`](../Sources/PortraitLibrary/FlowPortfolioFeedback.swift) replaces an edited feature capsule's stroke-matrix span only after its exact bytes match the fully decoded and validated root's digest. JSONDecoder then parses the compact metadata view; original asset verification, full byte/element admission and basis checks remain active. |
 | P05 | [`LibraryExchangeCatalogSelection.validate`](../Sources/DrawingLibrary/DrawingLibraryCatalog.swift) compares the canonical marker bytes directly; alternate JSON still takes strict duplicate-key and closed-key validation. Filesystem selection checks remain active. |
-| P06 | [`FlowSourceConnectivity.groups`](../Sources/PortraitLibrary/FlowSourceConnectivity.swift) computes source/subject/session components with union-find, replacing repeated all-pairs set propagation in live and frozen training projections. Excluded bridge sources still participate. |
-| P07 | [`FlowPortfolioValidation`](../Sources/PortraitLibrary/FlowPortfolioValidation.swift) groups candidates by round once instead of rescanning every candidate for each round. |
-| P08 | [`FlowArtistFeatures.pathShape`](../Sources/PortraitArtists/FlowArtistFeatures.swift) shares resampling and segment-angle work between turning and corner features. |
-| P09 | [`FlowArtistFeatures`](../Sources/PortraitArtists/FlowArtistFeatures.swift) uses integer spatial-cell keys and streams neighbor count/nearest-distance aggregation, preserving the existing first-128-neighbor order. |
-| P10 | [`FlowAuthoringPresentationIndex`](../Sources/PortraitStudioUI/FlowAuthoringPresentationIndex.swift) indexes sources, rounds, candidates, latest prunes and Photo-relative numbering once per immutable snapshot; [`PortraitAuthoringModel.refresh`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift) prepares the projection off the main actor and checks publication authority after awaiting it. |
+| P06 | `FlowSourceConnectivity.groups` computes source/subject/session components with union-find, replacing repeated all-pairs set propagation in live and frozen training projections. Excluded bridge sources still participate. |
+| P07 | `FlowPortfolioValidation` groups candidates by round once instead of rescanning every candidate for each round. |
+| P08 | `FlowArtistFeatures.pathShape` shares resampling and segment-angle work between turning and corner features. |
+| P09 | `FlowArtistFeatures` uses integer spatial-cell keys and streams neighbor count/nearest-distance aggregation, preserving the existing first-128-neighbor order. |
+| P10 | `FlowAuthoringPresentationIndex` indexes sources, rounds, candidates, latest prunes and Photo-relative numbering once per immutable snapshot; [`PortraitAuthoringModel.refresh`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift) prepares the projection off the main actor and checks publication authority after awaiting it. |
 
-Supporting changes also remove scalar SQL result-matrix allocation in [`DrawingLibraryDatabase`](../Sources/DrawingLibrary/DrawingLibraryDatabase.swift) and cache the bounded artifact byte total in [`FlowAuthoringArtifacts`](../Sources/PortraitLibrary/FlowAuthoringArtifacts.swift).
+Supporting changes also remove scalar SQL result-matrix allocation in [`DrawingLibraryDatabase`](../Sources/DrawingLibrary/DrawingLibraryDatabase.swift) and cache the bounded artifact byte total in `FlowAuthoringArtifacts`.
 
 | Cleanup | Removed duplication or obsolete responsibility |
 | --- | --- |
 | C01 | Retired the unread `dx_summary` mirror, its publication writes, test-only rebuild API and fixture writes in [`DrawingLibraryCatalog`](../Sources/DrawingLibrary/DrawingLibraryCatalog.swift). Existing databases may retain the unused table; no migration deletes historical data. |
 | C02 | Removed the unused `FlowAuthoringContext` wrapper from [`PortraitAuthoringModel`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift). |
-| C03 | Removed the `FlowAuthoringSupervision` alias; [`FlowAuthoringTrainingProgress`](../Sources/PortraitStudioUI/FlowAuthoringTrainingProgress.swift) names the actual domain resolver directly. |
+| C03 | Removed the `FlowAuthoringSupervision` alias; `FlowAuthoringTrainingProgress` names the actual domain resolver directly. |
 | C04 | Derived `reportSummary` from `fitReport` instead of storing duplicate mutable state in [`PortraitAuthoringModel`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift). |
-| C05 | Removed unused `operation` and `subjectID` parameters from [`FlowPortfolioStore.commit`](../Sources/PortraitLibrary/FlowPortfolioStore.swift) and its callers. |
-| C06 | Removed unused `Darwin` from [`FlowPortfolioStore`](../Sources/PortraitLibrary/FlowPortfolioStore.swift) and `PlotterModel` from [`MachineWirePrecision`](../Sources/PlotterRuntime/MachineWirePrecision.swift). |
-| C07 | Removed the immediately discarded empty snapshot in [`FlowPortfolioStore.loadRecords`](../Sources/PortraitLibrary/FlowPortfolioGraph.swift). |
-| C08 | Reused one `isHumanEdit` predicate for feature capture, selection and retention in [`FlowPortfolioStore`](../Sources/PortraitLibrary/FlowPortfolioStore.swift). |
-| C09 | Removed the two separate connectivity engines from [`FlowPortfolioTraining`](../Sources/PortraitLibrary/FlowPortfolioTraining.swift); both use the shared component builder. |
-| C10 | Removed duplicated turning/corner resampling loops from [`FlowArtistFeatures`](../Sources/PortraitArtists/FlowArtistFeatures.swift). |
-| C11 | Removed the string-formatting spatial-cell helper from [`FlowArtistFeatures`](../Sources/PortraitArtists/FlowArtistFeatures.swift). |
-| C12 | Removed temporary nearby/filtered/distance arrays from the stroke neighbor calculation in [`FlowArtistFeatures`](../Sources/PortraitArtists/FlowArtistFeatures.swift). |
-| C13 | Hoisted invariant region and style arrays outside the per-stroke loop in [`FlowArtistFeatures`](../Sources/PortraitArtists/FlowArtistFeatures.swift). |
-| C14 | Evaluated each feature capsule's encoded `asset` once per publication in [`FlowPortfolioGraph`](../Sources/PortraitLibrary/FlowPortfolioGraph.swift). |
-| C15 | Reused one JSON decoder per entity-row batch in [`FlowPortfolioStore.rows`](../Sources/PortraitLibrary/FlowPortfolioGraph.swift). |
+| C05 | Removed unused `operation` and `subjectID` parameters from `FlowPortfolioStore.commit` and its callers. |
+| C06 | Removed unused `Darwin` from `FlowPortfolioStore` and `PlotterModel` from [`MachineWirePrecision`](../Sources/PlotterRuntime/MachineWirePrecision.swift). |
+| C07 | Removed the immediately discarded empty snapshot in `FlowPortfolioStore.loadRecords`. |
+| C08 | Reused one `isHumanEdit` predicate for feature capture, selection and retention in `FlowPortfolioStore`. |
+| C09 | Removed the two separate connectivity engines from `FlowPortfolioTraining`; both use the shared component builder. |
+| C10 | Removed duplicated turning/corner resampling loops from `FlowArtistFeatures`. |
+| C11 | Removed the string-formatting spatial-cell helper from `FlowArtistFeatures`. |
+| C12 | Removed temporary nearby/filtered/distance arrays from the stroke neighbor calculation in `FlowArtistFeatures`. |
+| C13 | Hoisted invariant region and style arrays outside the per-stroke loop in `FlowArtistFeatures`. |
+| C14 | Evaluated each feature capsule's encoded `asset` once per publication in `FlowPortfolioGraph`. |
+| C15 | Reused one JSON decoder per entity-row batch in `FlowPortfolioStore.rows`. |
 | C16 | Removed the duplicate editing reset in [`PortraitAuthoringModel.beginPruning`](../Sources/PortraitStudioUI/PortraitAuthoringModel.swift); the stage observer owns it. |
-| C17 | Replaced grouped prune-history arrays with a last-entry lookup in [`FlowAuthoringTrainingProgress`](../Sources/PortraitStudioUI/FlowAuthoringTrainingProgress.swift). |
+| C17 | Replaced grouped prune-history arrays with a last-entry lookup in `FlowAuthoringTrainingProgress`. |
 | C18 | Removed intermediate X/Y arrays and forced min/max unwraps from per-stroke bounds construction in [`PortraitLineSelectionGeometry`](../Sources/PortraitStudioUI/PortraitLineSelectionGeometry.swift). |
 | C19 | Removed lasso filter/map intermediate arrays from [`PortraitLineSelectionGeometry.lasso`](../Sources/PortraitStudioUI/PortraitLineSelectionGeometry.swift). |
 | C20 | Reused the record-key and removal-key sets during [`LibraryExchangeCatalog.validateDomainBatch`](../Sources/DrawingLibrary/DrawingLibraryRecords.swift) instead of constructing each twice. |
@@ -842,11 +877,11 @@ Supporting changes also remove scalar SQL result-matrix allocation in [`DrawingL
 | --- | --- |
 | R01 | [`DrawingLibraryDatabase.readSnapshot`](../Sources/DrawingLibrary/DrawingLibraryDatabase.swift) owns the read transaction and actual-connection rollback, replacing the actor-level snapshot wrapper across Library readers. |
 | R02 | [`DrawingLibraryDatabase.withStatement`](../Sources/DrawingLibrary/DrawingLibraryDatabase.swift) owns statement checkout, binding, reset and return for scalar, row and parameterized write operations. |
-| R03 | [`FlowSourceConnectivity`](../Sources/PortraitLibrary/FlowSourceConnectivity.swift) owns canonical connected-component construction for both current supervision and frozen task validation. |
-| R04 | [`FlowArtistFeatures.pathShape`](../Sources/PortraitArtists/FlowArtistFeatures.swift) owns shared resampled path metrics. |
-| R05 | [`FlowAuthoringPresentationIndex`](../Sources/PortraitStudioUI/FlowAuthoringPresentationIndex.swift) owns derived lookup/numbering state for one immutable portfolio snapshot; the document remains the authoritative value. |
+| R03 | `FlowSourceConnectivity` owns canonical connected-component construction for both current supervision and frozen task validation. |
+| R04 | `FlowArtistFeatures.pathShape` owns shared resampled path metrics. |
+| R05 | `FlowAuthoringPresentationIndex` owns derived lookup/numbering state for one immutable portfolio snapshot; the document remains the authoritative value. |
 
-The quiet release-mode [backend benchmark](../Tests/PortraitStudioTests/BackendPerformanceTests.swift)
+The quiet release-mode backend benchmark
 uses one warmup and seven timed samples per operation. Before/after medians on
 this Mac were:
 

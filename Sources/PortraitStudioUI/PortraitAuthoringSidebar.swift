@@ -24,8 +24,8 @@ package struct PortraitAuthoringSidebar: View {
   @State private var drawingCounts: [PhotoRef: Int] = [:]
   @State private var countFailure: String?
   @State private var countLoadEpoch: UInt64 = 0
-  @State private var expansion = FlowExplorationExpansion()
-  @State private var scrollTarget: FlowExplorationTree.ID?
+  @State private var expansion = StudioPhotoExpansion()
+  @State private var scrollTarget: StudioPhotoTree.ID?
   @AppStorage("portraitNavigator.groupByDate") private var groupByDate = true
   @State private var photos: [DrawingLibraryPhotoEntry] = []
   @State private var photoCursor: DrawingLibraryPhotoCursor?
@@ -33,23 +33,30 @@ package struct PortraitAuthoringSidebar: View {
   @State private var loadingPhotos = false
   @State private var initialPhotosLoaded = false
   @State private var photoLoadEpoch: UInt64 = 0
-  @State private var tree = FlowExplorationTree(photos: [], sources: [], groupByDate: true)
+  @State private var loadedCatalogRevision: UInt64?
+  @State private var tree = StudioPhotoTree(photos: [], groupByDate: true)
 
-  private var photoReferences: Set<PhotoRef> {
-    var refs = Set(model.document?.sources.compactMap(\.photo) ?? [])
-    if let retainedPhoto { refs.insert(retainedPhoto) }
-    return refs
+  private struct PhotoLoadKey: Equatable {
+    let library: ObjectIdentifier?
+    let references: Set<PhotoRef>
+    let catalogRevision: UInt64
+  }
+  private var photoLoadKey: PhotoLoadKey {
+    .init(library: model.drawingLibrary.map(ObjectIdentifier.init),
+      references: Set([model.currentPhotoRef, retainedPhoto].compactMap { $0 }),
+      catalogRevision: model.photoCatalogRevision)
   }
   private struct CountKey: Equatable {
+    let library: ObjectIdentifier?
     let photos: Set<PhotoRef>
     let retentionRevision: UInt64
     let selectedDrawing: DrawingRef?
   }
   private var countKey: CountKey {
-    .init(photos: photoReferences.union(photos.map(\.reference)),
+    .init(library: photoLoadKey.library, photos: Set(photos.map(\.reference)),
       retentionRevision: model.population.retentionRevision, selectedDrawing: retainedDrawing)
   }
-  private var selectedPath: [FlowExplorationTree.ID]? {
+  private var selectedPath: [StudioPhotoTree.ID]? {
     guard initialPhotosLoaded else { return nil }
     if retainedDrawing != nil { return retainedPhoto.flatMap { tree.path(to: .retained($0)) } }
     return model.currentPhotoRef.flatMap { tree.path(to: .photo($0)) }
@@ -73,23 +80,23 @@ package struct PortraitAuthoringSidebar: View {
           Label("Expand all", systemImage: "chevron.down.2").labelStyle(.iconOnly)
         }.help("Expand all loaded dates and photos")
           .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-          .accessibilityIdentifier("flowAuthoring.expandAll")
+          .accessibilityIdentifier("studioNavigator.expandAll")
         Button { expansion.collapseAll(intent: model.navigationIntentRevision) } label: {
           Label("Collapse all", systemImage: "chevron.up.2").labelStyle(.iconOnly)
         }.help("Collapse all dates and photos")
           .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
-          .accessibilityIdentifier("flowAuthoring.collapseAll")
+          .accessibilityIdentifier("studioNavigator.collapseAll")
       }.buttonStyle(.borderless).padding(.horizontal, 10)
       HStack(spacing: 6) {
         Toggle("Group by date", isOn: $groupByDate)
           .controlSize(.regular).fixedSize()
           .keyboardShortcut("g", modifiers: [.command, .option])
-          .accessibilityIdentifier("flowAuthoring.groupByDate")
+          .accessibilityIdentifier("studioNavigator.groupByDate")
         Spacer(minLength: 0)
         Image(systemName: "photo").foregroundStyle(.secondary).accessibilityHidden(true)
         Slider(value: $storedThumbnailSize, in: 48...160)
           .accessibilityLabel("Navigator thumbnail size")
-          .accessibilityIdentifier("flowAuthoring.thumbnailSize")
+          .accessibilityIdentifier("studioNavigator.thumbnailSize")
           .help("Resize navigator thumbnails")
       }.controlSize(.small).padding(.horizontal, 10)
       Divider()
@@ -119,7 +126,7 @@ package struct PortraitAuthoringSidebar: View {
             if loadingPhotos { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
             if let photoFailure {
               Text(photoFailure).font(.caption).foregroundStyle(.orange)
-              Button("Reload photos") { Task { await loadPhotos() } }
+              Button("Reload photos") { initialPhotosLoaded = false; Task { await loadPhotos() } }
             }
             if tree.roots.isEmpty, !loadingPhotos, photoFailure == nil {
               Text("Import or capture a photo to get started.").font(.callout).foregroundStyle(.secondary).padding(10)
@@ -128,22 +135,21 @@ package struct PortraitAuthoringSidebar: View {
             .padding(.horizontal, 6).padding(.vertical, 3)
         }
         .scrollPosition(id: $scrollTarget, anchor: .center)
-        .accessibilityIdentifier("flowAuthoring.explorationTree")
+        .accessibilityIdentifier("studioNavigator.explorationTree")
       }
         .onChange(of: groupByDate) { rebuildTree() }
-        .onChange(of: model.document?.sources, initial: true) { rebuildTree() }
         .onChange(of: selectedPath, initial: true) { _, path in
           guard let target = path?.last,
             expansion.reveal(target, in: tree, automaticIntent: model.navigationIntentRevision) else { return }
           scrollTarget = target
         }
     }.padding(.top, 10)
-      .task(id: photoReferences) { await loadPhotos() }
+      .task(id: photoLoadKey) { await loadPhotos() }
       .task(id: countKey) { await loadDrawingCounts(countKey) }
       .onDisappear { model.invalidatePhotoAcquisition() }
   }
 
-  @ViewBuilder private func treeRow(_ node: FlowExplorationTree.Node, size: CGFloat) -> some View {
+  @ViewBuilder private func treeRow(_ node: StudioPhotoTree.Node, size: CGFloat) -> some View {
     switch node.value {
     case .day(let day):
       let label = day?.formatted(date: .abbreviated, time: .omitted) ?? "Date unknown"
@@ -157,12 +163,12 @@ package struct PortraitAuthoringSidebar: View {
         }.padding(.horizontal, 5).frame(minHeight: 28).contentShape(Rectangle())
       }.buttonStyle(.plain)
         .accessibilityValue(expansion.expanded.contains(node.id) ? "Expanded" : "Collapsed")
-        .accessibilityIdentifier("flowAuthoring.day." + (day.map { String(Int($0.timeIntervalSince1970)) } ?? "unknown"))
+        .accessibilityIdentifier("studioNavigator.day." + (day.map { String(Int($0.timeIntervalSince1970)) } ?? "unknown"))
     case .photo(let photo):
       photoRow(photo, node: node, size: size)
     case .retained(let ref):
       if let library = model.drawingLibrary, let retainedSelected {
-        FlowRetainedDrawingRows(library: library, photo: ref, selection: retainedPhoto == ref ? retainedDrawing : nil,
+        StudioSavedDrawingRows(library: library, photo: ref, selection: retainedPhoto == ref ? retainedDrawing : nil,
           selectionValidated: retainedSelectionValidated, retentionRevision: model.population.retentionRevision,
           thumbnailSize: size, editedName: retainedName, selected: { retainedSelected(ref, $0) })
           .padding(.leading, 16)
@@ -170,13 +176,13 @@ package struct PortraitAuthoringSidebar: View {
     }
   }
 
-  private func chevron(_ node: FlowExplorationTree.Node) -> some View {
+  private func chevron(_ node: StudioPhotoTree.Node) -> some View {
     Image(systemName: expansion.expanded.contains(node.id) ? "chevron.down" : "chevron.right")
       .font(.caption.weight(.semibold)).frame(width: 12).foregroundStyle(.secondary)
       .accessibilityHidden(true)
   }
 
-  private func photoRow(_ photo: FlowExplorationTree.Photo, node: FlowExplorationTree.Node,
+  private func photoRow(_ photo: StudioPhotoTree.Photo, node: StudioPhotoTree.Node,
     size: CGFloat) -> some View {
     let ref = photo.reference
     let key = "photo." + ref.issuer.uuidString + "." + ref.revision.uuidString + "." + ref.digest.description
@@ -186,17 +192,17 @@ package struct PortraitAuthoringSidebar: View {
     return HStack(spacing: 4) {
       Button { Task { await openPhoto(ref) } } label: {
         photoLabel(photo, selected: selected, size: size)
-      }.buttonStyle(.plain).disabled(!model.canNavigateExploration)
+      }.buttonStyle(.plain).disabled(!model.canNavigatePhotos)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .help(photo.title + " • Select to frame a new portrait")
-        .accessibilityIdentifier("flowAuthoring." + key)
+        .accessibilityIdentifier("studioNavigator." + key)
       if node.drawingCount > 0 {
         drawingDisclosure(node, title: photo.title, key: key)
       }
     }.padding(3).background(background, in: RoundedRectangle(cornerRadius: 7))
   }
 
-  private func photoLabel(_ photo: FlowExplorationTree.Photo, selected: Bool, size: CGFloat) -> some View {
+  private func photoLabel(_ photo: StudioPhotoTree.Photo, selected: Bool, size: CGFloat) -> some View {
     let dateStyle: Date.FormatStyle.DateStyle = groupByDate ? .omitted : .abbreviated
     return HStack(spacing: 8) {
       // Reserve the final footprint before pixels arrive so a decoded row
@@ -216,7 +222,7 @@ package struct PortraitAuthoringSidebar: View {
     }.contentShape(Rectangle())
   }
 
-  private func drawingDisclosure(_ node: FlowExplorationTree.Node, title: String, key: String) -> some View {
+  private func drawingDisclosure(_ node: StudioPhotoTree.Node, title: String, key: String) -> some View {
     let count = node.drawingCount == 1 ? "1 saved drawing" : "\(node.drawingCount) saved drawings"
     let action = expansion.expanded.contains(node.id) ? "Collapse" : "Expand"
     let help = action + " " + count
@@ -230,11 +236,11 @@ package struct PortraitAuthoringSidebar: View {
       }.frame(minWidth: 34, minHeight: 36).contentShape(Rectangle())
     }.buttonStyle(.plain).help(help)
       .accessibilityLabel(help + " for " + title)
-      .accessibilityIdentifier("flowAuthoring.disclosure." + key)
+      .accessibilityIdentifier("studioNavigator.disclosure." + key)
   }
 
   private func rebuildTree() {
-    tree = .init(photos: photos, sources: model.document?.sources ?? [], groupByDate: groupByDate,
+    tree = .init(photos: photos, groupByDate: groupByDate,
       retainedDrawingCounts: drawingCounts)
     expansion.reconcile(in: tree)
   }
@@ -261,19 +267,28 @@ package struct PortraitAuthoringSidebar: View {
     }
     do {
       guard let library = model.drawingLibrary else { return }
-      let page = try await library.photos(after: more ? photoCursor : nil)
-      let references = more ? [] : Array(photoReferences.subtracting(page.entries.map(\.reference)))
-      var known: [DrawingLibraryPhotoEntry] = []
-      for start in stride(from: 0, to: references.count, by: 200) {
-        try Task.checkCancellation()
-        known += try await library.photoEntries(Array(references[start..<min(start + 200, references.count)]))
+      let key = photoLoadKey
+      if !more, initialPhotosLoaded, key.catalogRevision == loadedCatalogRevision, !photos.isEmpty,
+        key.references.isSubset(of: Set(photos.map(\.reference))) {
+        let refreshed = try await library.photoEntries(Array(key.references))
+        guard !Task.isCancelled, epoch == photoLoadEpoch, key == photoLoadKey else { return }
+        photos = photos.filter { !key.references.contains($0.reference) } + refreshed
+        rebuildTree()
+        return
       }
-      guard !Task.isCancelled, epoch == photoLoadEpoch else { return }
-      let merged = (more ? photos : []) + page.entries + known
-      photos = Array(Dictionary(merged.map { ($0.reference, $0) }, uniquingKeysWith: { _, latest in latest }).values)
+      let page: (entries: [DrawingLibraryPhotoEntry], next: DrawingLibraryPhotoCursor?)
+      if more {
+        let additional = try await library.photos(after: photoCursor)
+        page = (photos + additional.entries, additional.next)
+      } else {
+        page = try await StudioPhotoTree.firstPage(in: library, including: key.references)
+      }
+      guard !Task.isCancelled, epoch == photoLoadEpoch, key == photoLoadKey else { return }
+      photos = Array(Dictionary(page.entries.map { ($0.reference, $0) }, uniquingKeysWith: { _, latest in latest }).values)
+      loadedCatalogRevision = key.catalogRevision
       photoCursor = page.next; rebuildTree()
     } catch DrawingLibraryError.staleSelection {
-      if more, !Task.isCancelled, epoch == photoLoadEpoch { await loadPhotos() }
+      if more, !Task.isCancelled, epoch == photoLoadEpoch { initialPhotosLoaded = false; await loadPhotos() }
       else if epoch == photoLoadEpoch { photoFailure = "The photo library changed. Reload photos." }
     } catch is CancellationError { }
     catch { if epoch == photoLoadEpoch { photoFailure = error.localizedDescription } }

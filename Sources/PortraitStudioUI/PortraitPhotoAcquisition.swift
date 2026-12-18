@@ -35,7 +35,7 @@ package struct PortraitPhotoAcquisitionResult: Sendable {
     read: @escaping @Sendable (URL) async throws -> Data = { url in
       try await Task.detached { try PortraitAuthoringFiles.readImage(url) }.value
     },
-    loadCollection: @escaping @Sendable (URL) async throws -> FlowPhotoCollection = { try await PortraitPhotoAcquisition.loadCollection($0) },
+    loadCollection: @escaping @Sendable (URL) async throws -> StudioPhotoCollection = { try await PortraitPhotoAcquisition.loadCollection($0) },
     isCollection: (URL) -> Bool = { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) async -> PortraitPhotoAcquisitionResult {
     await model.open(forFraming: true)
     guard !Task.isCancelled, isStillCurrent(), model.acceptsChanges else { return .init() }
@@ -66,19 +66,11 @@ package struct PortraitPhotoAcquisitionResult: Sendable {
     return result
   }
 
-  nonisolated package static func loadCollection(_ directory: URL) async throws -> FlowPhotoCollection {
+  nonisolated package static func loadCollection(_ directory: URL) async throws -> StudioPhotoCollection {
     try await Task.detached {
       let scoped = directory.startAccessingSecurityScopedResource()
       defer { if scoped { directory.stopAccessingSecurityScopedResource() } }
-      return try FlowPhotoCollection.load(directory: directory)
+      return try StudioPhotoCollection.load(directory: directory)
     }.value
   }
-}
-
-package enum FlowAuthoringPublicationBoundary: Equatable {
-  case roundBegan(UUID)
-  case candidateAdmitted(UUID)
-  case terminalRefresh(UUID)
-  case snapshotRead(UUID?)
-  case candidateRead(UUID)
 }

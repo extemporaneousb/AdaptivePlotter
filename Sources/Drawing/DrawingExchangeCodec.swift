@@ -58,10 +58,25 @@ public struct DrawingProducerValidators: Sendable {
     self.rules = rules; validators = rules.mapValues(\.validator)
   }
 }
-public enum DrawingAdmission {
-  public static func produced(program: DrawingProgram, input: SourceLink<ImageInputRef>, parent: SourceLink<DrawingRef>,
+// Only audited package validators can issue a verified local producer claim.
+// External artists supply Stroke documents. Their receipts remain opaque until
+// recognized by an independent reader.
+package enum DrawingAdmission {
+  package static func produced(program: DrawingProgram, input: SourceLink<ImageInputRef>, parent: SourceLink<DrawingRef>,
     producer: DrawingProducerReceipt, units: DrawingUnits, artifacts: DrawingProducerArtifactReads = .empty, validator: DrawingProducerValidator) throws -> Drawing {
-    try validator(producer, .init(program: program, input: input, parent: parent, units: units, artifacts: artifacts))
+    let context = DrawingProducerContext(program: program, input: input, parent: parent, units: units, artifacts: artifacts)
+    try validator(producer, context)
+    // Local validators must bind the receipt body. A no-op or a check of only
+    // the producer name/version must never upgrade a Drawing's capabilities.
+    // This check supplements the audited concrete verifier. It is not a trust
+    // boundary for third-party code, which cannot call this entry point.
+    let empty = try DrawingProducerReceipt(id: producer.id, version: producer.version, recordJSON: Data("{}".utf8))
+    do {
+      try validator(empty, context)
+      throw DrawingExchangeError.malformed("The local producer validator accepted an empty claim.")
+    } catch DrawingExchangeError.invalidProducer {
+      // Exactly this failure demonstrates rejection of the substituted claim.
+    }
     return try Drawing(program: program, input: input, parent: parent, producer: producer, units: units, reference: nil,
       capabilities: .init(supported: [.preview, .plot, .edit], unsupportedRequiredFeatures: [], producerVerified: true))
   }

@@ -343,7 +343,7 @@ public enum DrawingEvidenceTraining {
           if photoJSON["profile"] as? String == "adaptiveplotter.photo/1",
             (photoJSON["requiredFeatures"] as? [String])?.isEmpty == true,
             let factsJSON, factsJSON["requiredFeatures"] == nil || (factsJSON["requiredFeatures"] as? [String])?.isEmpty == true,
-            let facts = try? JSONDecoder().decode(FlowPortfolioCaptureProvenance.self, from: bytes),
+            let facts = try? JSONDecoder().decode(StudioCaptureProvenance.self, from: bytes),
             facts.imageSHA256 == asset.object.description {
             result.insert("capture-session:" + facts.captureSessionID.uuidString.lowercased())
           } else { result.insert("unknown-capture-session:" + descriptor.object.description) }

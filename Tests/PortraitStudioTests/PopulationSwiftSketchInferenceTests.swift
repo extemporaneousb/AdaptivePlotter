@@ -1,3 +1,4 @@
+import DrawingLibrary
 import Foundation
 import PortraitCore
 @testable import PortraitArtists
@@ -217,14 +218,13 @@ struct PopulationSwiftSketchInferenceTests {
     }
     let source = FlowAuthoringFixture.image(3)
     let photo = try PortraitDrawingImages.photo(data: source, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: Date())
-    let store = FlowPortfolioStore(directory: root.appendingPathComponent("studio"), purpose: .validationFixture)
+    let store = StudioPopulationStore(library: DrawingLibrary(directoryURL: root.appendingPathComponent("studio")))
     try await store.library.commitRecords([], closure: .init(photo: photo))
-    try await store.adoptExistingPhoto(photo.reference)
     let renderer = PortraitAuthoringRenderer()
     let options = PortraitAnalysisOptions(cropToFace: false, removeBackground: false)
     func study(parent: PopulationRecord? = nil, seed: UInt64 = 132) async throws -> PopulationRecord {
       try await renderer.population(photo: photo.reference, data: source, options: options, study: .models, rounds: 0,
-        learn: false, parent: parent, store: store, seed: seed, width: 0.4, inference: inference).record
+        parent: parent, store: store, seed: seed, width: 0.4, inference: inference).record
     }
 
     let original = try await study()
@@ -272,7 +272,7 @@ struct PopulationSwiftSketchInferenceTests {
     var old = try #require(JSONSerialization.jsonObject(with: encoder.encode(original.pool)) as? [String: Any])
     old.removeValue(forKey: "swiftSketchReceipt")
     let legacy = try JSONDecoder().decode(PortraitLinePool.self, from: JSONSerialization.data(withJSONObject: old))
-    let oldAsset = try FlowPortfolioStore.populationAsset(legacy)
+    let oldAsset = try StudioPopulationStore.populationAsset(legacy)
     let oldSummary = PopulationSummary(id: UUID(), photo: photo.reference, title: "Legacy Model study",
       previous: nil, createdAt: Date(), options: options, memberCount: original.search.members.count,
       createdCount: original.search.population.count)

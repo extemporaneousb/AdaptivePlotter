@@ -2,7 +2,7 @@ import Foundation
 import PortraitCore
 
 /// One registration owns its archive key, guide entry, study membership,
-/// preparation requirements and implementation. Append new keys in allCases.
+/// preparation requirements and implementation. Append new keys in StudioArtists.components.
 /// A retired key remains decodable but can never be used to generate strokes.
 package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Identifiable {
   enum Preparation: Sendable { case crop, flow, portrait }
@@ -41,7 +41,7 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
   }
   private let fractions: (Double, Double, Double)
 
-  private init(_ id: String, _ title: String, _ method: String, studies: [PopulationStudy] = PopulationStudy.allCases,
+  init(_ id: String, _ title: String, _ method: String, studies: [PopulationStudy] = PopulationStudy.allCases,
     input: Input = .crop, requirements: String = "Built in", limit: Int = 900,
     fractions: (Double, Double, Double) = (1, 1, 1), renderer: Renderer) {
     rawValue = id
@@ -140,12 +140,7 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
   package static let ribbon = Self("ribbon", "Wave print", "", studies: [], limit: 760, renderer: .archived)
   package static let facets = Self("facets", "Facets", "", studies: [], limit: 430, renderer: .archived)
 
-  // The order of existing keys is part of the line pool format.
-  package static let allCases: [Self] = [
-    .flow, .stipple, .hatch, .ribbon, .facets, .tone, .contour, .sketch,
-    .fineFlow, .broadFlow, .swiftSketch, .continuation, .smooth, .angular, .shifted, .joined,
-    .sweep, .planes
-  ]
+  package static var allCases: [Self] { StudioArtists.components }
   package static let active = sources(for: .styles)
   package static let catalog = allCases.filter {
     if case .archived = $0.renderer { return false }
@@ -183,5 +178,71 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
       throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown portrait artist \(id)")
     }
     self = artist
+  }
+}
+
+extension StudioArtists {
+  // The order of existing keys is part of the persisted line pool format.
+  package static let components: [PopulationArtist] = [
+    .flow, .stipple, .hatch, .ribbon, .facets, .tone, .contour, .sketch,
+    .fineFlow, .broadFlow, .swiftSketch, .continuation, .smooth, .angular, .shifted, .joined,
+    .sweep, .planes
+  ]
+  package static let studies: [PopulationStudy] = [
+    .styles, .audition, .flowVariants, .linework, .models, .restraint, .accents
+  ]
+
+  package static func validateComponents() throws {
+    try validate(components: components, studies: studies)
+  }
+
+  static func validate(components: [PopulationArtist], studies: [PopulationStudy]) throws {
+    let supported = Set(studies)
+    guard !studies.isEmpty, supported.count == studies.count,
+      Set(components).count == components.count, Set(components.map(\.title)).count == components.count else {
+      throw RegistrationError.duplicate
+    }
+    var earlier = [PopulationArtist: PopulationArtist]()
+    var covered = Set<PopulationStudy>()
+    for artist in components {
+      let contexts = Set(artist.studies)
+      if case .archived = artist.renderer {
+        guard contexts.isEmpty else { throw RegistrationError.invalid(artist.id) }
+        continue
+      }
+      guard !contexts.isEmpty, contexts.count == artist.studies.count, contexts.isSubset(of: supported),
+        artist.limit > 0, artist.input != .face || contexts.allSatisfy(\.paired),
+        [artist.id, artist.title, artist.method, artist.requirements].allSatisfy({
+          !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.contains("\n")
+        }), PopulationRegion.allCases.allSatisfy({ (0...1).contains(artist.fraction(in: $0)) })
+      else { throw RegistrationError.invalid(artist.id) }
+      // Requiring a prior live source for every edge rejects cycles as well as
+      // missing, archived or context-incompatible upstream registrations.
+      let upstream: PopulationArtist?
+      switch artist.renderer {
+      case .derived(let source, _): upstream = source
+      case .alternative: upstream = .flow
+      default: upstream = nil
+      }
+      if let upstream {
+        guard let source = earlier[upstream], contexts.isSubset(of: source.studies),
+          source.input == .crop || artist.input == .face, !source.isAlternative else {
+          throw RegistrationError.invalid(artist.id)
+        }
+      }
+      earlier[artist] = artist
+      if !artist.isAlternative { covered.formUnion(contexts) }
+    }
+    guard covered == supported else { throw RegistrationError.invalid("Missing study source") }
+  }
+
+  private enum RegistrationError: LocalizedError {
+    case duplicate, invalid(String)
+    var errorDescription: String? {
+      switch self {
+      case .duplicate: "Duplicate artist identifier, title or study."
+      case .invalid(let id): "Incomplete registration for artist \(id)."
+      }
+    }
   }
 }

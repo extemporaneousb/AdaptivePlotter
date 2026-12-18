@@ -6,13 +6,13 @@ package struct PortraitEvolution {
   let index: PopulationIndex
   var random: PopulationRandom
   let seed: UInt64
-  let preference: PortraitPreference?
+  struct Draws { var attempted = 0, duplicates = 0, invalid = 0 }
+  var draws = Draws()
   // A scoring run often revisits the same root over several rounds. Reuse
   // its crop-local footprint and neighborhood instead of scanning the bank.
   var support = [UUID: MutationSupport]()
 
-  package init(index: PopulationIndex, seed: UInt64, preference: PortraitPreference? = nil) {
-    self.preference = preference
+  package init(index: PopulationIndex, seed: UInt64) {
     self.index = index
     self.seed = seed
     random = PopulationRandom(state: seed)
@@ -21,6 +21,18 @@ package struct PortraitEvolution {
   package mutating func evolve(parents: [PopulationMember], rounds: Int = 0,
     incumbents: [PopulationMember], slot: Int = 0, anchors: [PopulationMember] = [],
     reserve: Set<[Int]> = [], study: PopulationStudy = .styles) throws -> PopulationSearch {
+    let roots = try validatedRoots(parents: parents, incumbents: incumbents, slot: slot, anchors: anchors)
+    let excluded = reserve.union((incumbents + parents).map(\.lines))
+    let options = try proposals(sources: parents, anchors: roots, excluded: excluded, limit: 1)
+    guard let child = options.first else { throw PopulationError.noVariation }
+    var panel = incumbents
+    panel[slot] = child
+    return try optimizeSlot(panel, slot: slot, parents: parents, anchors: roots,
+      rounds: rounds, excluded: excluded, study: study)
+  }
+
+  func validatedRoots(parents: [PopulationMember], incumbents: [PopulationMember], slot: Int,
+    anchors: [PopulationMember]) throws -> [PopulationMember] {
     try validate(incumbents: incumbents, slot: slot)
     guard !parents.isEmpty else { throw PopulationError.noParent }
     guard Set(parents.map(\.id)).count == parents.count else { throw PopulationError.invalidHistory }
@@ -39,15 +51,7 @@ package struct PortraitEvolution {
       throw PopulationError.invalidHistory
     }
     for member in parents + roots { _ = try index.checkedPaths(for: member) }
-    let excluded = reserve.union((incumbents + parents).map(\.lines))
-    let guided = rounds > 0 && preference?.isTrained == true
-    let options = try proposals(sources: parents, anchors: roots, excluded: excluded, limit: guided ? 5 : 1)
-    guard let first = options.first else { throw PopulationError.noVariation }
-    let child = options.dropFirst().reduce(first) { better($1, than: $0) ? $1 : $0 }
-    var panel = incumbents
-    panel[slot] = child
-    return try optimizeSlot(panel, slot: slot, parents: parents, anchors: roots,
-      rounds: rounds, excluded: excluded, study: study)
+    return roots
   }
 
   /// Migration explicitly admits a new founder from the frozen crop bank.
@@ -70,10 +74,6 @@ package struct PortraitEvolution {
     guard !choices.isEmpty else { throw PopulationError.noVariation }
     random.shuffle(&choices)
     var chosen = choices[0]
-    if choices.count > 1, let preference {
-      let first = preference.proposalProbability(chosen.metrics, over: choices[1].metrics)
-      if random.value(0, 1) > first { chosen = choices[1] }
-    }
     // This new source is persisted in the first step, even if later rounds
     // replace it. Future ticks must retain this fixed root rather than ratchet
     // structural bounds around each surviving child.
@@ -92,14 +92,9 @@ package struct PortraitEvolution {
     }
   }
 
-  private func better(_ a: PopulationMember, than b: PopulationMember) -> Bool {
-    let sa = preference?.selectionScore(a.metrics) ?? a.metrics.score
-    let sb = preference?.selectionScore(b.metrics) ?? b.metrics.score
-    return sa == sb ? a.metrics.score > b.metrics.score : sa > sb
-  }
-
-  private mutating func optimizeSlot(_ initial: [PopulationMember], slot: Int, parents: [PopulationMember],
-    anchors: [PopulationMember], rounds: Int, excluded: Set<[Int]>, study: PopulationStudy) throws -> PopulationSearch {
+  mutating func optimizeSlot(_ initial: [PopulationMember], slot: Int, parents: [PopulationMember],
+    anchors: [PopulationMember], rounds: Int, excluded: Set<[Int]>, study: PopulationStudy,
+    scorer: PopulationScorer = .fixed) throws -> PopulationSearch {
     var history = [initial]
     for _ in 0..<max(0, min(5, rounds)) {
       var panel = history.last!
@@ -108,10 +103,11 @@ package struct PortraitEvolution {
       let options = try proposals(sources: sources, anchors: anchors, excluded: excluded, limit: 8)
       // The current candidate competes only with its own permitted descendants.
       // Unselected incumbents neither breed nor enter this comparison.
-      panel[slot] = options.reduce(current) { better($1, than: $0) ? $1 : $0 }
+      let candidates = [current] + options
+      panel[slot] = candidates[try scorer.winner(candidates, index: index)]
       history.append(panel)
     }
-    return .init(seed: seed, study: study, steps: history, preference: rounds > 0 ? preference : nil)
+    return .init(seed: seed, study: study, steps: history)
   }
 
   /// Starting styles retain a separate search lineage per original slot. A
@@ -124,7 +120,8 @@ package struct PortraitEvolution {
         let current = panel[slot], root = initial[slot]
         let excluded = Set(panel.map(\.lines))
         let options = try proposals(sources: [current], anchors: [root], excluded: excluded, limit: 6)
-        var chosen = options.reduce(current) { better($1, than: $0) ? $1 : $0 }
+        let candidates = [current] + options
+        var chosen = candidates[try PopulationScorer.fixed.winner(candidates, index: index)]
         // This is still the named founder's in-family exploration.
         if chosen.id != current.id {
           chosen = .init(id: chosen.id, name: root.name, lines: chosen.lines, parents: chosen.parents,
@@ -134,25 +131,26 @@ package struct PortraitEvolution {
       }
       history.append(panel)
     }
-    return .init(seed: seed, study: study, steps: history, preference: rounds > 0 ? preference : nil)
+    return .init(seed: seed, study: study, steps: history)
   }
 }
 
-struct PopulationRandom {
+package struct PopulationRandom {
+  package init(state: UInt64) { self.state = state }
   var state: UInt64
-  mutating func next() -> UInt64 {
+  package mutating func next() -> UInt64 {
     state &+= 0x9e3779b97f4a7c15
     var value = state
     value = (value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
     value = (value ^ (value >> 27)) &* 0x94d049bb133111eb
     return value ^ (value >> 31)
   }
-  mutating func shuffle<T>(_ values: inout [T]) {
+  package mutating func shuffle<T>(_ values: inout [T]) {
     for i in stride(from: values.count - 1, through: 1, by: -1) {
       values.swapAt(i, pick(i + 1))
     }
   }
-  mutating func pick(_ n: Int) -> Int { Int(next() % UInt64(n)) }
+  package mutating func pick(_ n: Int) -> Int { Int(next() % UInt64(n)) }
   mutating func value(_ low: Double, _ high: Double) -> Double {
     low + Double(next() >> 11) / 9007199254740992 * (high - low)
   }

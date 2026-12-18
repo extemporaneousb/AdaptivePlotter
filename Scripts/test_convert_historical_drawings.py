@@ -1,11 +1,17 @@
 import base64
+import io
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
+import uuid
 import zlib
 import unittest
 
-from convert_historical_drawings import archive_runs, digest, field_bytes, frame_png, packed, read_portfolio, replay_masks
+from convert_historical_drawings import (
+    Conversion, archive_runs, digest, field_bytes, frame_png, packed, photo_key,
+    portfolio, read_blob, read_portfolio, replay_masks,
+)
 
 
 class HistoricalDrawingTests(unittest.TestCase):
@@ -84,6 +90,81 @@ class HistoricalDrawingTests(unittest.TestCase):
                                                                  recordSHA256=digest(data))))
             with self.assertRaisesRegex(ValueError, 'Incomplete portfolio'):
                 read_portfolio(root)
+
+
+class FlowHistoryConversionTests(unittest.TestCase):
+    """Check the original recovery boundary without reconstructing a model or mutating the journal."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / 'objects').mkdir()
+        (self.root / 'records').mkdir()
+        self.issuer, self.source = str(uuid.uuid4()).upper(), str(uuid.uuid4()).upper()
+        self.image = b'original encoded image bytes, separate from prepared pixels'
+        self.image_hash = digest(self.image)
+        (self.root / 'objects' / self.image_hash).write_bytes(self.image)
+        self.base = dict(id=self.source, createdAt=12, title='Before', excluded=False,
+                         image=dict(sha256=self.image_hash, byteCount=len(self.image), mediaType='image/png'))
+        self.head = None
+
+    def append(self, sequence, delta):
+        record = dict(schemaVersion=1, sequence=sequence, portfolioID=self.issuer,
+                      portfolioPurpose='artist', portfolioCreatedAt=1,
+                      previousRecordSHA256=self.head, delta=delta)
+        raw = packed(record)
+        self.head = digest(raw)
+        (self.root / 'records' / self.head).write_bytes(raw)
+        (self.root / 'portfolio.json').write_bytes(packed(dict(schemaVersion=2,
+            portfolioID=self.issuer, revision=sequence, recordSHA256=self.head)))
+
+    def test_latest_source_facts_and_equal_byte_occurrences_remain_distinct(self):
+        choice = dict(id=str(uuid.uuid4()), createdAt=23, purpose='refine-or-prune', selectedItemID='selected')
+        self.append(0, dict(sources=[self.base], choices=[choice]))
+        changed = dict(self.base, title='After')
+        occurrence = dict(changed, id=str(uuid.uuid4()).upper())
+        old_fit = dict(id=str(uuid.uuid4()), snapshotID=str(uuid.uuid4()), report={'sha256': self.image_hash})
+        self.append(1, dict(sources=[changed, occurrence], fits=[old_fit]))
+
+        def snapshot():
+            return {path.relative_to(self.root): path.read_bytes() for path in self.root.rglob('*') if path.is_file()}
+
+        before = snapshot()
+        stream = io.BytesIO()
+        plan = Conversion(stream, SimpleNamespace(drawing=[], all_drawings=False))
+        portfolio(plan, self.root, None)
+        lines = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertEqual(len(lines), 2)
+        actual = {row['key']: row['source'] for row in lines}
+        self.assertEqual(len({row['id'] for row in actual.values()}), 2)
+        for facts in (changed, occurrence):
+            key = photo_key(self.issuer, facts['id'])
+            source = actual[key]
+            expected_id = uuid.uuid5(uuid.UUID(self.issuer), key + digest(packed(facts)) + self.image_hash)
+            self.assertEqual(source['id'], str(expected_id))
+            self.assertEqual(source['title'], 'After')
+            self.assertEqual(base64.b64decode(source['facts']), packed(facts))
+            self.assertEqual(read_blob(self.root / 'objects', source['image']['sha256']), self.image)
+        with self.assertRaisesRegex(ValueError, 'Conflicting source occurrence'):
+            plan.photo(self.issuer.lower(), self.source.lower(), {'sha256': digest(b'other')}, 'Other', changed)
+        self.assertEqual(before, snapshot())
+
+    def test_refuses_corrupted_chain_foreign_identity_or_substituted_original(self):
+        self.append(0, dict(sources=[self.base]))
+        record = self.root / 'records' / self.head
+        original = record.read_bytes()
+        record.write_bytes(original + b' ')
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            read_portfolio(self.root)
+        record.write_bytes(original)
+        (self.root / 'objects' / self.image_hash).write_bytes(b'prepared replacement')
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            read_blob(self.root / 'objects', self.image_hash)
+        head = self.root / 'portfolio.json'
+        head.write_bytes(packed(dict(json.loads(head.read_bytes()), portfolioID=str(uuid.uuid4()))))
+        with self.assertRaisesRegex(ValueError, 'Broken portfolio chain'):
+            read_portfolio(self.root)
 
 
 if __name__ == '__main__':

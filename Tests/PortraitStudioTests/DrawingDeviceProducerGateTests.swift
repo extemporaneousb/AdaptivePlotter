@@ -15,7 +15,7 @@ struct DrawingDeviceProducerGateTests {
     let input = PortraitFlowDrawingProducer.Input(data: FlowAuthoringFixture.image(4))
     let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
       analysisOptions: .init(cropToFace: false, removeBackground: false), strokeStyle: style)
-    let flow = try await PortraitFlowDrawingProducer().produce(input: input, settings: settings)
+    let flow = try await StudioArtists.flow.make().draw(input: input, settings: settings)
     let validator = try PortraitFlowDrawingProducer.validator(result: flow.artifacts,
       input: input, settings: settings, expectedOrigin: .rendered)
     let producerKey = DrawingProducerKey(id: flow.drawing.producer.id, version: flow.drawing.producer.version)
@@ -29,11 +29,10 @@ struct DrawingDeviceProducerGateTests {
     }
     #expect(imported.drawing.program == flow.drawing.program)
 
-    let population = try PopulationNativeProducer.program(raster: flow.artifacts.raster,
+    let population = try await PopulationNativeFixture.selection(source: FlowAuthoringFixture.image(4), raster: flow.artifacts.raster,
       paths: [[CGPoint(x: 0.1, y: 0.2), CGPoint(x: 0.8, y: 0.3)],
         [CGPoint(x: 0.1, y: 0.4), CGPoint(x: 0.7, y: 0.46)]],
-      style: style, candidateID: UUID(uuidString: "0F51038A-D3C3-4E96-9C91-7A11946D4377")!,
-      provenance: Data("{}".utf8))
+      style: style, id: UUID(uuidString: "0F51038A-D3C3-4E96-9C91-7A11946D4377")!)
     let procedural = try DrawingProgramCatalog.program(for: .circle, style: style)
     let sketch = try SwiftSketchConverter.program(raw: Self.syntheticCubicTensor(),
       fieldWidthMM: 100, fieldHeightMM: 100, nominalPenWidthMM: 0.4, sourceIdentifier: "synthetic-cubic-fixture",

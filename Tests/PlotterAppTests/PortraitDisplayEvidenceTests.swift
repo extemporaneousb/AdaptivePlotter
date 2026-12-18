@@ -25,18 +25,18 @@ struct PortraitDisplayEvidenceTests {
 
   @Test("planned presentation retains exact transform and validates candidate height and identity")
   func plannedContext() throws {
-    let candidate = try portraitPersistenceCandidate()
+    let sourceProgram = try portraitPersistenceProgram()
     let placement = try DrawingPlacement(
       fieldAnchor: Point2<FieldSpace>(x: 0, y: 0), machineAnchor: Point2<MachineSpace>(x: 20, y: 30),
       uniformScale: 0.4, rotationRadians: .pi / 2)
     let region = try DrawableMachineRegion(bounds: AxisAlignedBounds<MachineSpace>(minX: 0, minY: 0, maxX: 200, maxY: 100))
     let evidence = try PortraitDisplayEvidence(mode: .planned,
-      programContentHash: candidate.program.contentHash.description, region: region, placement: placement,
+      programContentHash: sourceProgram.contentHash.description, region: region, placement: placement,
       planContentHash: String(repeating: "a", count: 64), widthSource: .applicableMaterial)
     let context = try PortraitPresentationContext(
-      drawingHeightMM: candidate.program.fieldExtent.height * placement.uniformScale,
+      drawingHeightMM: sourceProgram.fieldExtent.height * placement.uniformScale,
       inkWidthMM: 0.8, materialRevision: "measured-profile-revision", displayEvidence: evidence)
-    try context.validateDisplayEvidence(program: candidate.program)
+    try context.validateDisplayEvidence(program: sourceProgram)
     let restored = try JSONDecoder().decode(PortraitPresentationContext.self,
       from: PortraitCandidateCoding.encoder().encode(context))
     #expect(restored == context)
@@ -45,12 +45,12 @@ struct PortraitDisplayEvidenceTests {
     let wrongHeight = try PortraitPresentationContext(drawingHeightMM: context.drawingHeightMM + 1,
       inkWidthMM: 0.8, displayEvidence: evidence)
     #expect(throws: PortraitCandidateError.self) {
-      try wrongHeight.validateDisplayEvidence(program: candidate.program)
+      try wrongHeight.validateDisplayEvidence(program: sourceProgram)
     }
     let wrongProgram = try PortraitDisplayEvidence(mode: .reference,
       programContentHash: String(repeating: "b", count: 64), widthSource: .nominalProgram)
     #expect(throws: PortraitCandidateError.self) {
-      try PortraitPresentationContext(displayEvidence: wrongProgram).validateDisplayEvidence(program: candidate.program)
+      try PortraitPresentationContext(displayEvidence: wrongProgram).validateDisplayEvidence(program: sourceProgram)
     }
   }
 
@@ -84,7 +84,7 @@ struct PortraitDisplayEvidenceTests {
   }
   @Test("Shared render evidence rejects inconsistent width, source, material and measurement claims")
   func sharedAppearanceCrossValidation() throws {
-    let program = try portraitPersistenceCandidate().program
+    let program = try portraitPersistenceProgram()
     func evidence(_ source: PortraitDisplayEvidence.WidthSource) throws -> PortraitDisplayEvidence {
       try PortraitDisplayEvidence(mode: .reference,
         programContentHash: program.contentHash.description, widthSource: source)

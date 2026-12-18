@@ -31,7 +31,7 @@ package struct DrawingLibraryThumbnail: View {
         do {
           let library = library, requested = source
           let key = "library:" + library.directoryURL.path + ":" + identity
-          let data = try await FlowAuthoringThumbnailCache.shared.load(key: key) {
+          let data = try await StudioThumbnailCache.shared.load(key: key) {
             switch requested {
             case .photo(let ref):
               let photo = try await library.photo(ref)

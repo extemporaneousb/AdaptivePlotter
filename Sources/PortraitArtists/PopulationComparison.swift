@@ -19,14 +19,13 @@ package enum PopulationComparison {
   }
 
   package static func pair(from candidates: [PopulationMember], excluding seen: Set<Set<UUID>>,
-    preference: PortraitPreference?, seed: UInt64, seekMatch: Bool = false) -> [PopulationMember] {
-    guard let result = question(from: candidates, controls: [], excluding: seen, preference: preference,
-      seed: seed, seekMatch: seekMatch) else { return [] }
+    seed: UInt64, seekMatch: Bool = false) -> [PopulationMember] {
+    guard let result = question(from: candidates, controls: [], excluding: seen, seed: seed, seekMatch: seekMatch) else { return [] }
     return [result.a, result.b]
   }
 
   package static func question(from candidates: [PopulationMember], controls: [PopulationMember],
-    excluding seen: Set<Set<UUID>>, preference: PortraitPreference?, seed: UInt64, seekMatch: Bool, seekDensity: Bool = false) -> Question? {
+    excluding seen: Set<Set<UUID>>, seed: UInt64, seekMatch: Bool) -> Question? {
     var members = [PopulationMember](), representative = [[Int]: Int](), occurrence = [UUID: Int]()
     for member in candidates where !member.lines.isEmpty && occurrence[member.id] == nil {
       if let existing = representative[member.lines] { occurrence[member.id] = existing }
@@ -63,40 +62,14 @@ package enum PopulationComparison {
         return random.pick(2) == 0 ? Question(a: a, b: b, controlled: true) : Question(a: b, b: a, controlled: true)
       }
     }
-    let explore = random.pick(5) == 0
-    let model = preference.flatMap { $0.isTrained ? $0 : nil }
     let features = members.map { $0.metrics.features }
-    let scores = features.map { vector -> Double in
-      let score = model?.utility(features: vector) ?? 0
-      return score.isFinite ? score : 0
-    }
-    let ordered = model == nil || explore ? [] : members.indices.sorted {
-      scores[$0] == scores[$1] ? $0 < $1 : scores[$0] < scores[$1]
-    }
     var questions = [Pair](), sampled = Set<Pair>()
-    for attempt in 0..<192 {
-      let a: Int, b: Int
-      if !ordered.isEmpty, attempt % 3 == 0 {
-        let position = random.pick(n)
-        a = ordered[position]
-        let distance = 1 + random.pick(min(16, n - 1))
-        let neighbor = (position + (random.pick(2) == 0 ? distance : -distance) + n) % n
-        b = ordered[neighbor]
-      } else {
-        a = random.pick(n)
-        let offset = random.pick(n - 1)
-        b = offset >= a ? offset + 1 : offset
-      }
+    for _ in 0..<192 {
+      let a = random.pick(n)
+      let offset = random.pick(n - 1)
+      let b = offset >= a ? offset + 1 : offset
       let pair = Pair(a, b)
       if !used.contains(pair), sampled.insert(pair).inserted { questions.append(pair) }
-    }
-    if seekDensity {
-      let contrast = questions.filter { pair in
-        let a = members[pair.a], b = members[pair.b]
-        return a.metrics.family == b.metrics.family &&
-          min(a.lines.count, b.lines.count) * 5 <= max(a.lines.count, b.lines.count) * 4
-      }
-      if !contrast.isEmpty { questions = contrast }
     }
     if seekMatch {
       // Broad contrasts alone can teach the model to separate style families
@@ -153,13 +126,7 @@ package enum PopulationComparison {
         let delta = a[key, default: 0] - b[key, default: 0]
         return result + delta * delta
       })
-      let contrast = min(2, distance)
-      // For Bradley–Terry, p(1-p) is largest when learned utilities are close.
-      let gap = min(40, abs(scores[pair.a] - scores[pair.b]))
-      let p = 1 / (1 + exp(-gap))
-      let uncertainty = model != nil ? 4 * p * (1 - p) : 1
-      let information = explore ? contrast : uncertainty * (0.05 + contrast)
-      return information / sqrt(1 + Double(degree[pair.a] + degree[pair.b]))
+      return (0.05 + min(2, distance)) / sqrt(1 + Double(degree[pair.a] + degree[pair.b]))
     }
     guard var best = questions.first else { return nil }
     var bestValue = value(best)

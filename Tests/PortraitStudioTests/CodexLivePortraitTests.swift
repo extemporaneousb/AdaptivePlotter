@@ -40,10 +40,9 @@ struct CodexLivePortraitTests {
       capturedAt: nil, importedAt: .now)
     let analysis = PortraitAnalysisOptions(cropToFace: false, removeBackground: false,
       manualRegion: .init(x: 95.0 / 512, y: 0, width: 256.0 / 512, height: 300.0 / 512))
-    let local = try await PortraitAuthoringRenderer().produce(data: original, recipe: .standard,
-      strokeStyle: PortraitAuthoringModel.defaultStrokeStyle, nominalPenWidthMM: nil,
-      photo: photo, analysisOptions: analysis)
-    let input = try #require(local.artifacts.drawingInput)
+    let local = try await StudioArtists.flow.make().draw(input: .init(data: original, photo: photo),
+      settings: .init(recipe: .standard, analysisOptions: analysis, strokeStyle: PortraitAuthoringModel.defaultStrokeStyle))
+    let input = try #require(local.pendingInput)
     _ = try await library.retain(local.drawing, reason: "Prepare public NASA photo variant", closure: .init(input: input))
 
     let sketches = PortraitSketchCollection(library: library)

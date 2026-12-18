@@ -94,7 +94,7 @@ package actor PortraitFlowPreparationCache {
   }
 
   func render(input: PortraitFlowDrawingProducer.Input,
-    settings: PortraitFlowDrawingProducer.Settings, host: ArtistHost) async throws -> (PortraitRenderResult, String) {
+    settings: PortraitFlowDrawingProducer.Settings, host: ArtistHost, attempt: ArtistAttempt) async throws -> (PortraitRenderResult, String) {
     let (prepared, analyzed, requestKey, preparationTimings, rasterDigest) = try prepare(data: input.data,
       extent: input.sourcePixelExtent, options: settings.analysisOptions)
     // Await may reenter the actor; only the matching key may publish.
@@ -102,7 +102,7 @@ package actor PortraitFlowPreparationCache {
       pose: .front, style: .flowEdges, options: settings.analysisOptions, cachedRaster: analyzed,
       strokeStyle: settings.strokeStyle, vectorOptions: settings.vectorOptions,
       sourcePixelExtent: input.sourcePixelExtent, flowWorkspace: workspace, preparedSource: prepared,
-      inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM))
+      inputReference: input.input, nominalPenWidthMM: settings.nominalPenWidthMM, attempt: attempt))
     try Task.checkCancellation()
     if key == requestKey, let completed = result.flowWorkspace {
       workspace = completed.retainedByteCount <= workspaceByteLimit ? completed : nil

@@ -11,14 +11,26 @@ import PortraitArtists
 enum PortraitStudioEntry {
   @MainActor static func main() {
     if CommandLine.arguments.dropFirst().first == "--artist-guide" {
-      do { print(try PopulationArtist.guide(), terminator: "") }
+      do { print(try StudioArtists.guide(), terminator: "") }
       catch {
         FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
         exit(EXIT_FAILURE)
       }
       return
     }
+    if CommandLine.arguments.dropFirst().first == "--ranking-study" {
+      RankingStudyApp.main()
+      return
+    }
     PortraitStudioApp.main()
+  }
+}
+
+private struct RankingStudyApp: App {
+  var body: some Scene {
+    Window("Local ranking study", id: "ranking-study") {
+      StudioStudyScreen(arguments: Array(CommandLine.arguments.dropFirst(2)))
+    }.defaultSize(width: 1160, height: 720)
   }
 }
 
@@ -79,6 +91,7 @@ struct PortraitStudioAuthoringWindow: View {
   @State private var routeEpoch: UInt64 = 0
   @State private var sessionOpened = false
   @State private var sending = false
+  @State private var showsArchive = false
   @AppStorage("PortraitStudio.destination.v1") private var savedDestination = ""
   private var destination: PortraitStudioDestination {
     .restored(savedDestination, route: route.wrappedValue, hasSavedRoute: !savedRoute.isEmpty || routeOverride != nil)
@@ -138,7 +151,8 @@ struct PortraitStudioAuthoringWindow: View {
         guard request.isCurrent else { return "Drawing handoff was cancelled." }
         return await prepareDrawingAtDestination(drawing, isStillCurrent: { request.isCurrent })
       }, route: route, openStudio: openPhoto, model: browserModel, embedded: true, detailOnly: detailOnly,
-      browsedDrawing: browsedDrawing, authoringTarget: delegate.authoringTarget)
+      browsedDrawing: browsedDrawing, authoringTarget: delegate.authoringTarget,
+      retainedComparison: { authoring.population.retentionRevision &+= 1 })
   }
   private func prepareDrawingAtDestination(_ drawing: Drawing,
     isStillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
@@ -165,6 +179,8 @@ struct PortraitStudioAuthoringWindow: View {
     destination == .photos || (destination == .drawing && route.wrappedValue.drawing != nil)
   }
   var sendUnavailableReason: String? {
+    if !authoring.acceptsChanges { return "Studio is closing." }
+    if authoring.needsRecovery { return "Recover the Library before sending or exporting." }
     if sending { return "Sending drawing…" }
     guard showsRetainedDrawing, let selected = route.wrappedValue.drawing else { return "Save and open a drawing before sending it." }
     guard selected == acquisition.sketches.selected?.reference else { return "Wait for the exact selected drawing to load." }
@@ -184,7 +200,7 @@ struct PortraitStudioAuthoringWindow: View {
     }
   }
   private func importPhotos(multiple: Bool) async {
-    guard !authoring.isBusy, !authoring.needsRecovery else { return }
+    guard authoring.acceptsChanges, !authoring.isBusy, !authoring.needsRecovery else { return }
     let epoch = routeEpoch, opening = route.wrappedValue, openingDestination = destination
     let current: @MainActor () -> Bool = {
       routeEpoch == epoch && route.wrappedValue == opening && destination == openingDestination && authoring.acceptsChanges
@@ -205,20 +221,6 @@ struct PortraitStudioAuthoringWindow: View {
       let reference = opening.drawing, acquisition.sketches.selected?.reference == reference else { return }
     do { try await library.exportDrawing(reference, to: url) }
     catch { if epoch == routeEpoch { libraryError = error.localizedDescription } }
-  }
-
-  private var flowArchive: [PortraitStudioFileActions.Archive] {
-    guard destination == .drawing, !showsRetainedDrawing, !authoring.isBusy, !authoring.needsRecovery,
-      !browserModel.isAuthoringStroke, let source = authoring.selectedSource,
-      let photo = source.photo, route.wrappedValue.photo == photo else { return [] }
-    return authoring.branches(for: source.id).reversed().compactMap { round in
-      guard !round.candidateIDs.isEmpty else { return nil }
-      return .init(id: round.id, title: authoring.roundName(round) + " · " + round.createdAt.formatted()) {
-        guard destination == .drawing, !showsRetainedDrawing, route.wrappedValue.photo == photo,
-          authoring.currentPhotoRef == photo, !authoring.isBusy, !authoring.needsRecovery else { return }
-        Task { await authoring.selectRound(round.id) }
-      }
-    }
   }
 
   private var drawingWorkspace: some View {
@@ -242,9 +244,7 @@ struct PortraitStudioAuthoringWindow: View {
         } description: {
           Text(authoring.error ?? "Loading the original photo.")
         } actions: {
-          if authoring.needsRecovery {
-            Button("Recover autosave") { Task { await authoring.recoverAutosave() } }.disabled(authoring.isBusy)
-          } else if sessionOpened, !authoring.isBusy, authoring.error != nil {
+          if !authoring.needsRecovery, sessionOpened, !authoring.isBusy, authoring.error != nil {
             Button("Retry photo") { routeEpoch &+= 1 }.accessibilityIdentifier("portraitStudio.retryPhoto")
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -252,7 +252,7 @@ struct PortraitStudioAuthoringWindow: View {
         ContentUnavailableView("Choose a photo", systemImage: "photo", description: authoring.error.map { Text($0) })
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        PortraitAuthoringView(model: authoring, camera: acquisition, embedded: true, showsSidebar: false,
+        PortraitAuthoringView(model: authoring, showsSidebar: false,
           openSavedDrawing: { photo, drawing in
             guard destination == .drawing, !showsRetainedDrawing, route.wrappedValue.photo == authoring.currentPhotoRef,
               photo == nil || photo == authoring.currentPhotoRef else { return }
@@ -271,8 +271,6 @@ struct PortraitStudioAuthoringWindow: View {
             authoring: authoring, route: route, target: delegate.authoringTarget), send: { Task { await sendToPlotter() } })
         Button("Private corpus…", systemImage: "lock.doc") { showsCorpusReview = true }
           .padding(.trailing, 12)
-          .disabled(browserModel.hasPendingComparisonDecision)
-          .help(browserModel.hasPendingComparisonDecision ? "Choose or skip before opening private comparison evidence." : "")
           .accessibilityIdentifier("portrait.corpusReview")
       }
       Divider()
@@ -290,12 +288,35 @@ struct PortraitStudioAuthoringWindow: View {
       } else if destination == .photos { drawingBrowser }
       else { drawingWorkspace }
     }
+    .disabled(!authoring.acceptsChanges || authoring.needsRecovery)
     .sheet(isPresented: $showsCorpusReview) { StudioCorpusReview(model: corpusReview) }
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      if libraryError != nil || delegate.documentError != nil || delegate.destinationStatus != nil ||
+      let needsRecoveryAction = authoring.needsRecovery
+      if needsRecoveryAction || libraryError != nil || delegate.documentError != nil || delegate.destinationStatus != nil ||
         authoring.corpusCaptureStatus.issue != nil {
         VStack {
-          if let libraryError { Text(libraryError).foregroundStyle(.red) }
+          if needsRecoveryAction {
+            HStack {
+              Text(authoring.autosaveStatus).foregroundStyle(.red)
+              Button("Recover autosave") {
+                let epoch = routeEpoch
+                Task {
+                  await authoring.recoverAutosave()
+                  guard !authoring.needsRecovery, authoring.acceptsChanges, epoch == routeEpoch,
+                    let ref = route.wrappedValue.photoForAuthoring(in: destination),
+                    !authoring.hasLoadedPhoto(ref) else { return }
+                  routeEpoch &+= 1
+                }
+              }
+                .disabled(authoring.isBusy).accessibilityIdentifier("portraitStudio.recoverAutosave")
+            }
+          }
+          if let libraryError {
+            HStack {
+              Text(libraryError).foregroundStyle(.red)
+              Button("Dismiss") { self.libraryError = nil }
+            }
+          }
           if let error = delegate.documentError { Text(error).foregroundStyle(.red) }
           if let status = delegate.destinationStatus { Text(status).foregroundStyle(.secondary) }
           if let issue = authoring.corpusCaptureStatus.issue {
@@ -309,10 +330,16 @@ struct PortraitStudioAuthoringWindow: View {
     }
     .frame(minWidth: 1100, minHeight: 720)
     .focusedSceneValue(\.portraitStudioFileActions, PortraitStudioFileActions(
-      canImport: !authoring.isBusy && !authoring.needsRecovery && !browserModel.isAuthoringStroke,
-      canExport: canSendToPlotter, archive: flowArchive,
+      canImport: authoring.acceptsChanges && !authoring.isBusy && !authoring.needsRecovery && !browserModel.isAuthoringStroke,
+      canExport: canSendToPlotter, openArchive: browserModel.editor == nil && !browserModel.isBusy ? { showsArchive = true } : nil,
       importPhotos: { multiple in Task { await importPhotos(multiple: multiple) } }, export: { Task { await exportSelected() } }))
-    .onChange(of: route.wrappedValue.photo) { _, _ in libraryError = nil }
+    .sheet(isPresented: $showsArchive) {
+      StudioArchiveView(library: library, model: authoring) { reference, photo in
+        browsedDrawing = nil
+        route.wrappedValue.showDrawing(reference, forPhoto: photo)
+        destinationBinding.wrappedValue = .drawing
+      }
+    }
     // Restore only the current destination's original. A tab switch during
     // initialization supersedes the launch bookmark, including a cleared photo.
     .task(id: sessionOpened ? routeEpoch : nil) { [epoch = routeEpoch, ready = sessionOpened] in
@@ -358,7 +385,7 @@ final class PortraitStudioApplicationDelegate: NSObject, NSApplicationDelegate, 
   var library: DrawingLibrary?
   var restorePortfolioWindow: (() -> Void)?
   var stopModelWork: (@MainActor () async -> Void)?
-  /// AppKit response adapter; terminating remains the sole admission flag.
+  /// AppKit response adapter for the standalone termination gate.
   var replyToTermination: @MainActor (NSApplication, Bool) -> Void = {
     $0.reply(toApplicationShouldTerminate: $1)
   }
@@ -509,14 +536,17 @@ final class PortraitStudioApplicationDelegate: NSObject, NSApplicationDelegate, 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     guard !terminating else { return .terminateLater }
-    if authoring?.needsRecovery == true {
+    if authoring?.hasPendingWrites == true {
       restorePortfolioWindow?()
-      let alert = NSAlert(); alert.messageText = "Portfolio autosave needs recovery"
+      let alert = NSAlert(); alert.messageText = "Studio autosave needs recovery"
       alert.informativeText = "Resolve the write error and use Recover autosave before closing. Pending edits remain in this window."
-      alert.addButton(withTitle: "Return to portfolio"); alert.runModal()
+      alert.addButton(withTitle: "Return to Studio"); alert.runModal()
       return .terminateCancel
     }
+    // Close admission in this AppKit turn, before model or Library drains suspend.
+    // A refused shutdown reopens authoring in prepareForShutdown().
     terminating = true
+    authoring?.closeMutationAdmission()
     Task {
       await stopModelWork?()
       if await authoring?.shutdown() == false {

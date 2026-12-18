@@ -3,11 +3,12 @@ import Observation
 import PlotterModel
 import PortraitCore
 import PortraitLibrary
+import PortraitArtists
 import SwiftUI
 
 /// Source files and canonical projections never replace the retained Drawing.
 package enum StrokeAuthoring {
-  package static let producerID = HandAuthoredStroke.producer
+  package static let producerID = StudioArtists.stroke.descriptor.id
   package static let source = HandAuthoredStroke.source
   package static let example = """
     FIELD 100 100
@@ -87,16 +88,19 @@ package enum StrokeAuthoring {
     }
   }
 
-  static func compile(text: String, exactBytes: Data?, id: ProgramID, capture: ArtistCapture? = nil) async throws -> Drawing {
+  static func compile(text: String, exactBytes: Data?, id: ProgramID, attempt: UUID = UUID(),
+    capture: ArtistCapture? = nil) async throws -> StudioArtistDraft<Void> {
     guard (exactBytes?.count ?? text.utf8.count) <= StrokeText.maximumBytes else { throw FileError.sourceLimit }
     let original = exactBytes ?? Data(text.utf8)
     let settings = HandAuthoredStroke.Settings(programID: id, style: PortraitAuthoringModel.defaultStrokeStyle)
     let request = ArtistRequest(input: .blank, settings: settings,
-      identity: ArtistIdentity(artist: producerID, revision: "1"), capture: capture)
+      identity: ArtistIdentity(artist: producerID, revision: StudioArtists.stroke.descriptor.revision),
+      attempt: .sample(attempt), capture: capture)
     await capture?.record(.artifact(.rawOutput, original))
     let program: DrawingProgram
+    let result: ArtistResult
     do {
-      let result = try await ArtistHost.shared.draw(TextArtist(bytes: original), request: request)
+      result = try await StudioArtists.stroke.make().draw(TextArtist(bytes: original), request: request)
       program = try result.requireProgram()
     } catch let failure as ArtistInvocationFailure {
       throw failure.underlyingError
@@ -108,8 +112,9 @@ package enum StrokeAuthoring {
       let record = try DrawingArtifactCoding.encoder().encode(
         Receipt(profile: producerID + "/1", originalUTF8: original))
       guard record.count <= ExchangeJSON.maximumRecordBytes else { throw FileError.receiptLimit }
-      let producer = try DrawingProducerReceipt(id: producerID, version: "1", recordJSON: record)
-      return try Drawing(program: program, input: .none, parent: .none, producer: producer)
+      let producer = try DrawingProducerReceipt(id: producerID, version: result.provenance.identity.revision, recordJSON: record)
+      let drawing = try Drawing(program: program, input: .none, parent: .none, producer: producer)
+      return try StudioArtistDraft(drawing: drawing, artifacts: (), provenance: result.provenance, use: result.use)
     }
   }
 
@@ -149,7 +154,7 @@ package final class StrokeAuthoringDraft {
   let programID = ProgramID()
   let intentID = UUID()
   /// Keep a validated submission retryable until the existing Library settles.
-  var submitted: Drawing?
+  var submitted: StudioArtistDraft<Void>?
   var corpus: (capture: PortraitCorpusCapture, id: UUID, parents: [UUID])?
   var previousCorpusRefusal: UUID?
 

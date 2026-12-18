@@ -76,23 +76,20 @@ struct PopulationGalleryTests {
     let ids = Array(original.members.prefix(2).map(\.id))
     try prior.apply(.init(.preferFirst, ids, date: Date(timeIntervalSince1970: 1)))
     try prior.apply(.init(.reject, [ids[0]], date: Date(timeIntervalSince1970: 2)))
-    let rejection = try prior.observations()
-    #expect(rejection.count == 1 && rejection.first?.positive.isEmpty == true)
-    #expect(rejection.first?.negative == original.members[0].metrics.features)
+    #expect(prior.killed == [ids[0]])
     var next = PopulationReview(round: UUID(), search: original, previous: prior)
     try next.apply(.init(.clear, [ids[0]], date: Date(timeIntervalSince1970: 3), undoKill: true))
     let restored = try JSONDecoder().decode(PopulationReview.self, from: JSONEncoder().encode(next))
-    let observations = try PopulationReview.observations(from: [restored, prior])
-    #expect(restored.killed.isEmpty && observations.count == 1)
-    #expect(observations.first?.positive == original.members[0].metrics.features)
-    #expect(observations.first?.negative == original.members[1].metrics.features)
+    let projection = StudioDecisionStore.roster(prior.events + restored.events, inheritedKills: [])
+    #expect(restored.killed.isEmpty && projection.preferences.count == 1)
+    #expect(projection.preferences.first?.winner == ids[0] && projection.preferences.first?.loser == ids[1])
   }
 
   @Test("Displaced kills remain hidden and reversible after reload, resampling cannot mutate the record")
   @MainActor func savedGallery() async throws {
     let directory = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let model = PortraitAuthoringModel(directory: directory, purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: directory)
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Gallery")
     let state = model.population
@@ -119,7 +116,7 @@ struct PopulationGalleryTests {
     #expect(state.gallery.panel != before)
     #expect(state.selectedID == first.summary.id && state.members == first.search.members)
     #expect(state.review?.events == events && state.rounds.count == 2)
-    #expect(state.training?.count == 0)
+    #expect(state.review?.killed.isEmpty == true)
     #expect(await model.shutdown())
   }
 }

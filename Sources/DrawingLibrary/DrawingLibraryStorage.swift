@@ -374,6 +374,7 @@ package final class LibraryExchangeStorage: Sendable {
     guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size >= 0 else {
       Darwin.close(fd); throw LibraryExchangeStorageError.corruptObject(path)
     }
+    DrawingLibraryDiagnostics.shared.trace("storageReadOpens")
     return fd
   }
   func verifyFile(directory: Int32, path: String, digest: ExchangeDigest, size: UInt64) throws {
@@ -389,6 +390,7 @@ package final class LibraryExchangeStorage: Sendable {
       let n = Darwin.read(input, &buffer, buffer.count)
       if n < 0 && errno == EINTR { continue }
       guard n >= 0 else { throw LibraryExchangeStorageError.io("read", errno) }; if n == 0 { break }
+      DrawingLibraryDiagnostics.shared.trace("storageReadBytes", count: n)
       guard count <= size, UInt64(n) <= size - count else { throw LibraryExchangeStorageError.corruptObject(digest.description) }
       buffer.withUnsafeBytes { hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: $0[..<n])) }
       if let output { try writeAll(output, bytes: buffer, count: n) }
@@ -409,7 +411,10 @@ package final class LibraryExchangeStorage: Sendable {
       while offset < count {
         let n = Darwin.write(fd, raw.baseAddress!.advanced(by: offset), count - offset)
         if n < 0 && errno == EINTR { continue }
-        guard n > 0 else { throw LibraryExchangeStorageError.io("write", errno) }; offset += n
+        guard n > 0 else { throw LibraryExchangeStorageError.io("write", errno) }
+        DrawingLibraryDiagnostics.shared.trace("storageWriteCalls")
+        DrawingLibraryDiagnostics.shared.trace("storageWriteBytes", count: n)
+        offset += n
       }
     }
   }
@@ -496,6 +501,7 @@ package final class LibraryExchangeStorage: Sendable {
       let n = Darwin.read(fd, &buffer, buffer.count)
       if n < 0 && errno == EINTR { continue }
       guard n >= 0 else { throw LibraryExchangeStorageError.io(path, errno) }; if n == 0 { break }
+      DrawingLibraryDiagnostics.shared.trace("storageReadBytes", count: n)
       guard result.count <= maximumBytes - n else { throw LibraryExchangeStorageError.resourceLimit("metadata grew beyond byte policy") }
       result.append(contentsOf: buffer.prefix(n))
     }

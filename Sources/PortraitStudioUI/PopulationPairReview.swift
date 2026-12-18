@@ -2,21 +2,21 @@ import SwiftUI
 import PortraitArtists
 import PortraitLibrary
 
-struct PopulationPairReview<Preview: View>: View {
+struct PopulationPairReview: View {
   @Environment(\.scenePhase) private var phase
   let model: PortraitAuthoringModel
   let sheet: PopulationSheet
   let close: () -> Void
-  let preview: (PopulationMember) -> Preview
+  let fixed: Bool
   @State private var session: PopulationPairSession
 
-  init(model: PortraitAuthoringModel, sheet: PopulationSheet, evolving: Bool, close: @escaping () -> Void,
-    preview: @escaping (PopulationMember) -> Preview) {
+  init(model: PortraitAuthoringModel, sheet: PopulationSheet, evolving: Bool,
+    fixed: [PopulationMember]? = nil, close: @escaping () -> Void) {
     self.model = model
     self.sheet = sheet
     self.close = close
-    self.preview = preview
-    let session = PopulationPairSession()
+    self.fixed = fixed != nil
+    let session = PopulationPairSession(fixed: fixed)
     session.evolve = evolving
     _session = State(initialValue: session)
   }
@@ -34,7 +34,7 @@ struct PopulationPairReview<Preview: View>: View {
   }
 
   private var countdown: Clock? {
-    guard let pair = session.shown, pair.round == sheet.record.summary.id, !session.pending,
+    guard !fixed, let pair = session.shown, session.exposure?.presentation == pair.id, pair.round == sheet.record.summary.id, !session.pending,
       !session.held, !model.isBusy, !model.needsRecovery, !model.population.guidePresented, phase == .active else { return nil }
     return Clock(ticket: pair.id, seconds: session.seconds)
   }
@@ -49,12 +49,18 @@ struct PopulationPairReview<Preview: View>: View {
           close()
         }.accessibilityIdentifier("population.allDrawings")
         Spacer()
-        Text(PopulationPairSession.prompt).font(.headline)
+        if let pair = session.shown {
+          Text(pair.display.pair.presentation.question).font(.headline)
+        }
         Spacer()
-        Button("Previous", systemImage: "arrow.uturn.backward") { session.restorePrevious(model) }
-          .disabled(!session.canRecall(model) || (model.isBusy && !model.population.playing))
+        if !fixed {
+          Button("Previous", systemImage: "arrow.uturn.backward") {
+            Task { await session.restorePrevious(model) }
+          }
+          .disabled(!session.canRecall(model) || session.pending || model.isBusy)
           .accessibilityIdentifier("population.previousPair")
           .help("Recall the last question and hold it. A or B replaces an earlier preference.")
+        }
       }
 
       if let failure = session.failure {
@@ -66,17 +72,32 @@ struct PopulationPairReview<Preview: View>: View {
           Button("Retry") { session.retry() }
         }
       } else if let pair = session.shown, pair.round == round {
-        HStack(spacing: 14) {
-          choice(pair.a, side: "A", ticket: pair.id, vote: .preferFirst)
-          choice(pair.b, side: "B", ticket: pair.id, vote: .preferSecond)
-        }.id(pair.id).disabled(session.pending || model.isBusy)
-          .task(id: pair.id) { await session.expose(model, sheet: sheet, ticket: pair.id) }
+        let ready = !session.pending && !model.isBusy && !model.population.guidePresented
+          && session.exposure?.presentation == pair.id
+        let duplicate = pair.display.pair.presentation.aliases
+        Text("Your answers are saved locally. You may recognize drawings you saw earlier.")
+          .font(.callout).foregroundStyle(.secondary)
+        ZStack {
+          StudioComparisonCanvas(display: pair.display, painted: { ticket in
+            Task { await session.expose(model, sheet: sheet, ticket: ticket) }
+          }).padding(.bottom, 34)
+          HStack(spacing: 0) {
+            choice(pair.a, side: "A", ticket: pair.id, vote: .preferFirst)
+            VStack { Spacer(); Text("Prepared photo").font(.callout) }
+              .frame(maxWidth: .infinity)
+            choice(pair.b, side: "B", ticket: pair.id, vote: .preferSecond)
+          }.disabled(!ready || duplicate)
+        }.id(pair.id).frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity)
         HStack {
-          Text(pair.explanation(study: sheet.record.search.study, excluded: model.population.trainingExcluded))
+          Text(duplicate ? "Identical ink. Skip to continue." : fixed
+            ? "A is the source. B is the variant." : pair.explanation(study: sheet.record.search.study))
             .font(.callout).foregroundStyle(.secondary)
           Spacer()
+          if fixed {
+            Button("Both") { answer(.both, ticket: pair.id) }.disabled(!ready || duplicate)
+          }
           Button("Skip") { answer(.skip, ticket: pair.id) }
-            .disabled(session.pending || model.isBusy)
+            .disabled(!ready)
             .keyboardShortcut(.space, modifiers: []).accessibilityIdentifier("population.skip")
             .help("Move on without a preference. Skip keeps an earlier answer unchanged.")
         }
@@ -93,7 +114,7 @@ struct PopulationPairReview<Preview: View>: View {
           Button("Breed another drawing", systemImage: "plus") { model.startEvolution(singleStep: true) }
         }
       }
-      controls
+      if !fixed { controls }
     }
     .task(id: Query(round: round, revision: session.revision, guide: model.population.guidePresented,
       killed: model.population.review?.killed ?? [])) {
@@ -142,15 +163,14 @@ struct PopulationPairReview<Preview: View>: View {
   private func choice(_ member: PopulationMember, side: String, ticket: UUID, vote: PopulationVote) -> some View {
     Button { answer(vote, ticket: ticket) } label: {
       VStack(spacing: 8) {
-        preview(member)
-          .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(Color.secondary.opacity(0.25)) }
+        Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         HStack {
           Text(side).font(.title3.weight(.semibold))
           Text(PopulationPairSession.Question.label(member)).lineLimit(1)
           Spacer()
           Text("\(member.lines.count) strokes").monospacedDigit().foregroundStyle(.secondary)
         }
-      }
+      }.contentShape(Rectangle())
     }.buttonStyle(.plain)
       .keyboardShortcut(vote == .preferFirst ? "a" : "b", modifiers: [])
       .accessibilityIdentifier("population.prefer" + side)
@@ -159,6 +179,8 @@ struct PopulationPairReview<Preview: View>: View {
   }
 
   private func answer(_ vote: PopulationVote, ticket: UUID) {
-    Task { await session.answer(vote, ticket: ticket, model: model) }
+    Task {
+      if await session.answer(vote, ticket: ticket, model: model), fixed { close() }
+    }
   }
 }

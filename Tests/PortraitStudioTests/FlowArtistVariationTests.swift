@@ -1,35 +1,36 @@
 import CoreGraphics
+import DrawingLibrary
 import Foundation
 import ImageIO
 import PlotterModel
 import PortraitArtists
 import PortraitCore
-import PortraitLibrary
-@testable import PortraitStudioUI
+import PortraitStudioUI
 import Testing
 
-@Suite("Flow artist native mark grammar and bounded proposals", .serialized)
+@Suite("Native Flow recipe, marks and retained evidence", .serialized)
 struct FlowArtistVariationTests {
-  @Test("shared cropped input retains distinct Drawings, round/producer crop settings and cold source transforms")
+  @Test("A shared cropped input retains distinct Drawings, producer settings and cold source transforms")
   func sharedInputRetention() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: directory) }
-    let store = try await StudioDrawingFixture.store(directory: directory, purpose: .validationFixture)
+    let library = DrawingLibrary(directoryURL: directory)
     let data = FlowAuthoringFixture.image(4)
-    let source = try await store.addSource(data: data, title: "Shared input fixture")
-    let photo = try await store.sourcePhoto(source.id)
+    let photo = try PortraitDrawingImages.photo(data: data, issuer: UUID(), captureID: UUID(),
+      capturedAt: nil, importedAt: .now)
     let region = PortraitNormalizedRegion(x: 0.125, y: 0.125, width: 0.75, height: 0.75)
     let options = PortraitAnalysisOptions(cropToFace: true, removeBackground: false, manualRegion: region)
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
-    let renderer = PortraitAuthoringRenderer()
-    let round = try await store.beginRound(sourceID: source.id, recipes: [.standard, .standard], analysisOptions: options)
-    var candidates: [UUID] = [], inputs: [ImageInputRef] = []
+    let producer = StudioArtists.flow.make(), cache = PortraitFlowPreparationCache()
+    let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
+      analysisOptions: options, strokeStyle: style, nominalPenWidthMM: 0.4)
+    var drawings: [DrawingRef] = [], inputs: [ImageInputRef] = []
     var expectedInput: FrozenImageInputRecord?
     var expectedRaster: PortraitRaster?
-    for slot in 0..<2 {
-      let produced = try await renderer.produce(data: data, recipe: .standard, strokeStyle: style,
-        nominalPenWidthMM: 0.4, photo: photo, analysisOptions: options)
-      let frozen = try #require(produced.artifacts.drawingInput)
+    for _ in 0..<2 {
+      let produced = try await producer.draw(input: .init(data: data, photo: photo),
+        settings: settings, preparationCache: cache)
+      let frozen = try #require(produced.pendingInput)
       inputs.append(frozen.reference)
       expectedInput = frozen; expectedRaster = produced.artifacts.raster
       let encodedClaim = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: produced.drawing.producer.originalJSON)
@@ -37,32 +38,29 @@ struct FlowArtistVariationTests {
       #expect(produced.artifacts.raster.analysisGeometry?.crop == PortraitAnalysisCrop(x: 5, y: 5, width: 30, height: 30))
       let claim = try PortraitFlowProducerClaim(result: produced.artifacts,
         input: .init(data: data, input: .present(frozen.reference), photo: photo),
-        settings: .init(recipe: .standard, analysisOptions: options, strokeStyle: style, nominalPenWidthMM: 0.4),
-        origin: "rendered")
+        settings: settings, origin: "rendered")
       #expect(try PortraitCandidateCoding.encoder().encode(claim) == produced.drawing.producer.originalJSON)
-      let saved = try await store.completeCandidate(roundID: round.id, slot: slot, production: produced,
-        previewPNG: PortraitDrawingPreview.png(produced.artifacts.program))
-      candidates.append(saved.id)
+      let saved = try await library.retain(produced.drawing, reason: "Shared input", closure: .init(input: frozen))
+      drawings.append(saved.reference)
     }
     #expect(inputs[0] == inputs[1])
-    try await store.finishRound(round.id)
-    let first = try await store.retainedDrawing(candidateID: candidates[0])
-    let second = try await store.retainedDrawing(candidateID: candidates[1])
+    let first = try await library.drawing(drawings[0])
+    let second = try await library.drawing(drawings[1])
     #expect(first.reference != second.reference && first.program == second.program)
     #expect(first.input == second.input)
-    await store.closeLibrary()
-    let reopened = try await StudioDrawingFixture.store(directory: directory, purpose: .validationFixture)
-    let cold = try await reopened.retainedDrawing(candidateID: candidates[1])
+    await library.closeLibrary()
+    let reopened = DrawingLibrary(directoryURL: directory)
+    let cold = try await reopened.drawing(drawings[1])
     #expect(cold.reference == second.reference && cold.input == second.input && cold.program == second.program)
-    let snapshot = await reopened.snapshot()
-    #expect(snapshot.rounds.first(where: { $0.id == round.id })?.analysisOptions == options)
     let coldClaim = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: cold.producer.originalJSON)
-    #expect(coldClaim.settings.analysisOptions == options)
-    #expect(try await reopened.candidateRaster(candidates[1]) == expectedRaster)
+    #expect(coldClaim.schemaVersion == 2 && coldClaim.recipeRevision == FlowArtistRecipe.revision)
+    #expect(coldClaim.settings == settings && cold.producer == second.producer)
     guard case .present(let inputReference) = cold.input else {
       Issue.record("Retained cropped drawing lost its exact image input"); await reopened.closeLibrary(); return
     }
-    let coldInput = try await reopened.library.input(inputReference)
+    let coldInput = try await reopened.input(inputReference)
+    let rasterAsset = try #require(coldInput.assets.first { $0.descriptor.asset.object.description == coldClaim.rasterSHA256 })
+    #expect(try JSONDecoder().decode(PortraitRaster.self, from: rasterAsset.bytes) == expectedRaster)
     let originalInput = try #require(expectedInput)
     #expect(coldInput.record.originalJSON == originalInput.record.originalJSON)
     #expect(coldInput.record.sourceToInput == originalInput.record.sourceToInput)
@@ -72,10 +70,11 @@ struct FlowArtistVariationTests {
     #expect(coldInput.photo.assets.contains { $0.bytes == data && $0.descriptor.asset == photo.record.original })
     await reopened.closeLibrary()
     let otherPhoto = try PortraitDrawingImages.photo(data: data, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: Date())
-    let other = try await renderer.produce(data: data, recipe: .standard, strokeStyle: style,
-      nominalPenWidthMM: 0.6, photo: otherPhoto, analysisOptions: options)
-    #expect(other.artifacts.drawingInput?.reference != inputs[0])
-    #expect(other.artifacts.drawingInput?.photo.reference == otherPhoto.reference)
+    let other = try await producer.draw(input: .init(data: data, photo: otherPhoto),
+      settings: .init(recipe: .standard, analysisOptions: options, strokeStyle: style, nominalPenWidthMM: 0.6),
+      preparationCache: cache)
+    #expect(other.pendingInput?.reference != inputs[0])
+    #expect(other.pendingInput?.photo.reference == otherPhoto.reference)
     #expect(other.drawing.units.nominalPenWidthMM == 0.6)
   }
 
@@ -92,10 +91,10 @@ struct FlowArtistVariationTests {
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
     let options = PortraitAnalysisOptions(cropToFace: true, removeBackground: false,
       manualRegion: .init(x: 0.2, y: 0.1, width: 0.6, height: 0.7))
-    let production = try await PortraitFlowDrawingProducer().produce(input: .init(data: data, photo: photo),
+    let production = try await StudioArtists.flow.make().draw(input: .init(data: data, photo: photo),
       settings: .init(recipe: .standard, analysisOptions: options, strokeStyle: style),
       preparationCache: PortraitFlowPreparationCache())
-    let input = try #require(production.artifacts.drawingInput)
+    let input = try #require(production.pendingInput)
     #expect(input.photo.reference == photo.reference && input.record.photo == photo.reference)
     #expect(input.photo.record.original.object == .hash(data))
     let crop = try #require(production.artifacts.raster.analysisGeometry?.crop)
@@ -118,9 +117,9 @@ struct FlowArtistVariationTests {
     let input = PortraitFlowDrawingProducer.Input(data: data)
     let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
       analysisOptions: options, strokeStyle: style, nominalPenWidthMM: 0.4)
-    let fresh = try await PortraitFlowDrawingProducer().produce(input: input, settings: settings)
-    let cold = try await PortraitFlowDrawingProducer().produce(input: input, settings: settings, preparationCache: cache)
-    let warm = try await PortraitFlowDrawingProducer().produce(input: input, settings: settings, preparationCache: cache)
+    let fresh = try await StudioArtists.flow.make().draw(input: input, settings: settings)
+    let cold = try await StudioArtists.flow.make().draw(input: input, settings: settings, preparationCache: cache)
+    let warm = try await StudioArtists.flow.make().draw(input: input, settings: settings, preparationCache: cache)
     #expect(cold.artifacts.raster == fresh.artifacts.raster && warm.artifacts.raster == fresh.artifacts.raster)
     #expect(cold.drawing.program == fresh.drawing.program && warm.drawing.program == fresh.drawing.program)
     #expect(cold.drawing.producer.originalJSON == fresh.drawing.producer.originalJSON)
@@ -132,19 +131,19 @@ struct FlowArtistVariationTests {
       manualRegion: .init(x: 0.1, y: 0.1, width: 0.8, height: 0.8))
     let croppedSettings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
       analysisOptions: croppedOptions, strokeStyle: style)
-    let cropped = try await PortraitFlowDrawingProducer().produce(input: input, settings: croppedSettings, preparationCache: cache)
+    let cropped = try await StudioArtists.flow.make().draw(input: input, settings: croppedSettings, preparationCache: cache)
     #expect(cropped.artifacts.timings?.sourceCacheHit == true && cropped.artifacts.timings?.rasterCacheHit == false)
     #expect(cropped.artifacts.raster.analysisGeometry?.crop != warm.artifacts.raster.analysisGeometry?.crop)
     let changedExtent = PortraitFlowDrawingProducer.Input(data: data,
       sourcePixelExtent: try .init(widthPixels: 4_000, heightPixels: 4_000))
-    let extentResult = try await PortraitFlowDrawingProducer().produce(input: changedExtent,
+    let extentResult = try await StudioArtists.flow.make().draw(input: changedExtent,
       settings: croppedSettings, preparationCache: cache)
     #expect(extentResult.artifacts.timings?.sourceCacheHit == false && extentResult.artifacts.timings?.rasterCacheHit == false)
     let changedBytes = PortraitFlowDrawingProducer.Input(data: FlowAuthoringFixture.image(5))
-    let other = try await PortraitFlowDrawingProducer().produce(input: changedBytes, settings: settings, preparationCache: cache)
+    let other = try await StudioArtists.flow.make().draw(input: changedBytes, settings: settings, preparationCache: cache)
     #expect(other.artifacts.timings?.sourceCacheHit == false && other.artifacts.timings?.rasterCacheHit == false)
     let tiny = PortraitFlowPreparationCache(sourceByteLimit: 0, workspaceByteLimit: 0)
-    _ = try await PortraitFlowDrawingProducer().produce(input: input, settings: settings, preparationCache: tiny)
+    _ = try await StudioArtists.flow.make().draw(input: input, settings: settings, preparationCache: tiny)
     let tinyStats = await tiny.statistics()
     #expect(tinyStats.sourceBytes == 0 && tinyStats.workspaceBytes == 0)
     let stats = await cache.statistics()
@@ -157,59 +156,46 @@ struct FlowArtistVariationTests {
     await #expect(throws: CancellationError.self) { try await cancelled.value }
     let cancelledStats = await cancelledCache.statistics()
     #expect(cancelledStats.sourceBytes == 0 && cancelledStats.rasterPixelBytes == 0)
-    let renderer = PortraitAuthoringRenderer()
-    let photo = try PortraitDrawingImages.photo(data: data, issuer: UUID(), captureID: UUID(),
-      capturedAt: nil, importedAt: Date())
-    for _ in 0..<2 {
-      _ = try await renderer.proposals(data: data, count: 3, seed: 73, parent: nil,
-        checkpoint: nil, analysisOptions: options)
-      let production = try await renderer.produce(data: data, recipe: .standard, strokeStyle: style,
-        nominalPenWidthMM: nil, photo: photo, analysisOptions: options)
-      #expect(production.artifacts.timings?.rasterCacheHit == true)
-      #expect(production.artifacts.flowWorkspace?.diagnostics.sourceBuilds == 1)
-    }
+    let analyzed = try await cache.analyzedRaster(data: data, options: options)
+    let production = try await StudioArtists.flow.make().draw(input: input,
+      settings: settings, preparationCache: cache)
+    #expect(production.artifacts.timings?.rasterCacheHit == true)
+    #expect(production.artifacts.raster == analyzed)
+    #expect(production.artifacts.flowWorkspace?.diagnostics.sourceBuilds == 1)
   }
 
-  @Test("new authoring never reintroduces synthetic circles, including legacy-parent and guided refinement")
-  func noNewCircles() throws {
-    let legacy = FlowArtistRecipe(values: FlowArtistRecipe.standard.values,
-      marks: .init(wave: 0.3, polygon: 0.4, loop: 1, scale: 0.6))
-    #expect(try JSONDecoder().decode(FlowArtistRecipe.self, from: JSONEncoder().encode(legacy)) == legacy)
-    #expect(legacy.vectorOptions.flowMarks?.loop == 1)
-    let examples = (0..<3).map { index -> FlowArtistExample in
-      var features = Array(repeating: 0.0, count: FlowArtistFeatures.drawingCount)
-      features[0] = 1; features[1] = Double(index)
-      return .init(id: "circle-policy-\(index)", sourceGroupID: "photo", recipe: .standard,
-        features: features, strokeFeatures: [])
+  @Test("Retained native and loop coordinates replay exactly and malformed encodings are refused")
+  func retainedRecipe() throws {
+    var values = FlowArtistRecipe.standard.values
+    values[6] = 1
+    values[11] = 1
+    let legacy = FlowArtistRecipe(values: values, marks: .init(wave: 0.3, polygon: 0.4, loop: 1, scale: 0.6))
+    let bytes = try DrawingArtifactCoding.encoder().encode(legacy)
+    let decoded = try JSONDecoder().decode(FlowArtistRecipe.self, from: bytes)
+    #expect(decoded == legacy && decoded.vectorOptions.flowMarks?.loop == 1)
+    #expect(decoded.vectorOptions.flowRectilinearity == 1 && decoded.vectorOptions.regionalTreatment?.angularity == 1)
+    #expect(decoded.vectorOptions.drawingParameters == nil && decoded.vectorOptions.semanticHead == nil)
+    for invalid in [Array(values.dropLast()), values + [0], Array(repeating: 1.01, count: values.count)] {
+      let malformed = try JSONSerialization.data(withJSONObject: ["values": invalid])
+      #expect(throws: DecodingError.self) { try JSONDecoder().decode(FlowArtistRecipe.self, from: malformed) }
     }
-    let checkpoint = try #require(FlowArtistTraining.fit(examples: examples,
-      rankings: [.init(id: "rank", tiers: [["circle-policy-2"], ["circle-policy-1"], ["circle-policy-0"]])]).checkpoint)
-    for seed in UInt64(0)..<20 {
-      for parent in [nil, legacy, FlowArtistRecipe.standard] {
-        let proposed = try FlowArtistProposals.propose(count: 12, seed: seed, parent: parent,
-          raster: field(), checkpoint: checkpoint, refinementRadius: 0.03)
-        #expect(proposed.allSatisfy { ($0.marks?.loop ?? 0) == 0 })
-        if let parent {
-          #expect(proposed.first == parent.withoutSyntheticLoops)
-          #expect(proposed.allSatisfy { candidate in
-            zip(candidate.coordinates, parent.withoutSyntheticLoops.coordinates)
-              .allSatisfy { abs($0 - $1) <= 0.030000001 }
-          })
-        }
-      }
-    }
-    #expect(legacy.refined(count: 12, seed: 54).allSatisfy { ($0.marks?.loop ?? 0) == 0 })
+    let malformed = try JSONSerialization.data(withJSONObject: ["values": values,
+      "marks": ["wave": 0.3, "polygon": 0.4, "loop": -1, "scale": 0.6]] as [String: Any])
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(FlowArtistRecipe.self, from: malformed) }
   }
 
   @Test("The cached live producer admits one program and retains preparation after admission failure")
   func liveProducerCache() async throws {
-    let data = FlowAuthoringFixture.image(4), renderer = PortraitAuthoringRenderer()
+    let producer = StudioArtists.flow.make(), cache = PortraitFlowPreparationCache()
+    let input = PortraitFlowDrawingProducer.Input(data: FlowAuthoringFixture.image(4))
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+    let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
+      analysisOptions: PortraitAuthoringRenderer.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.6)
     await #expect(throws: (any Error).self) {
-      try await renderer.produce(data: data, recipe: .standard, strokeStyle: style, nominalPenWidthMM: -1)
+      try await producer.draw(input: input, settings: .init(recipe: .standard,
+        analysisOptions: settings.analysisOptions, strokeStyle: style, nominalPenWidthMM: -1), preparationCache: cache)
     }
-    let produced = try await renderer.produce(data: data, recipe: .standard,
-      strokeStyle: style, nominalPenWidthMM: 0.6)
+    let produced = try await producer.draw(input: input, settings: settings, preparationCache: cache)
     #expect(produced.drawing.program == produced.artifacts.program)
     #expect(produced.drawing.programDigest == produced.artifacts.program.contentHash)
     #expect(produced.drawing.units.nominalPenWidthMM == 0.6)
@@ -220,9 +206,6 @@ struct FlowArtistVariationTests {
     let claim = try #require(JSONSerialization.jsonObject(with: produced.drawing.producer.originalJSON) as? [String: Any])
     #expect(claim["origin"] as? String == "rendered")
 
-    let input = PortraitFlowDrawingProducer.Input(data: data)
-    let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
-      analysisOptions: PortraitAuthoringRenderer.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.6)
     let fullyValidatedClaim = try PortraitFlowProducerClaim(result: produced.artifacts,
       input: input, settings: settings, origin: "rendered")
     #expect(try PortraitCandidateCoding.encoder().encode(fullyValidatedClaim) == produced.drawing.producer.originalJSON)
@@ -294,7 +277,7 @@ struct FlowArtistVariationTests {
     let input = PortraitFlowDrawingProducer.Input(data: data)
     let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
       analysisOptions: PortraitAuthoringRenderer.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.4)
-    let produced = try await PortraitFlowDrawingProducer().produce(input: input, settings: settings)
+    let produced = try await StudioArtists.flow.make().draw(input: input, settings: settings)
     let base = produced.artifacts.raster, width = base.width, height = base.height
     let geometry = try #require(base.analysisGeometry)
     let mask = PortraitPersonMask(status: .applied, requestRevision: 1, platformVersion: "test",
@@ -309,11 +292,10 @@ struct FlowArtistVariationTests {
         analysisGeometry: analysisGeometry ?? geometry, personMask: personMask ?? mask, faceAnalysis: base.faceAnalysis)
     }
     let healthy = PortraitRenderResult(raster: raster(), program: produced.drawing.program)
-    for origin in [PortraitFlowDrawingProducer.Origin.providedArtifacts, .reusedArtifacts] {
-      #expect(try PortraitFlowDrawingProducer.admit(result: healthy, input: input,
-        settings: settings, origin: origin).drawing.capabilities.producerVerified)
+    for origin in [PortraitFlowDrawingProducer.ReceiptOrigin.providedArtifacts, .reusedArtifacts, .rendered] {
+      _ = try PortraitFlowDrawingProducer.validator(result: healthy, input: input,
+        settings: settings, expectedOrigin: origin)
     }
-    _ = try PortraitFlowDrawingProducer.validator(result: healthy, input: input, settings: settings, expectedOrigin: .rendered)
     _ = try PortraitFlowProducerClaim(result: healthy, input: input, settings: settings, origin: "rendered")
     var nanLuminance = base.luminance; nanLuminance[0] = .nan
     var nanMask = mask; nanMask.alpha?[0] = .nan
@@ -331,13 +313,10 @@ struct FlowArtistVariationTests {
       raster(personMask: impossibleStatus), raster(analysisGeometry: badGeometry)]
     for invalidRaster in invalidRasters {
       let result = PortraitRenderResult(raster: invalidRaster, program: produced.drawing.program)
-      for origin in [PortraitFlowDrawingProducer.Origin.providedArtifacts, .reusedArtifacts] {
+      for origin in [PortraitFlowDrawingProducer.ReceiptOrigin.providedArtifacts, .reusedArtifacts, .rendered] {
         #expect(throws: PortraitDrawingError.self) {
-          try PortraitFlowDrawingProducer.admit(result: result, input: input, settings: settings, origin: origin)
+          try PortraitFlowDrawingProducer.validator(result: result, input: input, settings: settings, expectedOrigin: origin)
         }
-      }
-      #expect(throws: PortraitDrawingError.self) {
-        try PortraitFlowDrawingProducer.validator(result: result, input: input, settings: settings, expectedOrigin: .rendered)
       }
       #expect(throws: PortraitDrawingError.self) {
         try PortraitFlowProducerClaim(result: result, input: input, settings: settings, origin: "rendered")
@@ -422,123 +401,6 @@ struct FlowArtistVariationTests {
     await #expect(throws: CancellationError.self) { try await task.value }
   }
 
-  @Test("Small broad panels cover distinct mechanisms, source context changes proposals, refinement keeps its anchor")
-  func proposals() throws {
-    for count in [3, 4, 6, 8] {
-      for seed in UInt64(1)...32 {
-        let panel = FlowArtistRecipe.broad(count: count, seed: seed)
-        #expect(panel.count == count && Set(panel).count == count)
-        #expect(panel == FlowArtistRecipe.broad(count: count, seed: seed))
-        #expect(Set(panel.map(\.themeTitle)).count >= min(count, 6))
-        #expect(panel.contains { ($0.marks?.loop ?? 0) < 0.2 })
-      }
-    }
-    #expect(Set(FlowArtistRecipe.broad(count: 8, seed: 1)) != Set(FlowArtistRecipe.broad(count: 8, seed: 2)))
-    let dark = field(light: 0.2), bright = field(light: 0.8)
-    let a = try FlowArtistProposals.propose(count: 8, seed: 19, parent: nil, raster: dark, checkpoint: nil)
-    let b = try FlowArtistProposals.propose(count: 8, seed: 19, parent: nil, raster: bright, checkpoint: nil)
-    #expect(a != b)
-    #expect(a.map(\.themeTitle) == b.map(\.themeTitle))
-    let parent = a[3]
-    let local = try FlowArtistProposals.propose(count: 8, seed: 33, parent: parent, raster: dark, checkpoint: nil)
-    #expect(local.count == 8 && local.first == parent)
-    #expect(local.allSatisfy { candidate in
-      zip(candidate.coordinates, parent.coordinates).allSatisfy { abs($0 - $1) <= 0.120000001 }
-    })
-  }
-
-  @Test("Historical checkpoints preserve identity and archival validation while refusing current inference")
-  func checkpointCompatibility() throws {
-    let examples = (0..<3).map { index -> FlowArtistExample in
-      var features = Array(repeating: 0.0, count: FlowArtistFeatures.drawingCount)
-      features[0] = 1; features[1] = Double(index)
-      return .init(id: "legacy-\(index)", sourceGroupID: "photo", recipe: .standard,
-        features: features, strokeFeatures: [])
-    }
-    let fit = FlowArtistTraining.fit(examples: examples, rankings: [.init(id: "rank", tiers: [["legacy-2"], ["legacy-1"], ["legacy-0"]])])
-    let current = try #require(fit.checkpoint)
-    var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(current)) as? [String: Any])
-    json["featureRevision"] = FlowArtistFeatures.legacyRevision
-    json["recipeRevision"] = FlowArtistRecipe.legacyRevision
-    json["rendererRevision"] = PortraitFlowRenderer.legacyRevision
-    var ranker = try #require(json["ranker"] as? [String: Any])
-    ranker["weights"] = Array((ranker["weights"] as! [Double]).prefix(123)); json["ranker"] = ranker
-    let old = try JSONDecoder().decode(FlowArtistCheckpoint.self, from: JSONSerialization.data(withJSONObject: json))
-    try old.validateArchive()
-    let identity = old.id
-    let restored = try JSONDecoder().decode(FlowArtistCheckpoint.self, from: JSONEncoder().encode(old))
-    #expect(restored.id == identity)
-    #expect(throws: (any Error).self) { try old.validateForInference() }
-    try current.validateForInference()
-    #expect(FlowArtistFeatures.proposal(recipe: .standard, raster: field()).count == FlowArtistFeatures.drawingCount)
-  }
-
-  @Test("Retain matched real-photo mark forms and equal-budget old/new panels without artistic labels",
-    .enabled(if: ProcessInfo.processInfo.environment["FLOW_VARIATION_SOURCES"] != nil))
-  func realPhotoVariation() async throws {
-    let environment = ProcessInfo.processInfo.environment
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("flow-variation-" + UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: root) }
-    let input = URL(fileURLWithPath: try #require(environment["FLOW_VARIATION_SOURCES"]))
-    let sources = try JSONDecoder().decode([String].self, from: Data(contentsOf: input))
-    #expect((1...3).contains(sources.count))
-    guard !FileManager.default.fileExists(atPath: root.path), (1...3).contains(sources.count) else {
-      throw FlowArtistModelError.invalid("Variation evidence requires one to three declared sources and a new output directory.")
-    }
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    var rows: [VariationRow] = [], panels: [PanelRow] = []
-    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
-    for (sourceIndex, path) in sources.enumerated() {
-      let data = try Data(contentsOf: URL(fileURLWithPath: path))
-      let hash = DrawingArtifactCoding.sha256(data), renderer = PortraitAuthoringRenderer()
-      for (name, marks) in forms {
-        let recipe = FlowArtistRecipe(values: matchedBase.values, marks: marks)
-        let start = Date()
-        let result = try await renderer.render(data: data, recipe: recipe, strokeStyle: style)
-        let preview = try PortraitAuthoringRenderer.preview(result.program)
-        let filename = "source-\(sourceIndex)-\(name).png"
-        try preview.write(to: root.appendingPathComponent(filename), options: .atomic)
-        let metrics = VariationMetrics(result.program)
-        rows.append(.init(sourceSHA256: hash, form: name, recipe: recipe, metrics: metrics,
-          seconds: Date().timeIntervalSince(start), preview: filename))
-        #expect(metrics.finiteAndBounded && metrics.strokeCount > 0)
-      }
-      if sourceIndex == 0 {
-        for policy in ["legacy", "themes"] {
-          let start = Date()
-          let recipes = policy == "legacy" ? legacyBroad(count: 8, seed: 731)
-            : try await renderer.proposals(data: data, count: 8, seed: 731, parent: nil, checkpoint: nil)
-          var previews = Set<String>(), occupied: [Set<Int>] = [], titles: [String] = []
-          for (index, recipe) in recipes.enumerated() {
-            let result = try await renderer.render(data: data, recipe: recipe, strokeStyle: style)
-            let preview = try PortraitAuthoringRenderer.preview(result.program)
-            try preview.write(to: root.appendingPathComponent("\(policy)-panel-\(index).png"), options: .atomic)
-            previews.insert(DrawingArtifactCoding.sha256(preview)); occupied.append(occupancy(result.program))
-            titles.append(recipe.themeTitle)
-          }
-          var distances: [Double] = []
-          for a in occupied.indices { for b in occupied.indices where b > a {
-            let union = occupied[a].union(occupied[b]).count
-            distances.append(union == 0 ? 0 : 1 - Double(occupied[a].intersection(occupied[b]).count) / Double(union))
-          } }
-          panels.append(.init(policy: policy, requested: 8, rendered: recipes.count, uniquePreviews: previews.count,
-            themeTitles: titles, minimumOccupancyDistance: distances.min() ?? 0,
-            meanOccupancyDistance: distances.reduce(0, +) / Double(max(1, distances.count)),
-            seconds: Date().timeIntervalSince(start)))
-          #expect(recipes.count == 8)
-        }
-      }
-    }
-    let receipt = VariationReceipt(scope: "validationFixture: renderer/coverage experiment, no human artistic ratings or identity independence claim",
-      rendererRevision: PortraitFlowRenderer.markRevision, proposalRevision: FlowArtistProposals.revision,
-      forms: rows, panels: panels)
-    try DrawingArtifactCoding.encoder().encode(receipt).write(to: root.appendingPathComponent("variation-receipt.json"), options: .atomic)
-    #expect(rows.filter { $0.form == "looped" }.allSatisfy { $0.metrics.closedStrokeCount > 0 })
-    #expect(rows.filter { $0.form == "polygon-loops" }.contains { $0.metrics.closedStrokeCount > 0 })
-  }
-
-
-
   private var matchedBase: FlowArtistRecipe {
     .init(nativeValues: [5, 3, 0.18, 1.2, 1.5, 0.015, 0, 0.15, 0.2, 0.4, 0.25, 0])
   }
@@ -560,95 +422,4 @@ struct FlowArtistVariationTests {
   private func length(_ points: [CGPoint]) -> Double {
     zip(points, points.dropFirst()).reduce(0) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
   }
-  private func occupancy(_ program: DrawingProgram) -> Set<Int> {
-    var result = Set<Int>()
-    for stroke in program.strokes {
-      for (a, b) in zip(stroke.path.points, stroke.path.points.dropFirst()) {
-        let ax = a.x / program.fieldExtent.width * 63, ay = a.y / program.fieldExtent.height * 63
-        let bx = b.x / program.fieldExtent.width * 63, by = b.y / program.fieldExtent.height * 63
-        let steps = max(1, Int(ceil(hypot(bx - ax, by - ay) * 2)))
-        for i in 0...steps {
-          let t = Double(i) / Double(steps)
-          let x = min(63, max(0, Int((ax + (bx - ax) * t).rounded())))
-          let y = min(63, max(0, Int((ay + (by - ay) * t).rounded())))
-          result.insert(y * 64 + x)
-        }
-      }
-    }
-    return result
-  }
-  /// Frozen v1 proposal baseline, used only by this comparison experiment.
-  private func legacyBroad(count: Int, seed: UInt64) -> [FlowArtistRecipe] {
-    var random = FlowArtistRandom(seed: seed), pool: [FlowArtistRecipe] = []
-    for index in 0..<max(64, count * 16) {
-      var values = FlowArtistRecipe.names.map { _ in random.unit() }
-      if index < 6 {
-        values = FlowArtistRecipe.standard.values; values[6] = Double(index % 3) / 2
-        values[11] = index < 3 ? 0 : 1; values[3] = index.isMultiple(of: 2) ? 0.12 : 0.7
-        values[2] = index < 3 ? 0.12 : 0.85; values[4] = index < 3 ? 0.8 : 0.05
-      }
-      pool.append(.init(values: values))
-    }
-    var selected: [FlowArtistRecipe] = [.standard]
-    func distance(_ recipe: FlowArtistRecipe) -> Double {
-      selected.map { other in zip(recipe.values, other.values).enumerated().reduce(0) {
-        $0 + pow($1.element.0 - $1.element.1, 2) * ([2, 3, 4, 6, 11].contains($1.offset) ? 2 : 1)
-      } }.min() ?? 0
-    }
-    while selected.count < count {
-      let index = pool.indices.max { distance(pool[$0]) < distance(pool[$1]) }!
-      selected.append(pool.remove(at: index))
-    }
-    return selected
-  }
-}
-
-private struct VariationMetrics: Codable {
-  let strokeCount: Int
-  let pointCount: Int
-  let closedStrokeCount: Int
-  let polygonLoopCount: Int
-  let totalLength: Double
-  let meanStraightness: Double
-  let turningPerLength: Double
-  let finiteAndBounded: Bool
-  init(_ program: DrawingProgram) {
-    strokeCount = program.strokes.count
-    pointCount = program.strokes.reduce(0) { $0 + $1.path.points.count }
-    closedStrokeCount = program.strokes.filter { $0.path.points.first == $0.path.points.last }.count
-    polygonLoopCount = program.strokes.filter { $0.path.points.first == $0.path.points.last && $0.path.points.count <= 9 }.count
-    totalLength = program.strokes.reduce(0) { $0 + $1.path.length }
-    var straight = 0.0, turns = 0.0
-    for stroke in program.strokes {
-      let p = stroke.path.points
-      if let first = p.first, let last = p.last {
-        straight += hypot(last.x - first.x, last.y - first.y) / max(0.0001, stroke.path.length)
-      }
-      if p.count > 2 { for i in 1..<(p.count - 1) {
-        let ux = p[i].x - p[i - 1].x, uy = p[i].y - p[i - 1].y
-        let vx = p[i + 1].x - p[i].x, vy = p[i + 1].y - p[i].y
-        let norm = hypot(ux, uy) * hypot(vx, vy)
-        if norm > 1e-12 { turns += acos(min(1, max(-1, (ux * vx + uy * vy) / norm))) }
-      } }
-    }
-    meanStraightness = straight / Double(max(1, strokeCount))
-    turningPerLength = turns / max(0.0001, totalLength)
-    finiteAndBounded = program.strokes.allSatisfy { $0.path.points.allSatisfy {
-      $0.x.isFinite && $0.y.isFinite && $0.x >= 0 && $0.y >= 0
-        && $0.x <= program.fieldExtent.width && $0.y <= program.fieldExtent.height
-    } }
-  }
-}
-private struct VariationRow: Codable {
-  let sourceSHA256: String; let form: String; let recipe: FlowArtistRecipe
-  let metrics: VariationMetrics; let seconds: Double; let preview: String
-}
-private struct PanelRow: Codable {
-  let policy: String; let requested: Int; let rendered: Int; let uniquePreviews: Int
-  let themeTitles: [String]; let minimumOccupancyDistance: Double
-  let meanOccupancyDistance: Double; let seconds: Double
-}
-private struct VariationReceipt: Codable {
-  let scope: String; let rendererRevision: String; let proposalRevision: String
-  let forms: [VariationRow]; let panels: [PanelRow]
 }

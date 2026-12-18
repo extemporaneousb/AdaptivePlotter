@@ -1,4 +1,20 @@
 import Foundation
+import os
+
+/// Opt-in, process-local counts only. Never retain request, payload or image data.
+package enum DrawingWorkDiagnostics {
+  private static let counters = ProcessInfo.processInfo.environment["STUDIO_BASELINE_ROOT"] == nil
+    ? nil : OSAllocatedUnfairLock(initialState: [String: UInt64]())
+
+  package static func record(_ event: String) {
+    counters?.withLock { $0[event, default: 0] += 1 }
+  }
+
+  package static func snapshot() -> [String: UInt64] {
+    counters?.withLock { $0 } ?? [:]
+  }
+}
+
 
 /// Native authoring input. Program identity, provenance, style and semantic roles
 /// belong to the host. Parsed text also carries locations for diagnostics.
@@ -183,6 +199,7 @@ public enum StrokeCompiler {
   }
 
   private static func compile(_ document: StrokeDocument, checkingCancellation: Bool) throws -> DrawingProgram {
+    DrawingWorkDiagnostics.record("compilations")
     if checkingCancellation { try Task.checkCancellation() }
     let strokes = document.strokes
     guard !strokes.isEmpty else { throw StrokeDiagnostic(.emptyProgram) }

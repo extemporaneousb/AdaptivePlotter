@@ -6,13 +6,13 @@ import Testing
 
 @Suite("Opt-in population diagnostics")
 struct PopulationTraceTests {
-  @Test("Trace follows a real adaptive run without turning timeouts into votes or retaining artwork")
+  @Test("Trace follows a fixed-scoring run without turning timeouts into votes or retaining artwork")
   @MainActor func trajectory() async throws {
     let root = DrawingEditFixture.root(), files = FileManager.default
     defer { try? files.removeItem(at: root) }
     let logs = root.appendingPathComponent("trace")
     try files.createDirectory(at: logs, withIntermediateDirectories: true)
-    let model = PortraitAuthoringModel(directory: root.appendingPathComponent("library"), purpose: .validationFixture)
+    let model = PortraitAuthoringModel(directory: root.appendingPathComponent("library"))
     await model.open()
     await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Private photo title")
     let state = model.population
@@ -33,10 +33,10 @@ struct PopulationTraceTests {
     for (i, j) in [(0, 1), (0, 2), (0, 3), (1, 2)] {
       await model.judgePopulation(.preferFirst, targets: [members[i].id, members[j].id])
       let decision = try #require(state.review?.events.last)
-      await trace.vote(decision, round: round, fit: state.training)
+      await trace.vote(decision, round: round)
     }
-    let trained = try #require(state.training)
-    #expect(trained.comparisonCount == 4 && trained.recommendedRounds == 2)
+    #expect(state.review?.events.count == 4 && state.fixedRounds == 0)
+    state.fixedRounds = 2
     var births = [PopulationRecord]()
     for seed in [UInt64(312), UInt64.max] {
       await model.generatePopulation(evolving: true, seed: seed)
@@ -68,18 +68,17 @@ struct PopulationTraceTests {
     #expect(events[0].drawings?.map(\.id) == members.map(\.id))
     #expect(events[2].targets == unanswered.map(\.id))
     #expect(events.compactMap(\.vote) == Array(repeating: "preferFirst", count: 4))
-    #expect(events[3...6].compactMap(\.comparisons) == [1, 2, 3, 4])
-    #expect(events[6].weights == trained.weights)
     for (event, record) in zip(events.suffix(2), births) {
       #expect(event.root == round && event.previous == record.summary.previous && event.round == record.summary.id)
       #expect(event.seed == String(record.search.seed))
       #expect(event.position == record.search.lineage?.slot)
-      #expect(event.rounds == trained.recommendedRounds && event.rounds == record.search.steps.count - 1)
-      #expect(event.observations == 4 && event.comparisons == 4)
+      #expect(event.birthPolicy == record.summary.policy?.description && event.birthTask == nil)
+      #expect(event.rounds == state.fixedRounds && event.rounds == record.search.steps.count - 1)
+      #expect(try LegacyPopulationScores(record.search).absent)
       #expect(event.eligible == record.search.population.count)
       #expect(event.distinctStrokes == Set(record.search.members.flatMap(\.lines)).count)
       #expect(event.drawings?.map(\.strokes) == record.search.members.map { $0.lines.count })
-      #expect(event.drawings?.compactMap(\.learned) == record.search.members.map { trained.utility($0.metrics) })
+      #expect(event.drawings?.map(\.fixed) == record.search.members.map { $0.metrics.score })
     }
   }
 
@@ -88,12 +87,12 @@ struct PopulationTraceTests {
   private func checkMetadata(_ data: Data) throws {
     let row = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     #expect(Set(row.keys).isSubset(of: ["version", "date", "kind", "round", "previous", "root",
-      "study", "seed", "vote", "depth", "position", "rounds", "eligible", "distinctStrokes",
-      "observations", "comparisons", "recommendedRounds", "automatic", "migrated", "matched",
-      "targets", "drawings", "weights"]))
+      "study", "seed", "vote", "birthTask", "birthPolicy", "depth", "position", "rounds", "eligible", "distinctStrokes",
+      "automatic", "migrated", "matched",
+      "targets", "drawings"]))
     for drawing in row["drawings"] as? [[String: Any]] ?? [] {
       #expect(Set(drawing.keys).isSubset(of: ["id", "family", "strokes", "coverage",
-        "featureCoverage", "ink", "fixed", "learned", "parents"]))
+        "featureCoverage", "ink", "fixed", "parents"]))
     }
   }
 }

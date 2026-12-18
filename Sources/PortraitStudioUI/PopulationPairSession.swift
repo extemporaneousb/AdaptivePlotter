@@ -1,6 +1,7 @@
 import DrawingLibrary
 import Foundation
 import Observation
+import os
 import PortraitArtists
 import PortraitLibrary
 
@@ -9,7 +10,8 @@ import PortraitLibrary
 @MainActor @Observable
 final class PopulationPairSession {
   struct Question: Identifiable {
-    let id = UUID()
+    let display: StudioComparisonSession.Display
+    var id: UUID { display.pair.presentation.id }
     let round: UUID
     let a, b: PopulationMember
     let controlled: Bool
@@ -23,7 +25,7 @@ final class PopulationPairSession {
       member.parents.isEmpty ? member.name : member.metrics.family.title
     }
 
-    func explanation(study: PopulationStudy, excluded: Bool) -> String {
+    func explanation(study: PopulationStudy) -> String {
       if let choice {
         if choice == .skip { return "Previously skipped · Choose A or B to add a preference" }
         let side = choice == .preferFirst ? "A" : "B"
@@ -35,13 +37,12 @@ final class PopulationPairSession {
       else if PopulationComparison.matched(a, b) { kind = "Similar style and stroke count" }
       else if a.metrics.family == b.metrics.family { kind = "Same style · different detail" }
       else { kind = "Different styles" }
-      return kind + (excluded
-        ? " · Saved choices are excluded from training" : " · A / B to choose, Space to skip, H to hold")
+      return kind + " · A / B to choose, Space to skip, H to hold"
     }
 
     func survives(in record: PopulationRecord) -> Bool {
       let killed = record.review.killed
-      let roster = record.search.population
+      let roster = record.search.reviewable
       return targets.allSatisfy { id in !killed.contains(id) && roster.contains { $0.id == id } }
     }
   }
@@ -62,10 +63,37 @@ final class PopulationPairSession {
   private enum Advance { case none, timeout, submission }
   private var advance = Advance.none
   private var presented = 0
-  @ObservationIgnored private var exposure: StudioPopulationExposure?
+  private(set) var exposure: StudioPresentation.Exposure?
+  @ObservationIgnored private var mirror: StudioPopulationExposure?
   @ObservationIgnored private var exposureTicket: UUID?
+  private let fixed: [PopulationMember]?
+  @ObservationIgnored private var revoke: (@Sendable () -> Void)?
 
-  static let prompt = "Which drawing do you prefer?"
+  init(fixed: [PopulationMember]? = nil) { self.fixed = fixed }
+
+  /// A queued response can be retired up to the Library's atomic write
+  /// boundary. Beyond that point retries reconcile the admitted operation.
+  private func admission() -> @Sendable () -> Bool {
+    enum State { case pending, granted, revoked }
+    let permit = OSAllocatedUnfairLock(initialState: State.pending)
+    revoke = { permit.withLock { if $0 == .pending { $0 = .revoked } } }
+    return {
+      permit.withLock {
+        guard $0 != .revoked else { return false }
+        $0 = .granted
+        return true
+      }
+    }
+  }
+
+  private func retireExposure() {
+    revoke?()
+    revoke = nil
+    exposure = nil
+    mirror = nil
+    exposureTicket = nil
+  }
+
   var seeksMatch: Bool { presented % 3 == 2 }
 
   func canRecall(_ model: PortraitAuthoringModel) -> Bool {
@@ -75,8 +103,7 @@ final class PopulationPairSession {
 
   func dismiss(_ model: PortraitAuthoringModel) {
     request = nil
-    exposure = nil
-    exposureTicket = nil
+    retireExposure()
     shown = nil
     previous = nil
     pending = true
@@ -91,22 +118,33 @@ final class PopulationPairSession {
 
   func sample(_ model: PortraitAuthoringModel, round: UUID) async {
     let state = model.population
-    guard !Task.isCancelled, model.acceptsChanges, model.stage == .explore, !state.guidePresented,
-      !state.isReviewOnly, let store = model.store, let current = state.current, current.summary.id == round,
+    guard !Task.isCancelled, model.acceptsChanges, !state.guidePresented,
+      !state.isReviewOnly, let store = model.populationStore, let current = state.current, current.summary.id == round,
       current.summary.photo == model.currentPhotoRef else { return }
     if let previous, !previous.survives(in: current) { self.previous = nil; advance = .none }
     if let shown, shown.round == round, !shown.survives(in: current) { self.shown = nil; advance = .none }
     if !pending && shown?.round == round { return }
+    if held, let previous, previous.id == shown?.id {
+      await restorePrevious(model)
+      return
+    }
+    retireExposure()
+    shown = nil
     let token = UUID()
     request = token
     pending = true
     failure = nil
     defer { if request == token { pending = false } }
     func valid() -> Bool {
-      !Task.isCancelled && request == token && model.acceptsChanges && model.stage == .explore
+      !Task.isCancelled && request == token && model.acceptsChanges
         && !state.guidePresented && !state.isReviewOnly && state.selectedID == round && state.review?.killed == current.review.killed
     }
 
+    if let fixed {
+      guard fixed.count == 2 else { return }
+      await install(model, record: current, a: fixed[0], b: fixed[1], controlled: true, token: token)
+      return
+    }
     let action = advance
     advance = .none
     if action == .timeout, !held, evolve, !model.isBusy, state.runStep < state.runLimit {
@@ -114,15 +152,18 @@ final class PopulationPairSession {
       guard valid() else { return }
     }
     if state.runStep >= state.runLimit { evolve = false }
-    if state.training == nil || state.trainingPhoto != current.summary.photo {
-      await state.refreshTraining(from: store, photo: current.summary.photo)
+    let history: Set<Set<UUID>>
+    do { history = try await store.reviewedPairs(for: current.summary.photo) }
+    catch {
+      model.blockOnOwnershipFailure(error)
+      guard valid() else { return }
+      shown = nil
+      failure = error.localizedDescription
+      return
     }
     guard valid() else { return }
-    if let issue = state.trainingIssue { shown = nil; failure = issue; return }
-    let fit = state.training
     let killed = current.review.killed
     let survivors = current.search.population.filter { !killed.contains($0.id) }
-    let history = state.reviewedPairs
     let audition = current.search.study == .audition && current.summary.previous == nil
     let controls = current.search.study.paired ? current.search.members : []
     let skipped = deferred
@@ -130,11 +171,10 @@ final class PopulationPairSession {
     // Count presentations, not excluded pairs. The latter changes when
     // survivors die, on history reload and when unanswered questions cycle.
     let seekMatch = seeksMatch
-    let seekDensity = audition && presented % 3 == 1
     let sample = await Task.detached(priority: .userInitiated) {
       let live = Set(survivors.map(\.id))
       let committed = history.filter { $0.isSubset(of: live) }
-      let choices = PopulationPairSampler(survivors: survivors, controls: controls, preference: fit, seekMatch: seekMatch, seekDensity: seekDensity)
+      let choices = PopulationPairSampler(survivors: survivors, controls: controls, seekMatch: seekMatch)
       if let next = choices.next(excluding: committed.union(skipped)) { return Selection.fresh(next) }
       if !skipped.isEmpty {
         // Timeout is not Skip. Revisit unanswered questions only after all
@@ -150,12 +190,10 @@ final class PopulationPairSession {
     switch sample {
     case .fresh(let next), .recycled(let next):
       if case .recycled = sample { deferred = last.map { [$0] } ?? [] }
-      presented += 1
-      remaining = seconds
-      shown = Question(round: round, a: next.a, b: next.b, controlled: next.controlled,
-        admission: store.library.corpusAdmissionSnapshot())
+      await install(model, record: current, a: next.a, b: next.b, controlled: next.controlled, token: token)
+      if valid(), shown != nil { presented += 1 }
     case .hold:
-      restorePrevious(model)
+      await restorePrevious(model)
       return
     case .exhausted(let reviewed):
       shown = nil
@@ -167,8 +205,34 @@ final class PopulationPairSession {
       }
       return
     }
-    if let shown {
-      Task { await PopulationTrace.shared.question([shown.a, shown.b], round: round, timedOut: false) }
+  }
+
+  private func install(_ model: PortraitAuthoringModel, record: PopulationRecord, a: PopulationMember,
+    b: PopulationMember, controlled: Bool, token: UUID, recalling old: Question? = nil) async {
+    guard let library = model.populationStore?.library else { return }
+    let admission = library.corpusAdmissionSnapshot()
+    let opening = model.population.openRevision
+    func current() -> Bool {
+      !Task.isCancelled && request == token && model.acceptsChanges && !model.needsRecovery
+        && model.population.openRevision == opening && !model.population.guidePresented
+        && model.population.selectedID == record.summary.id && model.population.review?.killed == record.review.killed
+    }
+    do {
+      let pair = try await StudioComparison.prepare(in: library, record: record, members: [a, b],
+        style: model.strokeStyle, epoch: token)
+      guard current() else { return }
+      let prior = try await StudioDecisionStore(library: library).predecessor(for: pair)
+      guard current() else { return }
+      if let old, prior != old.effectiveDecision { throw StudioDecisionError.stalePredecessor }
+      let display = try await Task.detached(priority: .userInitiated) { try StudioComparisonSession.Display(pair) }.value
+      guard current() else { return }
+      remaining = seconds
+      shown = Question(display: display, round: record.summary.id, a: a, b: b, controlled: controlled,
+        admission: admission, choice: old?.choice, effectiveDecision: prior, recalledFrom: old?.id)
+    } catch {
+      guard current() else { return }
+      model.blockOnOwnershipFailure(error)
+      failure = error.localizedDescription
     }
   }
 
@@ -186,7 +250,7 @@ final class PopulationPairSession {
   func countdown(_ model: PortraitAuthoringModel, ticket: UUID,
     wait: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }) async {
     let duration = seconds
-    guard duration > 0 else { return }
+    guard fixed == nil, duration > 0, exposure?.presentation == ticket else { return }
     for value in (1...duration).reversed() {
       guard !Task.isCancelled, shown?.id == ticket, !held, !pending else { return }
       remaining = value
@@ -195,8 +259,16 @@ final class PopulationPairSession {
     guard !Task.isCancelled, let pair = shown, pair.id == ticket, let current = model.population.current,
       pair.round == current.summary.id, pair.survives(in: current),
       !held, !pending, !model.isBusy, !model.needsRecovery, model.acceptsChanges,
-      model.stage == .explore, !model.population.isReviewOnly, !model.population.guidePresented,
-      seconds == duration else { return }
+      !model.population.isReviewOnly, !model.population.guidePresented,
+      seconds == duration, let receipt = exposure, receipt.presentation == ticket else { return }
+    // Timeout retires the ticket but never means explicit Skip or a vote.
+    pending = true
+    retireExposure()
+    let timed = await model.recordPopulationPair(pair.display.pair, exposure: receipt, vote: .skip,
+      predecessor: nil, mirror: nil, signal: .timeout, admit: admission())
+    guard shown?.id == ticket, model.population.selectedID == pair.round else { return }
+    if model.needsRecovery { dismiss(model); return }
+    guard timed != nil else { failed(model); return }
     Task { await PopulationTrace.shared.question([pair.a, pair.b], round: pair.round, timedOut: true) }
     previous = pair
     deferred.insert(Set(pair.targets))
@@ -208,39 +280,44 @@ final class PopulationPairSession {
     held = true
     advance = .none
     model.population.pause()
-    if pending, let pair = shown, pair.round == model.population.selectedID, previous?.id == pair.id {
-      request = nil
-      deferred.remove(Set(pair.targets))
-      previous = nil
-      pending = false
-    }
   }
 
-  func restorePrevious(_ model: PortraitAuthoringModel) {
-    guard let previous, let current = model.population.current, previous.survives(in: current) else { return }
+  func restorePrevious(_ model: PortraitAuthoringModel) async {
+    guard !model.isBusy, let previous, let current = model.population.current,
+      previous.survives(in: current) else { return }
     hold(model)
-    request = nil
+    retireExposure()
     deferred.remove(Set(previous.targets))
-    shown = Question(round: current.summary.id, a: previous.a, b: previous.b, controlled: previous.controlled,
-      admission: model.store?.library.corpusAdmissionSnapshot() ?? .disabled,
-      choice: previous.choice, effectiveDecision: previous.effectiveDecision, recalledFrom: previous.id)
-    Task { await PopulationTrace.shared.question([previous.a, previous.b], round: current.summary.id, timedOut: false) }
+    let token = UUID()
+    request = token
+    pending = true
+    shown = nil
+    failure = nil
+    await install(model, record: current, a: previous.a, b: previous.b, controlled: previous.controlled,
+      token: token, recalling: previous)
+    guard request == token else { return }
     self.previous = nil
     pending = false
-    failure = nil
   }
 
+  /// Called by the canvas paint callback, never by a click or a timer.
   func expose(_ model: PortraitAuthoringModel, sheet: PopulationSheet, ticket: UUID) async {
-    await admitExposure(model, sheet: sheet, ticket: ticket)?.settle()
-  }
-
-  private func admitExposure(_ model: PortraitAuthoringModel, sheet: PopulationSheet,
-    ticket: UUID) -> StudioPopulationExposure? {
     guard let pair = shown, pair.id == ticket, pair.round == sheet.record.summary.id,
-      let current = model.population.current, current.summary.id == pair.round,
-      pair.survives(in: current), model.stage == .explore, !model.population.guidePresented else { return nil }
-    if exposureTicket == ticket { return exposure }
+      let current = model.population.current, current.summary.id == pair.round, pair.survives(in: current),
+      exposureTicket != ticket, let library = model.populationStore?.library else { return }
     exposureTicket = ticket
+    let value = pair.display.pair
+    let receipt: StudioPresentation.Exposure
+    do {
+      receipt = try await Task.detached(priority: .userInitiated) {
+        try value.presentation.displayed(images: value.images, reference: value.referencePNG, epoch: value.presentation.epoch)
+      }.value
+    } catch {
+      if shown?.id == ticket { failure = error.localizedDescription }
+      return
+    }
+    guard exposureTicket == ticket, shown?.id == ticket, request == receipt.epoch else { return }
+    Task { await PopulationTrace.shared.question([pair.a, pair.b], round: pair.round, timedOut: false) }
     var conditions = [
       "surface": "Population A/B",
       "sides": "A, B",
@@ -248,32 +325,56 @@ final class PopulationPairSession {
       "A.strokeCount": String(pair.a.lines.count),
       "B.artistLabel": Question.label(pair.b),
       "B.strokeCount": String(pair.b.lines.count),
-      "questionHelp": pair.explanation(study: sheet.record.search.study, excluded: model.population.trainingExcluded),
+      "questionHelp": fixed == nil ? pair.explanation(study: sheet.record.search.study) : "Source and variant",
       "controlled": String(pair.controlled),
       "matched": String(PopulationComparison.matched(pair.a, pair.b)),
-      "trainingExcluded": String(model.population.trainingExcluded),
-      "timeLimitSeconds": String(seconds),
+      "questionSelection": fixed == nil ? "independent sampler" : "chosen source and variant",
       "heldAtExposure": String(held),
       "evolveOnTimeout": String(evolve)
     ]
+    conditions["birthPolicy"] = sheet.record.summary.policy?.description
+    conditions["birthTask"] = sheet.record.summary.task?.description
+    if fixed == nil { conditions["timeLimitSeconds"] = String(seconds) }
     if let recalledFrom = pair.recalledFrom { conditions["recalledFrom"] = recalledFrom.uuidString.lowercased() }
-    exposure = model.populationExposure(id: ticket, for: [pair.a, pair.b], sheet: sheet, prompt: Self.prompt,
-      conditions: conditions, admission: pair.admission)
-    return exposure
+    if !value.presentation.aliases, let writer = StudioCorpusWriter.begin(library, status: model.corpusCaptureStatus,
+      admission: pair.admission) {
+      let privateCopy = StudioPopulationExposure(pair: value, round: pair.round, conditions: conditions, writer: writer)
+      await privateCopy.settle()
+      guard exposureTicket == ticket, shown?.id == ticket, request == receipt.epoch else { return }
+      mirror = privateCopy
+    }
+    exposure = receipt
   }
 
-  func answer(_ vote: PopulationVote, ticket: UUID, model: PortraitAuthoringModel) async {
+  private func failed(_ model: PortraitAuthoringModel) {
+    shown = nil
+    failure = model.error ?? "The question changed. Choose another pair."
+    pending = false
+  }
+
+  @discardableResult
+  func answer(_ vote: PopulationVote, ticket: UUID, model: PortraitAuthoringModel) async -> Bool {
     guard !Task.isCancelled, !pending, !model.isBusy, !model.population.guidePresented,
       let pair = shown, pair.id == ticket, let current = model.population.current,
-      pair.round == current.summary.id, pair.survives(in: current) else { return }
-    let basis = model.population.sheet.flatMap { admitExposure(model, sheet: $0, ticket: ticket) }
+      pair.round == current.summary.id, pair.survives(in: current),
+      let receipt = exposure, receipt.presentation == ticket, receipt.epoch == request,
+      vote == .skip || (!pair.display.pair.presentation.aliases &&
+        (vote == .preferFirst || vote == .preferSecond || (fixed != nil && vote == .both)))
+    else { return false }
     pending = true
-    let recorded = await model.judgePopulation(vote, targets: pair.targets, exposure: basis,
-      superseding: pair.effectiveDecision)
-    guard shown?.id == pair.id else { return }
+    let copy = mirror
+    retireExposure()
+    let recorded = await model.recordPopulationPair(pair.display.pair, exposure: receipt, vote: vote,
+      predecessor: vote == .skip ? nil : pair.effectiveDecision, mirror: copy, admit: admission())
+    guard shown?.id == pair.id else { return false }
+    if model.needsRecovery { dismiss(model); return false }
     guard model.population.selectedID == pair.round, let recorded else {
-      pending = false
-      return
+      failed(model)
+      return false
+    }
+    if fixed != nil {
+      shown = nil
+      return true
     }
     var answered = pair
     // Skipping a recalled question leaves its earlier preference intact.
@@ -286,6 +387,7 @@ final class PopulationPairSession {
     held = false
     advance = .submission
     retry()
+    return true
   }
 }
 
@@ -293,12 +395,10 @@ struct PopulationPairSampler: Sendable {
   typealias Pair = PopulationComparison.Question
   let survivors: [PopulationMember]
   let controls: [PopulationMember]
-  let preference: PortraitPreference?
   var seekMatch = false
-  var seekDensity = false
 
   func next(excluding seen: Set<Set<UUID>>) -> Pair? {
     PopulationComparison.question(from: survivors, controls: controls, excluding: seen,
-      preference: preference, seed: .random(in: 1...UInt64.max), seekMatch: seekMatch, seekDensity: seekDensity)
+      seed: .random(in: 1...UInt64.max), seekMatch: seekMatch)
   }
 }

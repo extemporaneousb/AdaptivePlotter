@@ -5,23 +5,34 @@ import PortraitArtists
 import PortraitCore
 
 package enum PopulationNativeDrawing {
-  /// Prepare an explicit selection so the caller can publish the Drawing
-  /// and its review event together. A retry uses the same candidate ID and
-  /// stable JSON provenance bytes.
-  /// Reuse the founding generation ID as inputID across descendants sharing the
-  /// same immutable photo and raster so they occupy one Library photo variant.
-  package static func prepare(in library: DrawingLibrary, photo: PhotoRef, source: Data,
-    raster: PortraitRaster, paths: [[CGPoint]], style: StrokeStyle, nominalPenWidthMM: Double? = nil,
-    title: String, provenance: Data, candidateID: UUID, inputID: UUID? = nil,
-    populationSeed: UInt64? = nil, host: ArtistHost = .shared, capture: ArtistCapture? = nil)
+  package typealias Draft = StudioArtistDraft<PopulationNativeProducer.Evidence>
+
+  /// Comparison and Save share this exact materialization. No retention is
+  /// prepared until the caller expressly chooses to publish the member.
+  package static func draft(in library: DrawingLibrary, record: PopulationRecord, member: PopulationMember,
+    source: Data, style: StrokeStyle, nominalPenWidthMM: Double? = nil, budget: ArtistBudget = .standard,
+    attempt: ArtistAttempt = .replay, host: ArtistHost = .shared, capture: ArtistCapture? = nil) async throws -> Draft {
+    // Only a comparison may materialize an unchanged historical anchor.
+    // A selection for retention still has to belong to this population.
+    let roster: [PopulationMember]
+    switch attempt {
+    case .replay: roster = record.search.population
+    case .sample: roster = record.search.reviewable
+    }
+    guard roster.first(where: { $0.id == member.id }) == member else {
+      throw PopulationError.invalidHistory
+    }
+    let original = try await library.photo(record.summary.photo)
+    let provenance = try record.provenance(member, style: style, nominalPenWidthMM: nominalPenWidthMM)
+    return try await StudioArtists.population.make(host: host).produce(photo: original, source: source,
+      pool: record.pool, index: record.index, provenance: provenance, budget: budget, attempt: attempt, capture: capture)
+  }
+
+  package static func prepare(in library: DrawingLibrary, draft: Draft, title: String)
     async throws -> DrawingLibraryPreparedRetention {
-    let original = try await library.photo(photo)
-    let production = try await PopulationNativeProducer(host: host).produce(
-      input: .init(photo: original, source: source, raster: raster, paths: paths, inputID: inputID),
-      settings: .init(candidateID: candidateID, style: style, nominalPenWidthMM: nominalPenWidthMM,
-        provenance: provenance, populationSeed: populationSeed), capture: capture)
     try Task.checkCancellation()
-    return try await library.prepareRetention(production.drawing, title: title, reason: "population-selection",
-      closure: .init(input: production.artifacts), intent: .init(id: candidateID))
+    guard let input = draft.pendingInput else { throw PopulationError.invalidHistory }
+    return try await library.prepareRetention(draft.drawing, title: title, reason: "population-selection",
+      closure: .init(input: input), intent: .init(id: draft.artifacts.candidateID))
   }
 }

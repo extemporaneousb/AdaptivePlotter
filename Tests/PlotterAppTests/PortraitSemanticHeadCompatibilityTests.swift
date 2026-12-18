@@ -1,97 +1,70 @@
 @testable import PortraitArtists
 @testable import PortraitLibrary
 import Foundation
+import PlotterModel
 import Testing
 
 @testable import PlotterApp
 
 @Suite("Semantic head archive compatibility")
 struct PortraitSemanticHeadCompatibilityTests {
-  @Test("DS02 and DS03 goldens preserve every hashed legacy byte and exact vector program")
+  @Test("The DS02 and DS03 goldens preserve exact raster, renderer options and vector program")
   func legacyEncodingGoldens() throws {
-    for (json, identity) in [(Self.ds02JSON, Self.ds02ID), (Self.ds03JSON, Self.ds03ID)] {
-      let bytes = Data(json.utf8)
-      let candidate = try JSONDecoder().decode(PortraitCandidate.self, from: bytes)
-      try candidate.validateIntegrity()
+    struct Projection: Decodable {
+      struct Recipe: Codable {
+        let id, title: String
+        let seed: UInt64
+        let style: PortraitStyle
+        let vectorOptions: PortraitVectorOptions
+        let analysisOptions: PortraitAnalysisOptions
+      }
+      let raster: PortraitRaster
+      let recipe: Recipe
+      let program: DrawingProgram
+    }
+    for json in [Self.ds02JSON, Self.ds03JSON] {
+      let value = try JSONDecoder().decode(Projection.self, from: Data(json.utf8))
       let encoder = PortraitCandidateCoding.encoder()
-      #expect(candidate.id == identity)
-      #expect(candidate.producerRevision == "portrait-v3")
-      #expect(candidate.warpManifest == nil)
-      #expect(candidate.recipe.vectorOptions.semanticHead == nil)
-      #expect(candidate.rasterSHA256 == Self.rasterSHA256)
-      #expect(candidate.recipeSHA256 == Self.recipeSHA256)
-      #expect(candidate.program.contentHash.description == Self.programSHA256)
-      #expect(String(decoding: try encoder.encode(candidate.raster), as: UTF8.self) == Self.rasterJSON)
-      #expect(String(decoding: try encoder.encode(candidate.recipe), as: UTF8.self) == Self.recipeJSON)
-      #expect(try encoder.encode(candidate) == bytes)
-      #expect(candidate.program.strokes[0].path.points.map(\.x) == [20, 180])
-      #expect(candidate.program.strokes[0].path.points.map(\.y) == [30, 60])
-      #expect(candidate.renderPose == .front)
+      let raster = try encoder.encode(value.raster)
+      let recipe = try encoder.encode(value.recipe)
+      #expect(value.recipe.vectorOptions.semanticHead == nil)
+      #expect(PortraitCandidateCoding.digest(raster) == Self.rasterSHA256)
+      #expect(PortraitCandidateCoding.digest(recipe) == Self.recipeSHA256)
+      #expect(value.program.contentHash.description == Self.programSHA256)
+      #expect(String(decoding: raster, as: UTF8.self) == Self.rasterJSON)
+      #expect(String(decoding: recipe, as: UTF8.self) == Self.recipeJSON)
+      #expect(value.program.strokes[0].path.points.map(\.x) == [20, 180])
+      #expect(value.program.strokes[0].path.points.map(\.y) == [30, 60])
     }
   }
 
-
-
-  @Test("new semantic parameters and manifest create distinct retained identities without changing legacy payloads")
-  func semanticIdentityAndDurability() async throws {
-    let legacyBytes = Data(Self.ds03JSON.utf8)
-    let legacy = try JSONDecoder().decode(PortraitCandidate.self, from: legacyBytes)
-    let first = try semanticCandidate(parameters: .init())
+  @Test("Semantic parameters bind the corresponding manifest even when landmarks are absent")
+  func semanticIdentityAndDurability() throws {
+    let raster = try portraitPersistenceRaster()
+    let pen = try portraitTestStyle()
+    let encoder = PortraitCandidateCoding.encoder()
+    func render(_ parameters: PortraitSemanticHeadParameters) throws -> (DrawingProgram, String) {
+      let options = PortraitVectorOptions(hatchSpacing: 8, headScale: 1.4, semanticHead: parameters)
+      let program = try PortraitVectorizer.program(from: raster, pose: .front, style: .hatch,
+        strokeStyle: pen, vectorOptions: options)
+      let manifest = PortraitHeadTransform(raster: raster, parameters: parameters).manifest
+      return (program, "|headWarp=" + PortraitCandidateCoding.digest(try encoder.encode(manifest)))
+    }
+    let first = try render(.init())
     var changed = PortraitSemanticHeadParameters()
     changed.foreheadWidth = 0.37
-    let second = try semanticCandidate(parameters: changed)
-    #expect(first.id != second.id)
-    #expect(first.recipeSHA256 != second.recipeSHA256)
-    #expect(first.warpManifest != second.warpManifest)
-    #expect(first.program.contentHash != second.program.contentHash)
-    #expect(first.producerRevision == "portrait-v4")
-    #expect(first.id != legacy.id)
-    #expect(try PortraitCandidateCoding.encoder().encode(legacy) == legacyBytes)
-
-  }
-
-  @Test("semantic candidates reject missing or mismatched warp evidence")
-  func manifestIntegrity() throws {
-    let first = try semanticCandidate(parameters: .init())
-    var changed = PortraitSemanticHeadParameters()
-    changed.eyeScale = 0.27
-    let second = try semanticCandidate(parameters: changed)
-    #expect(throws: (any Error).self) {
-      _ = try PortraitCandidate(sourceData: first.sourceData, sourcePixelExtent: first.sourcePixelExtent,
-        raster: first.raster, recipe: first.recipe, program: first.program,
-        photoID: first.photoID, captureSessionID: first.captureSessionID, pose: first.pose)
-    }
-    #expect(throws: (any Error).self) {
-      _ = try PortraitCandidate(sourceData: first.sourceData, sourcePixelExtent: first.sourcePixelExtent,
-        raster: first.raster, recipe: first.recipe, program: first.program,
-        photoID: first.photoID, captureSessionID: first.captureSessionID, pose: first.pose,
-        warpManifest: second.warpManifest)
-    }
-  }
-
-  private func semanticCandidate(parameters: PortraitSemanticHeadParameters) throws -> PortraitCandidate {
-    let source = try portraitPersistenceCandidate()
-    var options = source.recipe.vectorOptions
-    options.headScale = 1.4
-    options.semanticHead = parameters
-    let recipe = PortraitStyleRecipe(id: "semantic-compatibility", title: "Semantic archive fixture", seed: 73,
-      style: source.recipe.style, vectorOptions: options, analysisOptions: source.recipe.analysisOptions)
-    let program = try PortraitVectorizer.program(from: source.raster, pose: .front, style: recipe.style,
-      strokeStyle: source.program.strokes[0].style, vectorOptions: options)
-    // Deliberately absent landmark evidence produces an explicit unavailable
-    // manifest. These are archive/identity tests, not semantic-warp quality proof.
-    let manifest = PortraitHeadTransform(raster: source.raster, parameters: parameters).manifest
-    return try PortraitCandidate(sourceData: source.sourceData, sourcePixelExtent: source.sourcePixelExtent,
-      raster: source.raster, recipe: recipe, program: program, photoID: source.photoID,
-      captureSessionID: source.captureSessionID, pose: .front, warpManifest: manifest)
+    let second = try render(changed)
+    #expect(first.0.contentHash != second.0.contentHash)
+    #expect(first.1 != second.1)
+    #expect(first.0.source.sourceIdentifier.contains(first.1))
+    #expect(second.0.source.sourceIdentifier.contains(second.1))
+    #expect(!first.0.source.sourceIdentifier.contains(second.1))
   }
 
   // Frozen with the actual DS03 encoders from main b868effb, copied read-only
   // into an isolated /tmp Swift script before DS04 production integration.
   // No current encoder is used to generate or normalize these expected bytes.
   // A minimal, valid exact program makes accidental rerendering detectable.
-  private static let ds02ID = "e73dfa6da5079d444afbf0618319438df02d37cad17ff2600912cb10ac4271f8"
-  private static let ds03ID = "a089a054701f6dbb36a9ac52e4f8e0cd0a43b4f47e9b8102c2fa7e7c16d77215"
   private static let rasterSHA256 = "11f11e8169e0d381b7aeaae1ef9b797253b682a9515797f520bbaa164400c84b"
   private static let recipeSHA256 = "68a276eb896cf55942d8f6b736ad9ab0c715c337f173887090893c67431b3d1d"
   private static let programSHA256 = "975260444595e25d0568f01ef3f6e823c1bc2058c6c2dd2ebf0caff53f22ebfa"

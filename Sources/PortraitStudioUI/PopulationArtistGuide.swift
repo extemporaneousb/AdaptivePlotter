@@ -25,8 +25,9 @@ extension PortraitAuthoringModel {
   /// cast a vote, run an external model or generate without an explicit action.
   @discardableResult
   func setUpStudy(_ study: PopulationStudy, using artist: PopulationArtist) -> Bool {
-    guard stage == .explore, acceptsChanges, !isBusy, !needsRecovery, currentPhotoRef != nil,
-      artist.studies.contains(study), PopulationArtist.catalog.contains(artist) else { return false }
+    guard acceptsChanges, !isBusy, !needsRecovery, currentPhotoRef != nil,
+      StudioArtists.studies.contains(study),
+      PopulationArtist.catalog.first(where: { $0.id == artist.id })?.studies.contains(study) == true else { return false }
     newPopulation()
     population.study = study
     return true

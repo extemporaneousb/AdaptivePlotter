@@ -5,30 +5,30 @@ import PortraitCore
 @testable import PortraitLibrary
 import Testing
 
-@Suite("Shared immutable prune feature basis", .serialized)
+@Suite("Shared immutable prune feature basis", .serialized, .enabled(if: ArchivedFeedbackFixture.enabled))
 struct DrawingExchangeSharedFeatureTests {
 @Test("Distinct prune answers share a verified immutable stroke basis within the materialization budget")
 func sharedPruneStrokeBasis() async throws {
   let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-  let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 1)
-  let candidate = fixture.candidates[0][0]
-  let first = try await fixture.store.applyPrune(candidateID: candidate.id, action: .remove, indices: [0])
-  let second = try await fixture.store.applyPrune(candidateID: candidate.id, action: .restore, indices: [0])
-  let snapshot = try await fixture.store.freezeTrainingSnapshot()
-  let package = try await fixture.library.feedback(try #require(snapshot.publication))
-  let base = try await fixture.store.featureCapsule(candidateID: candidate.id)
-  let a = try await fixture.store.featureCapsule(candidateID: candidate.id, revisionID: first.id)
-  let b = try await fixture.store.featureCapsule(candidateID: candidate.id, revisionID: second.id)
+  let fixture = try ArchivedFeedbackFixture(directory: root)
+  let first = fixture.pins.snapshot.pruneRevisions[0]
+  let second = fixture.pins.snapshot.pruneRevisions[1]
+  let package = try await fixture.combined()
+  let base = try await fixture.feature(first.candidateID, in: package)
+  let a = try await fixture.feature(first.id, in: package)
+  let b = try await fixture.feature(second.id, in: package)
   let budget = FlowFeatureReadBudget(maximumElements: base.strokes.count * FlowArtistFeatures.strokeCount + FlowArtistFeatures.drawingCount * 3)
   let rootValue = try FlowFeedbackReader.feature(base.asset, package: package, budget: budget)
   let firstValue = try FlowFeedbackReader.feature(a.asset, package: package, budget: budget)
   let secondValue = try FlowFeedbackReader.feature(b.asset, package: package, budget: budget)
-  #expect(firstValue.id != secondValue.id && firstValue.removedIndices != secondValue.removedIndices)
+  #expect(firstValue.id != secondValue.id && firstValue.removedIndices == secondValue.removedIndices)
+  #expect(first.action == .remove && second.action == .completeTarget && second.parentRevisionID == first.id)
+  #expect(firstValue.rootFeatures == secondValue.rootFeatures && firstValue.rootFeatures != nil)
   let p0 = rootValue.strokes.withUnsafeBufferPointer { Int(bitPattern: $0.baseAddress) }
   let p1 = firstValue.strokes.withUnsafeBufferPointer { Int(bitPattern: $0.baseAddress) }
   let p2 = secondValue.strokes.withUnsafeBufferPointer { Int(bitPattern: $0.baseAddress) }
   #expect(p0 == p1 && p0 == p2)
-  #expect(package.assessments.count == 2)
+  #expect(package.assessments.values.filter { $0.answerType == "adaptiveplotter.flow-pruning" }.count == 2)
   await fixture.library.closeLibrary()
 }
 
@@ -36,13 +36,12 @@ func sharedPruneStrokeBasis() async throws {
   arguments: ["observed-status", "producer-id", "producer-version", "producer-receipt"])
 func provenanceBasis(change: String) async throws {
   let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-  let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 1)
-  let candidate = fixture.candidates[0][0]
-  let prune = try await fixture.store.applyPrune(candidateID: candidate.id, action: .remove, indices: [0])
-  let ref = try await fixture.store.feedbackReference(for: prune.id)
+  let fixture = try ArchivedFeedbackFixture(directory: root)
+  let prune = fixture.pins.snapshot.pruneRevisions[0]
+  let ref = try await fixture.reference("prune", prune.id)
   let original = try await fixture.library.feedback(ref.publication)
-  let base = try await fixture.store.featureCapsule(candidateID: candidate.id)
-  let mask = try await fixture.store.featureCapsule(candidateID: candidate.id, revisionID: prune.id)
+  let base = try await fixture.feature(prune.candidateID, in: original)
+  let mask = try await fixture.feature(prune.id, in: original)
   var object = try ExchangeJSON.validate(DrawingArtifactCoding.encoder().encode(mask))
   var producer = try #require(object["producer"] as? [String: Any])
   switch change {
@@ -86,12 +85,11 @@ func provenanceBasis(change: String) async throws {
 @Test("A mask capsule cannot substitute different vectors or shape for its pinned root", arguments: [false, true])
 func mismatchedSharedPruneBasis(shape: Bool) async throws {
   let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-  let fixture = try await DrawingExchangeFeedbackFixture.make(directory: root, candidateCount: 1)
-  let candidate = fixture.candidates[0][0]
-  let prune = try await fixture.store.applyPrune(candidateID: candidate.id, action: .remove, indices: [0])
-  let ref = try await fixture.store.feedbackReference(for: prune.id)
+  let fixture = try ArchivedFeedbackFixture(directory: root)
+  let prune = fixture.pins.snapshot.pruneRevisions[0]
+  let ref = try await fixture.reference("prune", prune.id)
   let original = try await fixture.library.feedback(ref.publication)
-  var bad = try await fixture.store.featureCapsule(candidateID: candidate.id, revisionID: prune.id)
+  var bad = try await fixture.feature(prune.id, in: original)
   if shape { bad.strokes.removeLast() } else { bad.strokes[0][0] += 0.125 }
   let bytes = try DrawingArtifactCoding.encoder().encode(bad), asset = try bad.asset
   var files: [String: Data] = [:]

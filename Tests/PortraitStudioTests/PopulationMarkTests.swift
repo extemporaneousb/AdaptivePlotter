@@ -101,12 +101,64 @@ struct PopulationMarkTests {
     }
   }
 
+  @Test("The registry preserves every archived key, study composition and derivation order")
+  func registeredSources() throws {
+    try StudioArtists.validateComponents()
+    #expect(StudioArtists.components.map(\.id) == [
+      "flow", "stipple", "hatch", "ribbon", "facets", "tone", "contour", "sketch", "fineFlow",
+      "broadFlow", "swiftSketch", "continuation", "smooth", "angular", "shifted", "joined", "sweep", "planes"
+    ])
+    let base = ["flow", "tone", "contour", "sketch"]
+    let flow = ["fineFlow", "broadFlow"], lines = ["smooth", "angular", "shifted", "joined"]
+    let studies: [(PopulationStudy, [String])] = [
+      (.styles, base), (.audition, base + flow + lines + ["sweep", "planes"]),
+      (.flowVariants, base + flow), (.linework, base + lines), (.models, base + flow + ["swiftSketch"]),
+      (.restraint, base), (.accents, base)
+    ]
+    #expect(StudioArtists.studies == studies.map { $0.0 })
+    for (study, sources) in studies {
+      #expect(PopulationArtist.sources(for: study).map(\.id) == sources)
+      #expect(PopulationArtist.continuation.studies.contains(study))
+    }
+  }
+
+  @Test("Duplicate, cyclic, missing and unsupported component registrations are refused")
+  func rejectedGraphs() {
+    func derived(_ id: String, from upstream: PopulationArtist, input: PopulationArtist.Input = .crop,
+      studies: [PopulationStudy] = [.styles]) -> PopulationArtist {
+      PopulationArtist(id, id, "Test transform", studies: studies, input: input,
+        renderer: .derived(upstream) { _, marks, _, _ in marks.map(\.points) })
+    }
+    let first = derived("first", from: .flow)
+    let second = derived("second", from: first)
+    let cycle = derived("first", from: second)
+    let invalid: [[PopulationArtist]] = [
+      [.flow], [second], [cycle, second], [derived("archived", from: .stipple)],
+      [derived("face", from: .flow, input: .face)], [derived("mismatch", from: .swiftSketch)],
+      [derived("repeated", from: .flow, studies: [.styles, .styles])]
+    ]
+    for extra in invalid {
+      #expect(throws: (any Error).self) {
+        try StudioArtists.validate(components: StudioArtists.components + extra, studies: StudioArtists.studies)
+      }
+    }
+    #expect(throws: (any Error).self) {
+      try StudioArtists.validate(components: StudioArtists.components, studies: StudioArtists.studies + [.styles])
+    }
+  }
+
   @Test("Narrowing a cached study restores the exact original vocabulary and geometry")
   func studyIsolation() async throws {
     let raster = fixture
     let base = try PortraitLinePool(raster: raster)
     let expanded = try await PortraitLinePool.prepare(raster: raster, width: 0.4, study: .flowVariants, extending: base)
     #expect(expanded.order.contains(.fineFlow))
+    var engine = PortraitEvolution(index: try expanded.indexed(), seed: 414)
+    let variants = try engine.initialPopulation(study: .flowVariants, rounds: 0)
+    #expect(variants.members.contains { $0.name == "Fine Flow" })
+    #expect(variants.members.contains { $0.name == "Broad Flow" })
+    #expect(variants.reserve.contains { $0.name == "Contour" })
+    #expect(Set(variants.population.map(\.lines)).count == variants.population.count)
     for (key, layer) in base.bank.layers { #expect(expanded.bank.layers[key] == layer) }
     let narrowed = try await PortraitLinePool.prepare(raster: raster, width: 0.4, study: .restraint, extending: expanded)
     #expect(narrowed.order == base.order)
@@ -148,7 +200,7 @@ struct PopulationMarkTests {
       let artist = index.lines[id].artist
       return artist.studies.contains(.linework) && artist.sourceFamily == .flow && artist.family != .flow
     } })
-    let next = try engine.birth(after: start, killed: [], rounds: 1, sparseChoices: 0).search
+    let next = try engine.birth(after: start, killed: [], rounds: 1).search
     #expect(next.study == .linework)
     for member in next.population {
       try PopulationGeometry.validate(index.checkedPaths(for: member), aspect: index.aspect, width: index.penWidth)
