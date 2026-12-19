@@ -8,8 +8,8 @@ package enum StudioPopulationHistoryError: LocalizedError {
 
   package var errorDescription: String? {
     switch self {
-    case .indexRequired: "Index earlier generations to browse the full history for this photo."
-    case .requiresRegeneration: "This study needs a current population geometry check. Regenerate from this crop to save new drawings."
+    case .indexRequired: "Index earlier drawings to browse the full history for this photo."
+    case .requiresRegeneration: "Draw again from this crop to check the stroke geometry before saving."
     }
   }
 }

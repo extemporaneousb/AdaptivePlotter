@@ -223,6 +223,10 @@ struct PortraitStudioAuthoringWindow: View {
     catch { if epoch == routeEpoch { libraryError = error.localizedDescription } }
   }
 
+  private var drawingTools: StudioDrawingTools {
+    StudioDrawingTools(model: browserModel, authoring: authoring, route: route, target: delegate.authoringTarget)
+  }
+
   private var drawingWorkspace: some View {
     HSplitView {
       PortraitAuthoringSidebar(model: authoring, photoSelected: { reference in
@@ -252,7 +256,7 @@ struct PortraitStudioAuthoringWindow: View {
         ContentUnavailableView("Choose a photo", systemImage: "photo", description: authoring.error.map { Text($0) })
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        PortraitAuthoringView(model: authoring, showsSidebar: false,
+        PortraitAuthoringView(model: authoring, showsSidebar: false, tools: drawingTools,
           openSavedDrawing: { photo, drawing in
             guard destination == .drawing, !showsRetainedDrawing, route.wrappedValue.photo == authoring.currentPhotoRef,
               photo == nil || photo == authoring.currentPhotoRef else { return }
@@ -265,14 +269,9 @@ struct PortraitStudioAuthoringWindow: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      HStack(spacing: 0) {
-        PortraitStudioHeader(destination: destinationBinding, canSend: canSendToPlotter,
-          sendReason: sendUnavailableReason, tools: StudioDrawingTools(model: browserModel,
-            authoring: authoring, route: route, target: delegate.authoringTarget), send: { Task { await sendToPlotter() } })
-        Button("Private corpus…", systemImage: "lock.doc") { showsCorpusReview = true }
-          .padding(.trailing, 12)
-          .accessibilityIdentifier("portrait.corpusReview")
-      }
+      PortraitStudioHeader(destination: destinationBinding, canSend: canSendToPlotter,
+        sendReason: sendUnavailableReason, tools: route.wrappedValue.photo == nil || showsRetainedDrawing ? drawingTools : nil,
+        showSend: showsRetainedDrawing && route.wrappedValue.drawing != nil, send: { Task { await sendToPlotter() } })
       Divider()
       if destination == .booth {
         PortraitStudioBooth(model: authoring, camera: acquisition,
@@ -332,6 +331,7 @@ struct PortraitStudioAuthoringWindow: View {
     .focusedSceneValue(\.portraitStudioFileActions, PortraitStudioFileActions(
       canImport: authoring.acceptsChanges && !authoring.isBusy && !authoring.needsRecovery && !browserModel.isAuthoringStroke,
       canExport: canSendToPlotter, openArchive: browserModel.editor == nil && !browserModel.isBusy ? { showsArchive = true } : nil,
+      reviewPrivacy: { showsCorpusReview = true },
       importPhotos: { multiple in Task { await importPhotos(multiple: multiple) } }, export: { Task { await exportSelected() } }))
     .sheet(isPresented: $showsArchive) {
       StudioArchiveView(library: library, model: authoring) { reference, photo in

@@ -14,7 +14,7 @@ package struct PopulationSummary: Identifiable, Codable, Equatable, Sendable {
   package let root: UUID
   package let depth: Int
   package let memberCount: Int?
-  // A snapshot repeats the other visible slots. Count each birth only once.
+  // Count only newly created drawings, excluding all carried-over cards.
   package let createdCount: Int?
   // Absent in older records. A clock-selected parent never creates a vote.
   package let breeders: [UUID]?
@@ -147,7 +147,8 @@ package actor StudioPopulationStore {
     let blocks = m.reserveBlocks ?? []
     guard row.kind == populationKind, row.drawings.isEmpty, row.inputs.isEmpty,
       blocks.count <= Self.maximumReserveBlocks, Set(blocks).count == blocks.count,
-      m.summary.createdCount.map({ m.summary.previous == nil ? (2...Self.maximumFounders).contains($0) : $0 == 1 }) ?? true,
+      m.summary.createdCount.map({ m.summary.previous == nil ? (2...Self.maximumFounders).contains($0)
+        : $0 == 1 || ($0 == m.summary.memberCount && m.summary.breeders?.count == 1) }) ?? true,
       row.id == m.summary.id, row.photos == [m.summary.photo], row.assets == [m.pool, m.search] + blocks,
       m.summary.memberCount.map({ (2...PopulationStudy.panelSize).contains($0) }) ?? true, m.summary.depth >= 0, m.summary.depth < 1_000_000, m.summary.previous != row.id
     else { throw PopulationError.invalidHistory }
@@ -464,7 +465,13 @@ package actor StudioPopulationStore {
         Set(lineage.eligibleIDs).isSubset(of: ids),
         (lineage.reserve + lineage.anchors).allSatisfy({ $0.valid(in: index) }) else { throw PopulationError.invalidHistory }
     }
-    if let n = summary.createdCount {
+    if let source = search.lineage?.variationSource {
+      guard summary.previous != nil, summary.createdCount == search.members.count, summary.breeders == [source],
+        let original = search.reserve.first(where: { $0.id == source }),
+        search.lineage?.anchors.first == original, search.steps.count == 1,
+        search.members.allSatisfy({ $0.parents == [source] && $0.anchorIDs == [source] && $0.lines != original.lines })
+      else { throw PopulationError.invalidHistory }
+    } else if let n = summary.createdCount {
       guard n == (search.lineage == nil ? search.population.count : 1) else { throw PopulationError.invalidHistory }
     }
     guard summary.memberCount == nil || summary.memberCount == search.members.count else { throw PopulationError.invalidHistory }

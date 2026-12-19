@@ -136,7 +136,7 @@ package enum StudioArtists {
     help: "Type Stroke text or open a .stroke file on a blank field.",
     symbol: "chevron.left.forwardslash.chevron.right", accessibilityID: "drawing.library.stroke.author", input: .blank))
   package static let codex: Route<Document<CodexStrokeProfile.Settings>> = document(.init(
-    id: CodexStrokeProfile.producer, revision: CodexStrokeProfile.revision, title: "Prompt Codex",
+    id: CodexStrokeProfile.producer, revision: CodexStrokeProfile.revision, title: "Prompt Agent",
     help: "Draft a drawing from a blank field or a prepared crop. Review each request before sending.",
     symbol: "text.bubble", accessibilityID: "drawing.codex.author", input: .either))
   package static let flow = Route(descriptor: Descriptor(
@@ -144,8 +144,8 @@ package enum StudioArtists {
     help: "Trace a prepared crop for comparison or redraw a verified Flow recipe at a new size.",
     symbol: "scribble", accessibilityID: "drawing.flow", input: .photo)) { PortraitFlowDrawingProducer(host: $0) }
   package static let population = Route(descriptor: Descriptor(
-    id: "adaptiveplotter.population", revision: "1", title: "Generate population",
-    help: "Combine marks in a study. Save the exact lines of a selected member.",
+    id: "adaptiveplotter.population", revision: "1", title: "Draw",
+    help: "Draw different interpretations of this crop on this Mac.",
     symbol: "square.grid.3x2.fill", accessibilityID: "population.generate", input: .photo)) { PopulationNativeProducer(host: $0) }
   package static let artwork = [codex.descriptor, stroke.descriptor, flow.descriptor, population.descriptor]
 

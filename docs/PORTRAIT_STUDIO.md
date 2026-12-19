@@ -1,7 +1,7 @@
 # Portrait Studio
 
-Portrait Studio owns authoring and the photo library. Choose a crop, compare different ways to
-make marks, breed drawings from the same pool of strokes, then save and edit a winner. Send the selected revision to AdaptivePlotter for placement and execution.
+Portrait Studio owns authoring and the photo library. Choose a crop, explore different styles,
+then pick a drawing to refine, save and edit. Send the selected revision to AdaptivePlotter for placement and execution.
 
 [Product Contract](PRODUCT_CONTRACT.md) defines the operator controls and evidence.
 [Drawing Exchange](DRAWING_EXCHANGE.md) defines the files the apps exchange.
@@ -40,8 +40,8 @@ Camera capture retains frame identity, capture time, acquisition session and ori
 pixels. Retries reuse the same capture identity. Independent captures remain distinct.
 A new camera stream starts a new acquisition session.
 
-The top row has **Photo Booth**, **Photos**, **Drawing**, and one right-aligned
-**Send to Plotter** action. **File → Import Photo…** imports one original;
+The top row has **Photo Booth**, **Photos** and **Drawing**. Selecting a saved
+drawing reveals **Send to Plotter**. **File → Import Photo…** imports one original;
 **File → Import Photo Set…** imports several original images or an existing curated
 photo-collection folder. Import and export commands belong to the active window.
 
@@ -49,7 +49,7 @@ photo-collection folder. Import and export commands belong to the active window.
 **Crop & draw…** on the selected original. Import takes you straight to Drawing.
 **Photo Booth** shows the camera and the latest still. Frame it there and choose
 **Draw this photo** to continue in Drawing. All three routes share a single
-population workflow. Choosing a photo or editing the frame runs no drawing artist.
+drawing workflow. Choosing a photo or editing the frame runs no drawing artist.
 
 No camera starts at launch or on tab changes. **Live preview** selects the available
 FaceTime camera by default, or the only available camera; a valid explicit choice
@@ -73,9 +73,9 @@ Drawing for the same editor, export and plotter handoff.
 
 | Action | Input | Output and feedback |
 | --- | --- | --- |
-| **Generate population** | Current crop and one of seven studies | Explore combinations of marks, evolve and save individual winners. Choices are saved locally. Optional local ranking affects future births in this session. |
-| **Prompt Codex** | Instructions and a blank field or prepared crop | Review the compiled result before saving. A compatible saved photo result can be compared with native Flow. Each remote request needs consent. |
-| **Author Stroke** | Text or a local .stroke file | Check and save a source-free Drawing. Diagnostics identify invalid input. |
+| **Draw 6 drawings** | Current crop and count | Explore local styles. Choose a drawing for close variations or save it directly. |
+| **Prompt Agent** | Instructions and a blank field or prepared crop | Review the compiled result before saving. A compatible saved photo result can be compared with native Flow. Each remote request needs consent. |
+| **File → New Drawing from Stroke Text…** | Text or a local .stroke file | Check and save a source-free Drawing. Diagnostics identify invalid input. |
 
 **Artists** selects a study by the marks it can use. The catalog has fourteen
 live entries. Seven trace pixels, five transform another source's strokes,
@@ -88,7 +88,8 @@ that its producer supports regeneration or learns from the edit.
 
 ## Author a Stroke drawing
 
-In **Drawing** or **Photos**, choose **Author Stroke**. Type in the scratch
+In **Drawing**, choose **File → New Drawing from Stroke Text…**. In **Photos**,
+choose **Author Stroke**. Type in the scratch
 editor or choose **Open .stroke File…** for an existing source. Choose **Check
 and Save** to validate and retain a new source-free Drawing. Correct a reported
 line and column in the editor and try again. Diagnostics identify the stroke when
@@ -128,9 +129,9 @@ its Drawing preview and Draw readiness.
 
 ## Prompt Codex for a Stroke drawing
 
-In **Drawing**, frame a photo and choose **Prompt Codex** in the top bar.
-Check the grayscale **Current crop** preview. From an open population, Studio
-uses that generation’s exact analyzed crop. No previous drawing is required.
+In **Drawing**, frame a photo and choose **Prompt Agent** beside the crop.
+Check the grayscale **Current crop** preview. From a set of drawings, Studio
+uses the exact analyzed crop for that set. No previous drawing is required.
 Opening or cancelling the prompt leaves the saved drawings and photo variants
 unchanged. **Save Drawing** retains the prepared crop together with its result.
 With private retention enabled, an unsaved attempt can still include private
@@ -138,7 +139,7 @@ crop evidence. This does not add a variant to **Photos**.
 Choose **Blank field** instead to draw without sending a photo.
 
 For an existing variant, select it under **Photos → Photo variants**, open
-**Prompt Codex** and select that variant as the input. A selected photo-backed
+**Prompt Agent** and select that variant as the input. A selected photo-backed
 Drawing can also supply its exact variant. Studio uses the crop’s field. Blank
 starts at 100 × 100 field units unless you choose a target from Prepare. The
 original photo stays in the Library. Only the approved prepared raster is
@@ -153,7 +154,7 @@ AdaptivePlotter can return the exact bounded local evidence from Prepare.
 A placement-only response carries no device context. Prepare the new drawing
 independently in AdaptivePlotter.
 
-Before **Generate**, read the remote processing disclosure and allow that
+Before **Draw**, read the remote processing disclosure and allow that
 submission. Private corpus retention is independent. **Cancel** stops
 waiting for the response and prevents a late result from replacing the
 current selection. A parsing or compiler refusal shows its diagnostics.
@@ -183,7 +184,7 @@ source dependencies.
 
 ### Compare two drawings
 
-Choose **Compare** on a population member or a saved Codex drawing with
+Choose **Compare** in **Review tools** on a drawing or a saved Codex drawing with
 verified photo context. The reference sits between drawings A and B. The
 order varies. You may recognize work you saw before opening the pair.
 Comparing alone creates no Drawing or image variant. **Save Flow** is a
@@ -208,17 +209,16 @@ Reopening and comparing it needs no private collection or new model request.
 The older private assessment format retains its own rubric and verification.
 The comparison view no longer offers remote judging.
 
-Studio uses the OpenAI-signed Codex CLI bundled with the ChatGPT app and the
-`gpt-6.2-astra` high-reasoning profile. It verifies the running executable and
-the restricted configuration before sending artwork. Saved Drawings record
-the CLI version reported by that process. Build 0.178.0-alpha.5 is verified for
-read-only login reuse. A new build needs review because the CLI does not
-report whether it can disable automatic token refresh. Studio verifies the
-bundled signature before launch and the running code before submission. This
-uses the standard macOS installation in `/Applications`. Studio checks
-ownership and POSIX mode bits and relies on that path's effective write
-permissions being limited to the current user, root and macOS administrators.
-Studio does not evaluate additional ACL grants.
+Studio looks for the OpenAI-signed standalone CLI at `~/.local/bin/codex`,
+then checks the ChatGPT bundle under `/Applications`. Launching from the Desktop
+does not require a shell PATH. The standalone link must resolve to a versioned
+executable under `~/.codex/packages/standalone/releases`. Studio checks the
+installation path, ownership, POSIX modes, signature and running executable.
+It verifies the restricted configuration before sending artwork and records
+the CLI version with the drawing. The requested model is `gpt-6.2-astra` with
+high reasoning. Verified Intel builds include standalone 0.179.0 and bundled
+0.179.0-alpha.5.1 and 0.178.0-alpha.5. New builds need review because the CLI does not report whether
+it can disable automatic token refresh. Studio does not evaluate additional ACL grants.
 
 Studio reuses the existing ChatGPT sign-in from the CLI's standard file-backed
 store in your macOS home directory. A private temporary Codex home gives the
@@ -336,82 +336,72 @@ process/log/XML/refusal artifacts and scope are in
 
 ## Build a portfolio
 
-1. Click a photo in **Drawing**. You can open an original with zero drawings.
-   The image appears as soon as it decodes. Framing and generation become
-   available when analysis finishes. If the original is unavailable, use
-   **Retry photo** after restoring it, or choose another photo.
-   Choose **Face**, **Whole photo** or **Custom**.
-   Drag a new rectangle, move it from inside or resize a corner. **Previous** shows
-   crops from the loaded generations and the last committed settings for this
-   photo, including the background setting. Load earlier generations to see
-   more crops. The draft stays local until generation. Without a
-   detected face, automatic framing uses the whole image. **Draw background** off
-   uses the person mask when available. Check the warning if segmentation fails.
-2. Open **Artists** and select a source to see its role, input, runtime and
-   compatible studies. Click a study to return to the crop with that study
-   selected. Opening Artists pauses playback. Starting another study leaves
-   the previous session in **Evolution history**. You can also choose a study
-   directly beside the crop.
-   The app starts with **Style auditions**. This study varies line style and
-   detail before the first birth. It uses native artists on a single crop.
-   **Mark styles** compares native marks and coverage. **Flow variants** adds fine
-   and broad tracing. **Line variations** changes the geometry of existing strokes.
-   **Model studies** runs the installed SwiftSketch CPU worker. If the worker is
-   unavailable, choose a native study. **Facial detail** and **Feature lines**
-   need usable face regions. They start with matched pairs that change only
-   strokes classified in one region. Whole strokes may cross its boundary.
-3. **Generate population** saves the exact crop and shared line bank. The gallery
-   shows up to six survivors. **Kill** removes a drawing from the gallery, future
-   comparisons and breeding. During playback, **Kill** keeps the clock running.
-   A replacement favors missing styles and strokes unlike the remaining cards
-   and the rejected drawing. With no reserve, the next birth advances immediately
-   within the run limit. In a paused gallery an empty slot waits for a birth.
-   **Removed** lists the rejected drawings.
-   **Undo kill** puts a drawing back in view and restores any earlier preference.
-   A saved copy in the Library survives a kill. Killing the last survivor requests
-   one new drawing from the same crop bank. If that fails, undo a kill or try **Step**.
-   In Style auditions, **Keep & next** explicitly approves unjudged survivors
-   in view and rotates the gallery. This preserves prior A/B choices. Repeat as
-   often as useful before starting evolution. Use **Resample** to see more cards
-   without voting.
-4. **More drawings** shows the other survivors. **Resample** rotates them into
-   the gallery without creating a generation or recording feedback. Both actions
-   pause playback. **Evolve** adds one drawing immediately and then one per tick.
-   The new drawing is marked **Updated**. Each birth fills a vacancy or rotates
-   one card out of view. All survivors remain eligible to mate, including those
-   outside the gallery. One survivor can mutate alone. **Pause** preserves progress.
-   **Resume** continues the run. **Step** adds one drawing and stays paused.
-   Choose **Manual** or an interval of 1, 3, 6 or 10 seconds. A run pauses at the
-   displayed step limit. **Evolution history** lists sessions for this photo.
-   Open a session to resume its latest generation or inspect an earlier step.
-   **Load earlier generations** fetches another page. If an older Library
-   needs an index, choose **Index earlier generations** for this photo.
-   An interrupted pass can resume. A missing or damaged history entry
-   does not prevent framing the original.
-   Reopening uses the stored order with rejected drawings filtered out.
-   Resampling is local to the current view.
-   For a review-only archive, **Crop** starts a checked population from its frame.
-5. **Compare A/B** asks which drawing better captures the prepared photo. Press **A**
+1. Select a photo in **Drawing**. Under **Choose crop**, choose **Face**,
+   **Whole photo** or **Custom**. Drag a rectangle or move and resize it.
+   **Previous** restores a prior crop and background setting. Without a detected
+   face, automatic framing uses the whole image. Switch off **Draw background**
+   to use the person mask when available. If the original is missing, restore
+   it and choose **Retry photo**.
+2. Set **Drawings** from two to six. The button updates with the count.
+   **Draw 6 drawings** starts with a range of line styles and densities made on
+   this Mac. **Prompt Agent** opens a separate draft for one directed drawing.
+3. Click a drawing to select it. **Enlarge** and **Show all** switch between
+   the selected drawing and the grid. **Explore styles** tries a fresh mix on
+   the same crop. **More like this** makes close variations using only your
+   selection as the source. Both actions use the count beside the drawings.
+   Studio may show fewer drawings when too few distinct options pass the
+   stroke checks. Pick a variation to refine it again or use **Previous set**.
+   None of those actions votes or saves a Drawing.
+4. Click the crop thumbnail to reframe. **Back to drawings** discards draft
+   crop changes and restores the set and selection. Drawing from a changed
+   crop starts a separate set. **History** reopens the earlier sets for this
+   photo. **Load earlier drawings** fetches another page. Use **Index earlier
+   drawings** if an older Library needs an index.
+5. **Save drawing** keeps the selected paths and opens the shared editor for
+   **Edit**, **Export Drawing** or **Send to Plotter**. **Open drawing** reuses
+   the same saved revision.
+
+### Optional methods and review tools
+
+**Artists** on the crop screen offers individual studies. The default combines
+different line styles. **Mark styles** compares mark sources, **Flow variants**
+changes tracing and **Line variations** changes stroke geometry. **Model studies**
+uses the installed SwiftSketch CPU worker. **Facial detail** and **Feature lines**
+need usable face regions. Choose **Use mixed styles** to return to the default.
+
+**Review tools** opens comparisons and playback. **Back to drawings** pauses playback.
+
+1. **Remove** hides a drawing and excludes it from future comparisons and
+   playback. **Removed → Restore** reverses that decision. A saved copy
+   remains in the Library. Removing the last drawing requests a replacement.
+   **Keep panel** or **Keep & next** approves previously unjudged drawings
+   in the initial style set. **Shuffle** rotates available drawings without
+   voting. **More drawings** shows the rest.
+2. **Play** adds one drawing immediately and then one per interval. Playback
+   can combine multiple available drawings. **Pause** and **Resume** control
+   the clock. **Add one** makes one drawing and stays paused. Choose **Manual**
+   or an interval of 1, 3, 6 or 10 seconds. Playback pauses after 12 steps.
+3. **Compare A/B** asks which drawing better captures the prepared photo. Press **A**
    or **B**. Both stay eligible. **Skip** or Space retires the question without
    a preference. With no response, a new question appears after 10, 20 or 30 seconds.
    An unanswered question can return. The last remaining unanswered pair stays
    available. Use **Hold** or **H** to stop the timer. **Previous** recalls the
    last question and holds it for inspection or correction. Answering restarts
    rotation. Skipping a recalled question leaves its earlier answer intact.
-   **Evolve on timeout** also breeds one drawing per timeout up to the run limit.
+   **Draw on timeout** adds one drawing per timeout up to the run limit.
    Entering review during playback enables this option. Answering or skipping
    the last distinct pair can request a birth to continue. In the initial
-   audition this requires opting in to evolution. Reopening a fully reviewed
+   style set this requires enabling timed drawing. Reopening a fully reviewed
    generation alone never triggers a birth.
    **Compare source** lets you judge a scored drawing against its fixed original.
-6. **Rounds** runs zero to five optional optimization passes. Zero starts
+4. **Rounds** runs zero to five optional optimization passes. Zero starts
    unscored. Positive values use fixed geometry scores by default. In a paused
    generation, **Try local ranking** fits verified choices for this photo and
    crop. The status shows the informative pair count. **Use fixed** discards
    the active experiment. Resuming a saved session leaves learned scoring off.
    An invalid fit, excluded photo or changed decision returns to fixed scoring
    with a reason. Only future births can change. Playback pauses after 12 steps.
-7. **Save** publishes the reviewed paths as a native Drawing and opens **Edit**,
+5. **Save** publishes the reviewed paths as a native Drawing and opens **Edit**,
    **Export Drawing** or **Send to Plotter**. Check the actual pen, placement and
    approved plan before running. Studio cannot certify physical ink from an image.
 
@@ -427,7 +417,7 @@ sidebars reserve space for the title and disclosure.
 The count and chevron next to a photo open its saved Drawing revisions. An
 unsaved generation, a reserve candidate or an archived preview adds nothing
 to that count. A photo with zero saved drawings can still have an extensive
-evolution history. History preserves the stroke bank, membership, ancestry
+drawing history. History preserves the stroke bank, membership, ancestry
 and judgments needed to resume and to reproduce feedback. **Save** promotes
 one chosen member. **Open** reuses its saved revision.
 
@@ -898,7 +888,7 @@ and fake destination.
 
 ## Retain a private corpus
 
-Open **Private corpus…** in Portrait Studio and enable **Retain new drawing
+Open **Portrait Studio → Data & Privacy…** and enable **Retain new drawing
 attempts and feedback**. Retention is off by default. Studio checks consent at
 operation admission. Turning it off revokes the authority of operations already
 in flight. Existing entries stay available in private review.

@@ -42,7 +42,7 @@ struct StudioCodexWorkflowTests {
     agent.requestedHeight = "43"
     try await mount(StudioCodexAuthoringView(draft: agent, library: library,
       generate: { _ in }, save: {}, close: {}), name: "StudioCodexEntry",
-      labels: ["Prompt Codex", "Intended height", "Studio fixture", "High reasoning", "Allow this submission"])
+      labels: ["Prompt Agent", "Intended height", "Studio fixture", "High reasoning", "Allow this submission"])
     await browser.generateCodex(agent, correcting: false, route: navigation).value
     #expect(await transport.requests.isEmpty && agent.phase == .ready)
     agent.approval = true

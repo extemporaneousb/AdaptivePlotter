@@ -12,20 +12,23 @@ struct StudioCodexAuthoringView: View {
   let close: () -> Void
 
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 12) {
-        Text("Prompt Codex").font(.title2)
-        if draft.phase == .ready { inputForm }
-        if draft.phase == .ready || draft.canCorrect { consent }
-        if let message = draft.message { Text(message).foregroundStyle(.red).textSelection(.enabled) }
-        ForEach(Array(draft.diagnostics.enumerated()), id: \.offset) { item in
-          Text(item.element.detail).foregroundStyle(.red).textSelection(.enabled)
-        }
-        if let candidate = draft.candidate, draft.phase == .compiled || draft.phase == .saving {
-          candidatePreview(candidate)
-        }
-        controls
-      }.padding(.horizontal, 4)
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Prompt Agent").font(.title2.bold())
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          if draft.phase == .ready { inputForm }
+          if draft.phase == .ready || draft.canCorrect { consent }
+          if let message = draft.message { Text(message).foregroundStyle(.red).textSelection(.enabled) }
+          ForEach(Array(draft.diagnostics.enumerated()), id: \.offset) { item in
+            Text(item.element.detail).foregroundStyle(.red).textSelection(.enabled)
+          }
+          if let candidate = draft.candidate, draft.phase == .compiled || draft.phase == .saving {
+            candidatePreview(candidate)
+          }
+        }.padding(.horizontal, 4)
+      }
+      Divider()
+      controls.buttonStyle(.bordered).controlSize(.large)
     }
   }
 
@@ -122,7 +125,7 @@ struct StudioCodexAuthoringView: View {
       Button(draft.busy ? "Cancel" : "Close", action: close)
         .accessibilityIdentifier("drawing.codex.cancel")
       if draft.phase == .ready {
-        Button("Generate") { generate(false) }.disabled(!draft.canGenerate)
+        Button("Draw") { generate(false) }.disabled(!draft.canGenerate)
           .accessibilityIdentifier("drawing.codex.generate")
       }
       if draft.canCorrect {

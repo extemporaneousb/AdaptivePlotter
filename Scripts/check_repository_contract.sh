@@ -47,9 +47,11 @@ fi
 # Bind the driver, protocol, and shared input limit to independently reviewed source.
 # Do not refresh fingerprints automatically when the checks fail.
 if [ -f "$approved_codex_client" ]; then
-    reviewed_codex_sha256='48746ad1f807813e8a7c7d4e48f033b7dd6a4d3337b72f265de13d9d807204e4'
+    # Standalone installer or bundled CLI. Both require verified paths,
+    # OpenAI signatures, reviewed refresh behavior and live PID attestation.
+    reviewed_codex_sha256='36a8afeed9910b7d6159c6ae3ae409cad306a1e31fade211766a470d4f6cb002'
     reviewed_codex_protocol_sha256='8db9b78e65fc3f19558d7ffad88496049db65ae7458c59daebbcd069af4c901e'
-    reviewed_codex_transport_sha256='0becedac56ee21f1d235625d30cd6fc8e3d582acbcb685f83f32b68c6dfc67d3'
+    reviewed_codex_transport_sha256='53c50d2d90d785af6b893d5f48a038a890c3dd73c2b75a67589414cf82652c82'
     actual_codex_sha256=$(shasum -a 256 "$approved_codex_client" | awk '{print $1}')
     actual_codex_protocol_sha256=''
     if [ -f "$approved_codex_protocol" ]; then
@@ -68,6 +70,9 @@ if [ -f "$approved_codex_client" ]; then
         ! rg -Fq 'public static let maximumPromptBytes = 384 * 1024' "$approved_codex_transport" ||
         ! rg -Fq 'let argv = [sandboxExecutable, "-p", profile, cliExecutable, "app-server", "--listen", "stdio://"]' "$approved_codex_client" ||
         ! rg -Fq 'posix_spawn(&spawned, argv[0], &actions, &attributes, arguments, environment)' "$approved_codex_client" ||
+        ! rg -Fq 'guard reviewedHashes.contains(codeHash)' "$approved_codex_client" ||
+        ! rg -Fq 'SecStaticCodeCheckValidity(code, signingFlags, requirement)' "$approved_codex_client" ||
+        ! rg -Fq 'CODEX_REFRESH_TOKEN_URL_OVERRIDE=:portrait-studio-refresh-disabled' "$approved_codex_client" ||
         ! rg -Fq 'SecCodeCheckValidity(guest, codexSignatureOffline, requirement)' "$approved_codex_client" ||
         ! rg -Fq '(deny process-fork)' "$approved_codex_client"; then
         echo "reviewed Studio Codex driver, protocol or input contract changed; explicit guard re-review required" >&2

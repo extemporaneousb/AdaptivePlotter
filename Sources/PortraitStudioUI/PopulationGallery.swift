@@ -16,6 +16,13 @@ struct PopulationGallery {
     let roster = search.population
     let live = roster.filter { !killed.contains($0.id) }
     removed = roster.filter { killed.contains($0.id) }
+    if search.lineage?.variationSource != nil {
+      updated = nil
+      let group = Set(search.members.map(\.id))
+      panel = live.filter { group.contains($0.id) }
+      more = live.filter { !group.contains($0.id) }
+      return
+    }
     updated = search.lineage.flatMap { lineage in
       search.members.indices.contains(lineage.slot) ? search.members[lineage.slot].id : nil
     }

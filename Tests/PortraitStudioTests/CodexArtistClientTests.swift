@@ -162,6 +162,17 @@ struct CodexArtistClientTests {
   }
 
   #if DEBUG
+  @Test func standaloneMustResolveInsideVersionedReleases() {
+    let home = URL(fileURLWithPath: "/Users/studio", isDirectory: true)
+    let releases = home.appendingPathComponent(".codex/packages/standalone/releases")
+    let release = releases.appendingPathComponent("0.179.0-x86_64-apple-darwin/bin/codex")
+    #expect(CodexArtistClient.isStandaloneRelease(release, home: home))
+    for path in ["bin/codex", "x/extra/bin/codex", "x/bin/other", "x\"/bin/codex", "x/tools/codex"] {
+      #expect(!CodexArtistClient.isStandaloneRelease(releases.appendingPathComponent(path), home: home))
+    }
+    #expect(!CodexArtistClient.isStandaloneRelease(release, home: URL(fileURLWithPath: "/Users/other")))
+  }
+
   @Test func productionAndSyntheticRoutesKeepDistinctProvenance() {
     let managed = CodexArtistClient().identity
     let synthetic = CodexArtistClient(loopbackPort: 43123).identity

@@ -19,14 +19,14 @@ extension PortraitAuthoringModel {
     do {
       let page = try await populationStore.populationHistory(for: photo, after: cursor)
       return GenerationPage(rows: page.summaries, next: page.next,
-        issue: page.unavailable == 0 ? nil : "\(page.unavailable) saved generations could not be read.")
+        issue: page.unavailable == 0 ? nil : "\(page.unavailable) drawing sets could not be read.")
     } catch DrawingLibraryError.staleSelection {
-      return GenerationPage(issue: "The generation list changed. Reopen the photo to refresh it.", stale: true)
+      return GenerationPage(issue: "The drawing history changed. Reopen the photo to refresh it.", stale: true)
     } catch StudioPopulationHistoryError.indexRequired {
-      return GenerationPage(indexRequired: true, issue: "Index this photo to browse its older generations.")
+      return GenerationPage(indexRequired: true, issue: "Index this photo to browse its older drawings.")
     } catch {
       blockOnOwnershipFailure(error)
-      return GenerationPage(issue: "Generation history unavailable. " + error.localizedDescription)
+      return GenerationPage(issue: "Drawing history unavailable. " + error.localizedDescription)
     }
   }
 
@@ -63,7 +63,7 @@ extension PortraitAuthoringModel {
     let epoch = photoPresentationRevision
     loadingGenerations = true
     defer { loadingGenerations = false }
-    await perform("Indexing earlier generations…", kind: .read, isStillCurrent: {
+    await perform("Indexing earlier drawings…", kind: .read, isStillCurrent: {
       self.photoPresentationRevision == epoch && self.currentPhotoRef == photo
     }) {
       while self.acceptsChanges, self.photoPresentationRevision == epoch, self.currentPhotoRef == photo {

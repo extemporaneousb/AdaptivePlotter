@@ -8,7 +8,7 @@ extension PortraitEvolution {
     let protected: Set<Int>
   }
 
-  private mutating func support(for root: PopulationMember) -> MutationSupport {
+  mutating func support(for root: PopulationMember) -> MutationSupport {
     if let cached = support[root.id], cached.lines == root.lines { return cached }
     let bounds = structure(of: root)
     let result = MutationSupport(lines: root.lines, structure: bounds,
@@ -35,7 +35,7 @@ extension PortraitEvolution {
 
   /// Feasibility is measured against ONE fixed contributing source, never a
   /// ratcheting child or a pooled collection of unrelated fragments.
-  private func retains(_ ids: [Int], root: Structure) -> Bool {
+  func retains(_ ids: [Int], root: Structure) -> Bool {
     guard ids.count >= root.minimum, ids.count <= root.maximum else { return false }
     var ink = 0.0, occupied = Set<Int>(), features = Set<Int>()
     for id in ids {

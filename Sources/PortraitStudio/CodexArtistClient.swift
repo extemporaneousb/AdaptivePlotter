@@ -63,12 +63,9 @@ actor CodexArtistClient: CodexModelTransport {
     let work = Task.detached(priority: .userInitiated) {
       try cancellation.check(deadline: deadline)
       let prepared = try CodexArtistProtocol.Input(request)
-      let codeHash = try Self.verifyCLI()
-      if case .managed = route, codeHash != Self.reviewedReadOnlyAuthCodeHash {
-        throw CodexModelError.unsupportedCLI
-      }
+      let cli = try Self.verifyCLI()
       try cancellation.check(deadline: deadline)
-      return try Self.perform(prepared, identity: identity, route: route, codeHash: codeHash, deadline: deadline,
+      return try Self.perform(prepared, identity: identity, route: route, cli: cli, deadline: deadline,
         cancellation: cancellation, report: report)
     }
     let output = try await withTaskCancellationHandler(operation: {
@@ -81,23 +78,55 @@ actor CodexArtistClient: CodexModelTransport {
   }
 
   private static let cliBundle = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app"
-  private static let cliExecutable = cliBundle + "/Contents/MacOS/codex"
   private static let sandboxExecutable = "/usr/bin/sandbox-exec"
-  // Reviewed 0.178.0-alpha.5 macOS signature. The RPC reports neither OAuth
-  // refresh policy nor acceptance of the native refresh URL override.
-  private static let reviewedReadOnlyAuthCodeHash = "0174feea2ddc03a90ed6e630d05eeb87d32488dd"
+  // RPC does not attest the refresh override. Admit only builds checked
+  // with an isolated login and a synthetic refresh endpoint.
+  private static let reviewedHashes: Set<String> = [
+    "0174feea2ddc03a90ed6e630d05eeb87d32488dd", // bundled 0.178.0-alpha.5
+    "5a988163853727249ae99b2b92c02c531faa01bc", // bundled 0.179.0-alpha.5.1 (Intel)
+    "8fad059540d81afb03e66d8117f9da8e9c4eba52", // standalone 0.179.0 (Intel)
+  ]
+  struct Installation: Sendable {
+    let executable: String
+    let codeHash: String
+  }
   private static let signingRule = #"identifier "codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2""#
 
-  private static func verifyCLI() throws -> String {
+  /// Finder does not use the shell's PATH. Resolve the installer link
+  /// once and use only its checked, versioned target for launch and Seatbelt.
+  static func verifyCLI() throws -> Installation {
     let files = FileManager.default
-    guard files.isExecutableFile(atPath: cliExecutable) else { throw CodexModelError.missingCLI }
     guard files.isExecutableFile(atPath: sandboxExecutable) else { throw CodexModelError.unsupportedIsolation }
+    let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    let standalone = home.appendingPathComponent(".local/bin/codex")
     let bundle = URL(fileURLWithPath: cliBundle)
-    let executable = URL(fileURLWithPath: cliExecutable)
-    guard bundle.resolvingSymlinksInPath().path == cliBundle,
-      executable.resolvingSymlinksInPath().path == cliExecutable else { throw CodexModelError.unsupportedCLI }
-    try verifyInstallPath(executable)
+    let bundled = bundle.appendingPathComponent("Contents/MacOS/codex")
+    var found = false
+    if files.isExecutableFile(atPath: standalone.path) {
+      found = true
+      let target = standalone.resolvingSymlinksInPath()
+      if isStandaloneRelease(target, home: home),
+        let verified = try? verify(target, signedAt: target, root: "/Users") { return verified }
+    }
+    if files.isExecutableFile(atPath: bundled.path) {
+      found = true
+      if bundled.resolvingSymlinksInPath().path == bundled.path,
+        let verified = try? verify(bundled, signedAt: bundle, root: "/Applications") { return verified }
+    }
+    throw found ? CodexModelError.unsupportedCLI : CodexModelError.missingCLI
+  }
 
+  static func isStandaloneRelease(_ target: URL, home: URL) -> Bool {
+    let bin = target.deletingLastPathComponent()
+    let releases = bin.deletingLastPathComponent().deletingLastPathComponent()
+    return home.deletingLastPathComponent().path == "/Users"
+      && releases.path == home.appendingPathComponent(".codex/packages/standalone/releases").path
+      && bin.lastPathComponent == "bin" && target.lastPathComponent == "codex"
+      && !target.path.utf8.contains(where: { [0, 10, 13, 34, 92].contains($0) })
+  }
+
+  private static func verify(_ executable: URL, signedAt bundle: URL, root: String) throws -> Installation {
+    try verifyInstallPath(executable, root: root)
     var code: SecStaticCode?, requirement: SecRequirement?, information: CFDictionary?
     let signingFlags = SecCSFlags(rawValue: kSecCSStrictValidate).union(codexSignatureOffline)
     guard SecStaticCodeCreateWithPath(bundle as CFURL, [], &code) == errSecSuccess,
@@ -107,14 +136,16 @@ actor CodexArtistClient: CodexModelTransport {
       SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
       let hash = (information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
       hash.count == 20 else { throw CodexModelError.unsupportedCLI }
-    return hash.map { String(format: "%02x", $0) }.joined()
+    let codeHash = hash.map { String(format: "%02x", $0) }.joined()
+    guard reviewedHashes.contains(codeHash) else { throw CodexModelError.unsupportedCLI }
+    return Installation(executable: executable.path, codeHash: codeHash)
   }
 
   /// The launch path is trusted to the running user, root and macOS admins.
   /// The child attests its active code separately before artwork is sent.
-  private static func verifyInstallPath(_ executable: URL) throws {
+  private static func verifyInstallPath(_ executable: URL, root: String) throws {
     var entry = executable
-    while entry.path.hasPrefix("/Applications/") {
+    while entry.path.hasPrefix(root + "/") {
       var status = stat()
       let expectedType = entry == executable ? S_IFREG : S_IFDIR
       guard lstat(entry.path, &status) == 0, status.st_mode & S_IFMT == expectedType,
@@ -122,17 +153,17 @@ actor CodexArtistClient: CodexModelTransport {
         status.st_mode & 0o022 == 0 else { throw CodexModelError.unsupportedCLI }
       entry.deleteLastPathComponent()
     }
-    var applications = stat()
-    guard entry.path == "/Applications", lstat(entry.path, &applications) == 0,
-      applications.st_mode & S_IFMT == S_IFDIR, applications.st_uid == 0,
-      applications.st_mode & 0o002 == 0,
-      applications.st_mode & 0o020 == 0 || applications.st_gid == 80 else {
+    var directory = stat()
+    guard entry.path == root, lstat(entry.path, &directory) == 0,
+      directory.st_mode & S_IFMT == S_IFDIR, directory.st_uid == 0,
+      directory.st_mode & 0o002 == 0,
+      directory.st_mode & 0o020 == 0 || directory.st_gid == 80 else {
       throw CodexModelError.unsupportedCLI
     }
   }
 
   private static func perform(_ input: CodexArtistProtocol.Input, identity: CodexModelIdentity,
-    route: Route, codeHash: String, deadline: ContinuousClock.Instant, cancellation: CodexCancellation,
+    route: Route, cli: Installation, deadline: ContinuousClock.Instant, cancellation: CodexCancellation,
     report: (String) -> Void) throws -> CodexModelResponse {
     let files = FileManager.default
     var name = Array("/private/tmp/portrait-studio-codex.XXXXXX".utf8CString)
@@ -196,6 +227,7 @@ actor CodexArtistClient: CodexModelTransport {
     let writableCodexMetadata = """
       (subpath "\(codexHome.path)/tmp") (literal "\(codexHome.path)/installation_id")
       """
+    let cliExecutable = cli.executable
     var profile = """
       (version 1)
       (allow default)
@@ -205,7 +237,7 @@ actor CodexArtistClient: CodexModelTransport {
       (deny iokit-open)
       (deny system-socket)
       (deny file-read-data (require-all (require-any (subpath "/Users") (subpath "/private/tmp"))
-          (require-not (require-any (subpath "\(scratchPath)") \(credentialRead)))))
+          (require-not (require-any (subpath "\(scratchPath)") (literal "\(cliExecutable)") \(credentialRead)))))
       (deny file-read-data (subpath "/Volumes") (subpath "/Network")
           (subpath "/private/var/folders") (subpath "/private/var/root")
           (subpath "/private/var/log") (subpath "/private/var/run") (subpath "/private/etc")
@@ -275,7 +307,7 @@ actor CodexArtistClient: CodexModelTransport {
       catalogPath: catalog.path, authStore: authStore, providerOverride: providerOverride,
       disabledFeatures: Self.disabledFeatures)
     let result = try CodexArtistProtocol.exchange(input, client: child, identity: identity, configuration: configuration,
-      deadline: deadline, cancellation: cancellation, attest: { try child.verifyRunningIdentity(codeHash: codeHash) }, report: report)
+      deadline: deadline, cancellation: cancellation, attest: { try child.verifyRunningIdentity(codeHash: cli.codeHash) }, report: report)
     return CodexModelResponse(bytes: result.bytes, identity: identity, cliVersion: result.cliVersion)
   }
 

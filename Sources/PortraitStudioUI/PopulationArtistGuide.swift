@@ -30,6 +30,7 @@ extension PortraitAuthoringModel {
       PopulationArtist.catalog.first(where: { $0.id == artist.id })?.studies.contains(study) == true else { return false }
     newPopulation()
     population.study = study
+    population.customStudy = study == .audition ? nil : study
     return true
   }
 }
@@ -42,7 +43,7 @@ struct PopulationArtistGuide: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text("Population artists").font(.title2.bold())
+        Text("Drawing artists").font(.title2.bold())
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
       }
@@ -84,7 +85,7 @@ struct PopulationArtistGuide: View {
               }
             }.padding(2)
           }.id(artist)
-          Text("Returns to the crop. Choose Generate population when ready.")
+          Text("Choose a crop, then click Draw.")
             .font(.callout).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -51,6 +51,11 @@ struct PopulationCropCache {
   }
 }
 
+enum StudioDrawingSet: Sendable {
+  case styles(count: Int, avoiding: [[Int]])
+  case variations(count: Int, source: UUID)
+}
+
 extension PortraitAuthoringRenderer {
   func preparedSource(data: Data) async throws -> PortraitSourcePreparation {
     try await preparationCache.preparedSource(data: data)
@@ -60,13 +65,14 @@ extension PortraitAuthoringRenderer {
     study: PopulationStudy, rounds requestedRounds: Int, parent: PopulationRecord?, store: StudioPopulationStore,
     seed: UInt64, width: Double, automatic: Bool = false, visibleIDs: [UUID]? = nil,
     retainedCrop: PortraitRaster? = nil, inference: SwiftSketchInference = .shared,
-    id: UUID = UUID(), corpus: PortraitCorpusCapture? = nil, ranking: PopulationRanking? = nil
+    id: UUID = UUID(), corpus: PortraitCorpusCapture? = nil, ranking: PopulationRanking? = nil,
+    request: StudioDrawingSet? = nil
   ) async throws -> PopulationSheet {
     do {
       let output = try await makePopulation(photo: photo, data: data, options: options, study: study,
         rounds: requestedRounds, parent: parent, store: store, seed: seed, width: width,
         automatic: automatic, visibleIDs: visibleIDs, retainedCrop: retainedCrop, inference: inference,
-        id: id, corpus: corpus, ranking: ranking)
+        id: id, corpus: corpus, ranking: ranking, request: request)
       await corpus?.finish()
       return output
     } catch let pending as PendingPopulationPublication { throw pending }
@@ -80,7 +86,7 @@ extension PortraitAuthoringRenderer {
     study: PopulationStudy, rounds requestedRounds: Int, parent: PopulationRecord?,
     store: StudioPopulationStore, seed: UInt64, width: Double, automatic: Bool, visibleIDs: [UUID]?,
     retainedCrop: PortraitRaster?, inference: SwiftSketchInference, id: UUID, corpus: PortraitCorpusCapture?,
-    ranking: PopulationRanking?
+    ranking: PopulationRanking?, request: StudioDrawingSet?
   ) async throws -> PopulationSheet {
     try Task.checkCancellation()
     let capture = corpus?.sink
@@ -100,34 +106,39 @@ extension PortraitAuthoringRenderer {
       digest = parent.poolDigest
       guard !pool.isHistorical, pool.fieldWidth == width else { throw PopulationError.archived }
       var engine = PortraitEvolution(index: index, seed: seed)
-      if let ranking {
-        do {
-          try await ranking.service.validate(ranking.policy, in: parent, style: ranking.style)
-        } catch is CancellationError { throw CancellationError() }
-        catch {
-          if PortraitAuthoringModel.isOwnershipFailure(error) { throw error }
-          active = nil
-          fallback = error.localizedDescription
-        }
-      }
-      let result: (search: PopulationSearch, breeders: [UUID])
-      if let candidate = active {
-        do {
-          result = try engine.birth(after: parent.search, killed: parent.review.killed,
-            rounds: rounds, visibleIDs: visibleIDs, scorer: .learned(candidate.policy.model))
-        } catch is CancellationError { throw CancellationError() }
-        catch {
-          active = nil
-          fallback = error.localizedDescription
-          engine = PortraitEvolution(index: index, seed: seed)
-          result = try engine.birth(after: parent.search, killed: parent.review.killed,
-            rounds: rounds, visibleIDs: visibleIDs, scorer: .fixed)
-        }
+      if case let .variations(count, source) = request {
+        search = try engine.variations(of: source, count: count, after: parent.search, killed: parent.review.killed)
+        selected = [source]
       } else {
-        result = try engine.birth(after: parent.search, killed: parent.review.killed,
-          rounds: rounds, visibleIDs: visibleIDs, scorer: fallback == nil ? nil : .fixed)
+        if let ranking {
+          do {
+            try await ranking.service.validate(ranking.policy, in: parent, style: ranking.style)
+          } catch is CancellationError { throw CancellationError() }
+          catch {
+            if PortraitAuthoringModel.isOwnershipFailure(error) { throw error }
+            active = nil
+            fallback = error.localizedDescription
+          }
+        }
+        let result: (search: PopulationSearch, breeders: [UUID])
+        if let candidate = active {
+          do {
+            result = try engine.birth(after: parent.search, killed: parent.review.killed,
+              rounds: rounds, visibleIDs: visibleIDs, scorer: .learned(candidate.policy.model))
+          } catch is CancellationError { throw CancellationError() }
+          catch {
+            active = nil
+            fallback = error.localizedDescription
+            engine = PortraitEvolution(index: index, seed: seed)
+            result = try engine.birth(after: parent.search, killed: parent.review.killed,
+              rounds: rounds, visibleIDs: visibleIDs, scorer: .fixed)
+          }
+        } else {
+          result = try engine.birth(after: parent.search, killed: parent.review.killed,
+            rounds: rounds, visibleIDs: visibleIDs, scorer: fallback == nil ? nil : .fixed)
+        }
+        (search, selected) = result
       }
-      (search, selected) = result
     } else {
       let key = PopulationCropCache.Key(source: .init(data: data, sourcePixelExtent: nil), options: options)
       let crop = retainedCrop == nil && populationCache?.key == key ? populationCache : nil
@@ -158,16 +169,21 @@ extension PortraitAuthoringRenderer {
         if retainedCrop == nil { poolKey = key }
       }
       var engine = PortraitEvolution(index: index, seed: seed)
-      search = try engine.initialPopulation(study: study, rounds: rounds)
+      if case let .styles(count, previous) = request {
+        search = try engine.explore(count: count, avoiding: previous)
+      } else {
+        search = try engine.initialPopulation(study: study, rounds: rounds)
+      }
     }
-    let title = depth == 0 ? study.title : "Birth \(depth)"
+    let focused = search.lineage?.variationSource != nil
+    let title = focused ? "Variations" : depth == 0 ? study.title : "Birth \(depth)"
     let policy = study == .audition ? "Style rotation" : "Random mates"
-    let control = rounds == 0 && fallback == nil ? "unscored/1" : "fixed/1"
+    let control = focused ? "selected-variations/1" : rounds == 0 && fallback == nil ? "unscored/1" : "fixed/1"
     let summary = PopulationSummary(id: id, photo: photo, title: title, previous: parent?.summary.id,
       createdAt: Date(), options: options, depth: depth, root: parent?.summary.root,
-      memberCount: search.members.count, createdCount: parent == nil ? search.population.count : 1,
+      memberCount: search.members.count, createdCount: parent == nil ? search.population.count : focused ? search.members.count : 1,
       breeders: selected, automatic: automatic,
-      selectionModel: parent == nil ? nil : selected.isEmpty ? "Migration" : selected.count == 1 ? "Single survivor" : policy,
+      selectionModel: focused ? "Selected drawing" : parent == nil ? nil : selected.isEmpty ? "Migration" : selected.count == 1 ? "Single survivor" : policy,
       task: active?.policy.task, policy: active?.policy.policy ?? .hash(Data(control.utf8)))
     let record = PopulationRecord(summary: summary, pool: pool, index: index, poolDigest: digest, search: search,
       decisionIDs: parent?.review.events.map(\.id) ?? [],

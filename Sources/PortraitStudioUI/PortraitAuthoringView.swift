@@ -8,14 +8,17 @@ import PortraitLibrary
 package struct PortraitAuthoringView: View {
   @Bindable package var model: PortraitAuthoringModel
   private let showsSidebar: Bool
+  private let tools: StudioDrawingTools?
   package var photoSelected: (PhotoRef?) -> Void = { _ in }
   @Environment(\.drawingPresentationPolicy) private var presentationPolicy
   package var openSavedDrawing: (PhotoRef?, DrawingRef) -> Void = { _, _ in }
 
-  package init(model: PortraitAuthoringModel, showsSidebar: Bool = true, photoSelected: @escaping (PhotoRef?) -> Void = { _ in },
+  package init(model: PortraitAuthoringModel, showsSidebar: Bool = true, tools: StudioDrawingTools? = nil,
+    photoSelected: @escaping (PhotoRef?) -> Void = { _ in },
     openSavedDrawing: @escaping (PhotoRef?, DrawingRef) -> Void = { _, _ in }) {
     self.openSavedDrawing = openSavedDrawing
     self.model = model
+    self.tools = tools
     self.photoSelected = photoSelected
     self.showsSidebar = showsSidebar
   }
@@ -50,13 +53,13 @@ package struct PortraitAuthoringView: View {
 
   private var status: String {
     if model.isBusy || model.needsRecovery || model.error != nil { return model.autosaveStatus }
-    return model.population.selectedID == nil
-      ? "Crop settings are applied when you generate."
-      : "Session recorded in Evolution history. Use Save to keep a drawing."
+    return model.population.selectedID == nil || model.population.editingCrop
+      ? "The original photo stays unchanged."
+      : "You can revisit these drawings in History. Only drawings you save appear in the sidebar."
   }
 
   private var drawingStages: some View {
-    PopulationView(model: model, workspace: model.population) { photo, drawing in
+    PopulationView(model: model, workspace: model.population, tools: tools) { photo, drawing in
       openSavedDrawing(photo, drawing)
     }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
   }

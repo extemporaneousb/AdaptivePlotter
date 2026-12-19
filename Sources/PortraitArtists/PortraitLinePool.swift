@@ -39,11 +39,11 @@ package enum PopulationError: LocalizedError {
   case noLines, invalidHistory, noParent, noFace, noVariation, archived
   package var errorDescription: String? {
     switch self {
-    case .noVariation: "No distinct drawing passed the stroke and structure checks. Retry Step, undo a kill, or start a different study or crop."
-    case .archived: "This earlier study is available for review. Start a new population from its crop to use checked strokes."
-    case .noLines: "Too few distinct marks for a population. Try a larger crop or include the background."
-    case .invalidHistory: "The saved population does not match its line pool or source photo."
-    case .noParent: "No surviving source was available. Retry Step to check for migration."
+    case .noVariation: "No further variations passed the stroke checks. Choose another drawing or try a different crop."
+    case .archived: "This earlier study is available for review. Draw again from its crop to use checked strokes."
+    case .noLines: "Too few distinct marks to draw. Try a larger crop or include the background."
+    case .invalidHistory: "These drawings do not match their stored lines or source photo."
+    case .noParent: "Choose an available drawing and try again."
     case .noFace: "This crop has no usable face regions. Try a wider crop or choose Mark styles."
     }
   }
@@ -329,6 +329,8 @@ package struct PopulationLineage: Codable, Sendable {
   package let migrated: Bool
   package let sparseChoices: Int
   package var reserve: [PopulationMember]
+  /// Present only for a batch requested from one explicit selection.
+  package var variationSource: UUID?
 
   package init(slot: Int, anchors: [PopulationMember], eligibleIDs: [UUID], migrated: Bool, sparseChoices: Int,
     reserve: [PopulationMember] = []) {

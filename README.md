@@ -7,13 +7,13 @@ and physical-run records shared between them.
 
 ## Independent Portrait Studio
 
-Import or capture a photo, choose a crop, and generate a population of drawings.
-Choose parents or compare pairs to evolve a shared pool of strokes. Save a winner
-to edit it, send it to AdaptivePlotter, or export a Drawing Exchange ZIP.
-In **Drawing**, **Prompt Codex** uses a blank field or your current crop.
-**Author Stroke** accepts typed or imported Stroke text. **Evolution history**
-holds sessions separately from saved drawings. **File → Flow archive** opens
-older Flow results for the selected photo.
+Import or capture a photo and choose a crop. Set the count and choose
+**Draw 6 drawings** to explore styles locally, or **Prompt Agent** to direct
+Codex. Pick a drawing and use **More like this** for close variations.
+**Save drawing** opens that version for editing, export or **Send to Plotter**.
+**History** keeps unsaved sets separate from saved drawings.
+**File → New Drawing from Stroke Text…** accepts typed or imported Stroke text.
+**File → Flow archive** opens older Flow results for the selected photo.
 AdaptivePlotter keeps its own jobs and
 physical-run evidence. Export a run result to link the job, plan and retained
 evidence back to the exact Studio revision.

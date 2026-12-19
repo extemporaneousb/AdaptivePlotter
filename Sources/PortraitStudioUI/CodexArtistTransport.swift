@@ -108,8 +108,8 @@ public enum CodexModelError: LocalizedError, Equatable, Sendable {
 
   public var errorDescription: String? {
     switch self {
-    case .missingCLI: "Studio could not find the supported Codex CLI installation."
-    case .unsupportedCLI: "Studio could not verify read-only sign-in support for the installed Codex CLI."
+    case .missingCLI: "Install the signed Codex CLI in ~/.local/bin or install ChatGPT in Applications, then retry."
+    case .unsupportedCLI: "This Codex CLI build has not been verified for read-only sign-in. Studio supports the signed standalone CLI 0.179.0 for Intel or the reviewed ChatGPT bundle."
     case .unsupportedIsolation: "Studio could not establish its restricted Codex mode."
     case .authenticationRequired: "Studio uses the standard Codex CLI’s file-backed ChatGPT sign-in. Sign in or refresh that login in Codex, then retry."
     case .unavailable: "The restricted Codex invocation is unavailable."

@@ -23,12 +23,17 @@ package struct StudioDrawingTools: View {
   }
 
   package var body: some View {
-    HStack(spacing: 8) {
+    let unavailable = authoring.isBusy || authoring.needsRecovery || model.isBusy || model.editor != nil || model.isAuthoringStroke
+    return HStack(spacing: 8) {
       StudioDraftActions(model: model, route: $route, authoring: authoring, target: target) {
         presenting = true
       }
     }
-    .disabled(authoring.isBusy || authoring.needsRecovery || model.isBusy || model.editor != nil || model.isAuthoringStroke)
+    .disabled(unavailable)
+    .focusedSceneValue(\.newStrokeDrawing, unavailable ? nil : {
+      authoring.population.pause()
+      if model.beginStrokeAuthoring() != nil { presenting = true }
+    })
     .sheet(isPresented: $presenting) {
       StudioDraftEditor(model: model, route: $route)
         .padding(20).frame(width: 640, height: 570)
@@ -82,19 +87,24 @@ struct StudioDraftActions: View {
         return model.beginCodexAuthoring(route: route, observation: target) != nil
       })
     }
-    result.append(.init(artist: StudioArtists.stroke.descriptor, context: .blank) {
-      model.beginStrokeAuthoring() != nil
-    })
+    if authoring == nil {
+      result.append(.init(artist: StudioArtists.stroke.descriptor, context: .blank) {
+        model.beginStrokeAuthoring() != nil
+      })
+    }
     return result
   }
 
   var body: some View {
     ForEach(actions) { action in
-      Button(action.artist.title, systemImage: action.artist.symbol) {
+      Button {
         guard let current = actions.first(where: { $0.id == action.id }),
           current.artist.availability(current.context).ready else { return }
         authoring?.population.pause()
         if current.open() { presented() }
+      } label: {
+        Label(action.artist.title, systemImage: action.artist.symbol)
+          .frame(maxWidth: authoring == nil ? nil : .infinity)
       }
       .disabled(model.isBusy || model.editor != nil || model.isAuthoringStroke ||
         !action.artist.availability(action.context).ready)

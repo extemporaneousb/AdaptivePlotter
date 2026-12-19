@@ -72,6 +72,29 @@ struct PopulationAuditionTests {
     #expect(try LegacyPopulationScores(start).absent)
   }
 
+  @Test("Large drawings offer visible changes while retaining the chosen structure")
+  func closeVariations() throws {
+    let bank = try index()
+    var engine = PortraitEvolution(index: bank, seed: 414)
+    let start = try engine.initialPopulation(study: .audition, rounds: 3)
+    let source = try #require(start.population.max { $0.lines.count < $1.lines.count })
+    let original = Set(source.lines)
+    let protected = bank.featureAnchors(source.lines)
+    let batch = try engine.variations(of: source.id, count: 6, after: start, killed: [])
+    #expect(batch.members.count == 6)
+    #expect(Set(batch.members.map(\.lines)).count == 6)
+    #expect(batch.members.contains { $0.metrics.ink > source.metrics.ink })
+    #expect(batch.members.contains { $0.metrics.ink < source.metrics.ink })
+    for member in batch.members {
+      #expect(member.parents == [source.id])
+      let change = abs(member.metrics.ink / source.metrics.ink - 1)
+      #expect(member.inkDistance(to: source) > 0.08 || change > 0.08)
+      #expect(original.intersection(member.lines).count * 5 >= original.count * 4)
+      #expect(protected.isSubset(of: member.lines))
+      #expect((0.80...1.25).contains(member.metrics.ink / source.metrics.ink))
+    }
+  }
+
   @Test("Confirming survivors records scoped votes without enabling a new fit")
   @MainActor func panels() async throws {
     let root = DrawingEditFixture.root()

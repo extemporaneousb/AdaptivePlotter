@@ -69,6 +69,25 @@ struct PopulationSheet: Sendable {
 package final class PopulationWorkspace {
   package var options = PortraitAuthoringRenderer.analysisOptions
   package var study = PopulationStudy.styles
+  var drawingCount = PopulationStudy.panelSize
+  var customStudy: PopulationStudy?
+  private(set) var editingCrop = false
+
+  func editCrop() {
+    guard let sheet, working == nil else { return }
+    stopClock()
+    options = sheet.record.summary.options
+    editingCrop = true
+    customStudy = nil
+  }
+
+  func returnToDrawings() {
+    guard let sheet, editingCrop else { return }
+    options = sheet.record.summary.options
+    editingCrop = false
+    customStudy = nil
+  }
+
   package var fixedRounds = 0
   var ranking: PopulationRanking?
   var rankingIssue: String?
@@ -147,6 +166,8 @@ package final class PopulationWorkspace {
     endRanking()
     stopClock()
     openRevision &+= 1
+    editingCrop = false
+    customStudy = nil
     sheet = nil
     review = nil
     gallery = PopulationGallery()
@@ -162,6 +183,8 @@ package final class PopulationWorkspace {
     } else if continuing, previousRanking != nil, next.fallback == nil {
       endRanking("Policy expired. Fit again before using local ranking.")
     }
+    editingCrop = false
+    customStudy = nil
     sheet = next
     sheet?.nextRanking = nil
     review = next.record.review
@@ -195,8 +218,25 @@ extension PortraitAuthoringModel {
     await generatePopulation(evolving: false, seed: seed, clockID: nil, automatic: false, retained: sheet.record)
   }
 
+  func drawStyles(seed: UInt64 = .random(in: 1...UInt64.max)) async {
+    let avoid = population.current.flatMap { prior -> [[Int]]? in
+      guard prior.summary.options == population.options, prior.search.study == .audition else { return nil }
+      return prior.search.members.map(\.lines)
+    } ?? []
+    await generatePopulation(evolving: false, seed: seed, clockID: nil, automatic: false, retained: nil,
+      request: .styles(count: population.drawingCount, avoiding: avoid))
+  }
+
+  func drawVariations(of source: UUID, seed: UInt64 = .random(in: 1...UInt64.max)) async {
+    guard !population.editingCrop, let current = population.current,
+      current.summary.photo == currentPhotoRef, !current.review.killed.contains(source),
+      current.search.population.contains(where: { $0.id == source }) else { return }
+    await generatePopulation(evolving: true, seed: seed, clockID: nil, automatic: false, retained: nil,
+      request: .variations(count: population.drawingCount, source: source))
+  }
+
   private func generatePopulation(evolving: Bool, seed: UInt64, clockID: UUID?, automatic: Bool,
-    retained: PopulationRecord?
+    retained: PopulationRecord?, request: StudioDrawingSet? = nil
   ) async {
     guard !Task.isCancelled, acceptsChanges, !isBusy, !needsRecovery,
       let photo = currentPhotoRef, let data = sourceData, let store = populationStore else { return }
@@ -210,20 +250,24 @@ extension PortraitAuthoringModel {
     } else if automatic || population.playing { return }
     if evolving && (parent == nil || population.isReviewOnly || population.fitting != nil) { return }
     let width = strokeStyle.nominalLineWidth
-    let options = retained?.summary.options ?? population.options, study = retained?.search.study ?? population.study
-    let rounds = population.fixedRounds
-    let ranking = evolving ? population.ranking : nil
+    let options = retained?.summary.options ?? population.options
+    let study: PopulationStudy
+    if case .styles = request { study = .audition }
+    else { study = retained?.search.study ?? population.study }
+    let rounds = request == nil ? population.fixedRounds : 0
+    let ranking = evolving && request == nil ? population.ranking : nil
     let visible = population.gallery.panel.map(\.id)
     let worker = population.worker
     let roundID = UUID(), corpusStatus = corpusCaptureStatus
     let corpusAdmission = store.library.corpusAdmissionSnapshot()
-    await runPopulation(photo: photo, clockID: clockID, followingBirth: evolving, publishing: true, status: evolving ? "Breeding a drawing…" : "Preparing the shared line pool…") {
+    await runPopulation(photo: photo, clockID: clockID, followingBirth: evolving && request == nil, publishing: true,
+      status: evolving ? "Drawing variations…" : "Drawing different styles…") {
       let corpus = study == .models && parent == nil
         ? await PortraitCorpusCapture.begin(store.library, id: roundID, source: photo, status: corpusStatus, admission: corpusAdmission) : nil
       try Task.checkCancellation()
       return try await worker.population(photo: photo, data: data, options: options, study: study,
         rounds: rounds, parent: parent, store: store, seed: seed, width: width, automatic: automatic,
-        visibleIDs: visible, retainedCrop: retained?.pool.raster, id: roundID, corpus: corpus, ranking: ranking)
+        visibleIDs: visible, retainedCrop: retained?.pool.raster, id: roundID, corpus: corpus, ranking: ranking, request: request)
     }
   }
 
@@ -249,7 +293,7 @@ extension PortraitAuthoringModel {
     }
     guard currentPhotoRef == photo, !Task.isCancelled else { return false }
     let worker = population.worker
-    let published = await runPopulation(photo: photo, status: "Opening generation…") {
+    let published = await runPopulation(photo: photo, status: "Opening drawings…") {
       try await worker.restore(summary, store: store)
     }
     return published && currentPhotoRef == photo && population.selectedID == id && error == nil && !Task.isCancelled

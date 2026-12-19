@@ -185,11 +185,11 @@ struct PortraitStudioWorkspaceLayoutTests {
     let normalized = (rendered + nativeLabels).map(normalize)
     let diagnostic = "stage=\(name) size=\(size) native=\(nativeLabels) rendered=\(rendered)"
     print("STUDIO_AUTHORING_HOSTED_LAYOUT \(diagnostic)")
-    for obsolete in ["Flow archive", "Train A/B", "Adaptive", "Earlier sets", "Hierarchy", "Prune", "Rank", "Flow training", "Compare this set",
+    for obsolete in ["Generate population", "Start a population", "Kill", "Evolve", "Try local ranking", "Step", "Flow archive", "Train A/B", "Adaptive", "Earlier sets", "Hierarchy", "Prune", "Rank", "Flow training", "Compare this set",
       "Finish pruning", "Fit portfolio", "Rank by artistic preference"] {
       #expect(!normalized.contains(normalize(obsolete)), "Obsolete control '\(obsolete)' is still visible. \(diagnostic)")
     }
-    for label in ["Photos & Drawings", "Group by date"] + coreLabels(framing: framing, scoring: scoring) {
+    for label in ["Photos & Drawings", "Group by date"] + coreLabels(framing: framing) {
       #expect(normalized.contains { $0.contains(normalize(label)) }, "Core action '\(label)' is not visibly rendered: \(diagnostic)")
     }
 
@@ -228,10 +228,10 @@ struct PortraitStudioWorkspaceLayoutTests {
     #expect(!views.contains { $0 is PortraitLineEditorNSView }, "Only an explicit Edit should mount the editor.")
   }
 
-  private func coreLabels(framing: Bool, scoring: String) -> [String] {
+  private func coreLabels(framing: Bool) -> [String] {
     return framing
-      ? ["Whole photo", "Previous", "Draw background", "Start a population", "Mark styles"]
-      : ["Mark styles", "Compare A/B", "Kill", "Save", "Step", "Evolve", scoring, "Try local ranking"]
+      ? ["Whole photo", "Previous", "Draw background", "Choose crop", "Draw 6 drawings"]
+      : ["Choose a drawing", "Explore styles", "Review tools", "History"]
   }
   private func normalize(_ value: String) -> String {
     value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()

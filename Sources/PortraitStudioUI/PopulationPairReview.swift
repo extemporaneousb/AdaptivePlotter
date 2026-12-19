@@ -109,9 +109,9 @@ struct PopulationPairReview: View {
         ContentUnavailableView {
           Label("No new pair available", systemImage: "rectangle.split.2x1")
         } description: {
-          Text("Generate a new drawing to include another survivor.")
+          Text("Draw another option to compare.")
         } actions: {
-          Button("Breed another drawing", systemImage: "plus") { model.startEvolution(singleStep: true) }
+          Button("Draw another", systemImage: "plus") { model.startEvolution(singleStep: true) }
         }
       }
       if !fixed { controls }
@@ -140,16 +140,16 @@ struct PopulationPairReview: View {
       Picker("Time per pair", selection: $session.seconds) {
         ForEach([10, 20, 30], id: \.self) { seconds in Text("\(seconds)s").tag(seconds) }
       }.pickerStyle(.segmented).labelsHidden().fixedSize()
-      Text(session.held ? "Held" : model.population.playing ? "Breeding…" : countdown == nil ? "Paused" : "Next in \(session.remaining)s")
+      Text(session.held ? "Held" : model.population.playing ? "Drawing…" : countdown == nil ? "Paused" : "Next in \(session.remaining)s")
         .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
       Spacer(minLength: 0)
       let state = model.population
-      Text(state.runStep >= state.runLimit ? "Limit reached" : "Births \(state.runStep) / \(state.runLimit)")
+      Text(state.runStep >= state.runLimit ? "Limit reached" : "Drawings \(state.runStep) / \(state.runLimit)")
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-        .help("Births in this run. At the limit, questions continue without automatic births.")
-      Toggle("Evolve on timeout", isOn: $session.evolve)
+        .help("Drawings in this run. At the limit, questions continue without automatic births.")
+      Toggle("Draw on timeout", isOn: $session.evolve)
         .accessibilityIdentifier("population.evolveOnTimeout")
-        .help("Breed one drawing on each timeout for up to \(model.population.runLimit) steps. Silence never counts as a vote.")
+        .help("Add one drawing on each timeout for up to \(model.population.runLimit) steps. Silence never counts as a vote.")
         .onChange(of: state.runStep) { _, step in
           if step >= state.runLimit { session.evolve = false }
         }

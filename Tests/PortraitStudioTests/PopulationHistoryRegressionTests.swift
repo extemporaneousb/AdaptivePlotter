@@ -197,7 +197,7 @@ struct PopulationHistoryRegressionTests {
     #expect(model.error == nil)
     #expect(try await store.populationHistory(for: photo).summaries.count == 2)
     #expect(await model.savePopulationMember(visible.id) == nil)
-    #expect(model.error?.contains("Regenerate from this crop") == true)
+    #expect(model.error?.contains("Draw again from this crop") == true)
     #expect(!model.needsRecovery)
     #expect(try await store.library.drawings(in: .photo(photo)).entries.isEmpty)
 

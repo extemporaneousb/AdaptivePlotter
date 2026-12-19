@@ -21,12 +21,14 @@ package enum PortraitStudioDestination: String, CaseIterable, Sendable {
 package struct PortraitStudioHeader: View {
   @Binding package var destination: PortraitStudioDestination
   package let canSend: Bool
+  let showSend: Bool
   package var sendReason: String?
   private let tools: StudioDrawingTools?
   package let send: () -> Void
   package init(destination: Binding<PortraitStudioDestination>, canSend: Bool, sendReason: String? = nil,
-    tools: StudioDrawingTools? = nil, send: @escaping () -> Void) {
+    tools: StudioDrawingTools? = nil, showSend: Bool = true, send: @escaping () -> Void) {
     self.tools = tools
+    self.showSend = showSend
     _destination = destination; self.canSend = canSend; self.sendReason = sendReason; self.send = send
   }
   package var body: some View {
@@ -46,42 +48,59 @@ package struct PortraitStudioHeader: View {
           .accessibilityAddTraits(destination == item ? .isSelected : [])
       }
       Spacer(minLength: 12)
-      if destination == .drawing { tools }
-      Button("Send to Plotter", systemImage: "paperplane") { if canSend { send() } }
-        .disabled(!canSend)
-        .help(sendReason ?? "Open this exact drawing as a preview in Plotter.")
-        .accessibilityIdentifier("portraitStudio.send")
+      if destination == .drawing { tools.fixedSize() }
+      if showSend {
+        Button("Send to Plotter", systemImage: "paperplane") { if canSend { send() } }
+          .disabled(!canSend)
+          .help(sendReason ?? "Open this exact drawing as a preview in Plotter.")
+          .accessibilityIdentifier("portraitStudio.send")
+      }
     }.padding(12)
   }
 }
 
 package struct PortraitStudioFileActions {
   let openArchive: (() -> Void)?
+  let reviewPrivacy: (() -> Void)?
   package var canImport: Bool
   package var canExport: Bool
   package var importPhotos: (Bool) -> Void
   package var export: () -> Void
-  package init(canImport: Bool, canExport: Bool, openArchive: (() -> Void)? = nil, importPhotos: @escaping (Bool) -> Void, export: @escaping () -> Void) {
+  package init(canImport: Bool, canExport: Bool, openArchive: (() -> Void)? = nil,
+    reviewPrivacy: (() -> Void)? = nil, importPhotos: @escaping (Bool) -> Void, export: @escaping () -> Void) {
     self.openArchive = openArchive
+    self.reviewPrivacy = reviewPrivacy
     self.canImport = canImport; self.canExport = canExport; self.importPhotos = importPhotos; self.export = export
   }
 }
 private struct PortraitStudioFileActionsKey: FocusedValueKey { typealias Value = PortraitStudioFileActions }
+private struct NewStrokeDrawingKey: FocusedValueKey { typealias Value = () -> Void }
 extension FocusedValues {
+  var newStrokeDrawing: (() -> Void)? {
+    get { self[NewStrokeDrawingKey.self] }
+    set { self[NewStrokeDrawingKey.self] = newValue }
+  }
   package var portraitStudioFileActions: PortraitStudioFileActions? {
     get { self[PortraitStudioFileActionsKey.self] }
     set { self[PortraitStudioFileActionsKey.self] = newValue }
   }
 }
 package struct PortraitStudioFileCommands: Commands {
+  @FocusedValue(\.newStrokeDrawing) private var newStrokeDrawing
   @FocusedValue(\.portraitStudioFileActions) private var actions
   package init() {}
   package var body: some Commands {
+    CommandGroup(after: .appSettings) {
+      Button("Data & Privacy…") { actions?.reviewPrivacy?() }
+        .disabled(actions?.reviewPrivacy == nil)
+    }
     CommandGroup(after: .newItem) {
       Button("Import Photo…") { actions?.importPhotos(false) }.keyboardShortcut("i", modifiers: .command)
         .disabled(actions?.canImport != true)
       Button("Import Photo Set…") { actions?.importPhotos(true) }.keyboardShortcut("i", modifiers: [.command, .shift])
         .disabled(actions?.canImport != true)
+      Button("New Drawing from Stroke Text…") { newStrokeDrawing?() }
+        .disabled(newStrokeDrawing == nil || actions?.canImport != true)
       Button("Flow archive…") { actions?.openArchive?() }
         .disabled(actions?.openArchive == nil || actions?.canImport != true)
       Divider()

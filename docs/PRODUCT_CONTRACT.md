@@ -1839,15 +1839,18 @@ native tick marks or planning every pointer movement.
 ### Independent Portrait Studio and immutable exchange
 
 Portrait Studio owns photo browsing and population authoring. Its destinations
-are **Photo Booth**, **Photos** and **Drawing**, with one **Send to Plotter**
-action. Imported and captured photos share the same framing and population
+are **Photo Booth**, **Photos** and **Drawing**. **Send to Plotter** appears
+for a selected saved drawing. Imported and captured photos share the same framing and population
 workflow. Selecting an original in Drawing exposes crop controls, previous crops
 and background selection directly. A single pool of ordered, source-derived
 paths supports population artists, controlled comparisons and descendants.
 Existing drawings and judgments retain their original evidence. The sidebar
 counts saved Drawing revisions under the exact photo. Day disclosure is
-independent of photo selection. Evolution history lists resumable sessions.
-Automatic evolution can persist history but never creates a saved Drawing.
+independent of photo selection. **History** lists resumable sessions.
+The default action explores varied styles on the selected crop. **More like this**
+uses only the chosen drawing as the parent and structural baseline for a new
+set. Opening the crop and returning restores the selection and prior settings.
+Choosing a card, exploring and requesting variations create no votes or saved Drawings.
 Only an explicit member save does so. The Flow archive offers individual
 recovery of older candidates through the shared Drawing editor.
 
@@ -1856,7 +1859,7 @@ a retained variant. Previewing a draft makes no remote request and publishes
 no Drawing or photo variant. Each submission needs explicit approval. Saving a
 result from a new crop retains the exact input and Drawing together.
 
-Studio's Drawing Library also accepts source-free Stroke text. **Author Stroke**
+Studio's Drawing Library also accepts source-free Stroke text. **New Drawing from Stroke Text…**
 opens a draft in which the user can type, paste, or open a `.stroke` file.
 **Check and Save** compiles the draft and retains an ordinary immutable
 revision with the exact accepted source bytes. **Retry Save** repeats a
@@ -1896,7 +1899,7 @@ drawings in the same verified context. A correction supersedes the effective
 answer, Clear retracts it and Skip leaves prior answers intact. Private
 retention is optional. Erasing it cannot rewrite ordinary decisions.
 
-Kill and Undo govern the live roster. Every birth must satisfy the same
+**Remove** and **Restore** govern the live roster. Every birth must satisfy the same
 geometry and diversity checks. Unscored and fixed ranking remain available.
 A local fit requires an explicit request, replayable operator decisions and a
 matching crop. It can affect future births only. Changing or invalid evidence

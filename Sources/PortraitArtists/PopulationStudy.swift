@@ -19,7 +19,7 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
   package var question: String {
     switch self {
     case .styles: "Which marks carry the likeness?"
-    case .audition: "Kill weak drawings, then keep the panel or compare pairs before evolving."
+    case .audition: "Pick a drawing to see close variations."
     case .flowVariants: "Compare structural Flow, alternate tracing, feature accents and independent scene detail."
     case .linework: "Compare softer bends, sharper corners, shifted lines and supported joins with the original strokes."
     case .models: "Compare local SwiftSketch curves with observed outlines, structural Flow and combined drawings. First inference can take minutes."
@@ -31,7 +31,7 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
 
   package var setupDescription: String {
     if self == .audition {
-      return "Start with different line styles and levels of detail. Kill weak drawings, keep the rest or pick favorites in Compare A/B. Start evolution when ready."
+      return "Start with different line styles and levels of detail."
     }
     if paired { return "\(question) Requires a visible face." }
     guard self == .styles else { return question }

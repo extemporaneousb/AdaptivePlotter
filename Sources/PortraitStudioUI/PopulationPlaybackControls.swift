@@ -16,17 +16,17 @@ struct PopulationPlaybackControls: View {
       HStack(spacing: 10) {
         if survivors == 0 {
           if !workspace.isReviewOnly {
-            Label(model.isBusy ? "All killed · migrating" : "All killed · migration due", systemImage: "arrow.triangle.branch")
+            Label(model.isBusy ? "Finding another drawing…" : "No drawings remain", systemImage: "arrow.triangle.branch")
           }
         } else {
-          Text("Showing \(gallery.panel.count) of \(survivors) \(survivors == 1 ? "survivor" : "survivors")")
+          Text("Showing \(gallery.panel.count) of \(survivors) \(survivors == 1 ? "drawing" : "drawings")")
             .monospacedDigit()
           if workspace.sheet?.record.search.lineage?.migrated == true { Text("Migrated") }
         }
         Spacer()
         if !gallery.more.isEmpty {
-          Button("Resample", systemImage: "shuffle") { workspace.resample() }
-            .help("Rotate other survivors into view without breeding or voting.")
+          Button("Shuffle", systemImage: "shuffle") { workspace.resample() }
+            .help("Show other drawings without voting.")
             .accessibilityIdentifier("population.resample")
           Button("More drawings (\(gallery.more.count))", systemImage: "square.stack") { browse(false) }
             .accessibilityIdentifier("population.reserve")
@@ -46,7 +46,7 @@ struct PopulationPlaybackControls: View {
               let admission = model.populationStore?.library.corpusAdmissionSnapshot()
               Task { await model.keepAudition(accepted, admission: admission) }
             }.disabled(model.isBusy || workspace.playing || accepted.isEmpty)
-              .help("Keep only unjudged cards and advance. Existing A/B choices stand. No breeding.")
+              .help("Keep unjudged drawings. Existing comparisons stand.")
               .accessibilityIdentifier("population.keepPanel")
           }
           if model.isBusy && workspace.playing { ProgressView().controlSize(.small) }
@@ -70,20 +70,20 @@ struct PopulationPlaybackControls: View {
             .onChange(of: workspace.seconds) { _, delay in
               if delay == 0 { workspace.pause() }
             }
-          Button("Step", systemImage: "forward.frame.fill") { model.startEvolution(singleStep: true) }
+          Button("Add one", systemImage: "forward.frame.fill") { model.startEvolution(singleStep: true) }
             .disabled(model.isBusy || workspace.playing || workspace.fitting != nil).accessibilityIdentifier("population.step")
             .help("Replace exactly one drawing and remain paused.")
           Button {
             if workspace.playing { workspace.pause() }
             else { model.startEvolution() }
           } label: {
-            Label(workspace.playing ? "Pause" : workspace.canContinue ? "Resume" : "Evolve",
+            Label(workspace.playing ? "Pause" : workspace.canContinue ? "Resume" : "Play",
               systemImage: workspace.playing ? "pause.fill" : "play.fill").frame(width: 88)
-          }.buttonStyle(.borderedProminent).controlSize(.large)
+          }.buttonStyle(.bordered)
             .disabled(!workspace.playing && (model.isBusy || workspace.fitting != nil || workspace.seconds == 0))
             .accessibilityIdentifier(workspace.playing ? "population.pause" : "population.evolve")
             .help(workspace.seconds == 0 ? "Choose an interval to start playback, or use Step." :
-              "Breed one drawing per tick. This run pauses at step \(workspace.runLimit). Removing a drawing takes it out of the breeding pool.")
+              "Add a drawing at each interval, up to \(workspace.runLimit) times.")
         }
       }
     }

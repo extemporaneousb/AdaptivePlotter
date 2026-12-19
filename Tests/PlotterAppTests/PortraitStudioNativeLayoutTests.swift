@@ -114,7 +114,7 @@ struct PortraitStudioNativeLayoutTests {
             try captureOptionalSnapshots(host: host.view, width: Int(size.width), stage: name + "-scrolled")
             let observation = try renderedAuthoringLabels(host.view)
             let visible = observation.labels.map(normalizeAuthoringLabel)
-            let actions = ["Generate population", "Draw background"]
+            let actions = ["Draw 6 drawings", "Draw background"]
             for title in actions {
               #expect(visible.contains { $0.contains(normalizeAuthoringLabel(title)) },
                 "framing controls must remain reachable after scrolling at \(size): \(visible). OCR modes: \(observation.diagnostic)")
@@ -168,7 +168,7 @@ struct PortraitStudioNativeLayoutTests {
     let observation = try renderedAuthoringLabels(host)
     let labels = observation.labels.map(normalizeAuthoringLabel)
     let required = ["Photos & Drawings", "Group by date",
-      "Start a population", "Whole photo", "Previous", "Draw background"]
+      "Choose crop", "Whole photo", "Previous", "Draw background"]
     for obsolete in ["Flow archive", "Train A/B", "Adaptive", "Hierarchy", "Earlier sets", "Prune", "Rank", "Flow training", "Review earlier training",
       "Compare this set", "Rank by artistic preference", "Finish pruning", "Fit portfolio"] {
       #expect(!labels.contains(normalizeAuthoringLabel(obsolete)), "Obsolete action '\(obsolete)' visible at \(size).")
@@ -260,7 +260,7 @@ struct PortraitStudioNativeLayoutTests {
       let request = VNRecognizeTextRequest(); request.recognitionLevel = level
       request.recognitionLanguages = ["en-US"]; request.minimumTextHeight = 0.005
       request.usesLanguageCorrection = true
-      request.customWords = ["Generate population", "Draw background", "Group by date"]
+      request.customWords = ["Draw 6 drawings", "Draw background", "Group by date"]
       try VNImageRequestHandler(cgImage: image).perform([request])
       let candidates = (request.results ?? []).flatMap { $0.topCandidates(5).map(\.string) }
       labels += candidates
