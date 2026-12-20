@@ -2709,7 +2709,7 @@ Reading availability never loads an image, runs a worker or submits a request.
 | Operation | Admission and dependencies |
 | --- | --- |
 | Author Stroke | Exact local UTF-8, explicit blank field, parser and compiler diagnostics |
-| Prompt Codex | Approved blank or verified crop, bounded response, explicit approval on each correction |
+| Prompt Agent | DrawingModelProvider accepts the approved instructions and optional prepared crop. Codex discovers model and reasoning options offline and pins both for each separately approved correction. |
 | Native Flow | Prepared crop for comparison, exact retained recipe and verified ancestry for redraw |
 | Generate population | Study and checked mark bank, ordered selection and stable saved stroke mapping |
 

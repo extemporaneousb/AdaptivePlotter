@@ -8,22 +8,27 @@ protocol CodexProtocolIO {
   func receive(deadline: ContinuousClock.Instant, cancellation: CodexCancellation) throws -> Data
 }
 
-/// The local CLI catalog for this one model. The backend slug and supported
-/// reasoning/inputs match the signed bundle. Execution and host-side tool
-/// metadata are disabled, and the protocol uses ordinary Responses.
+/// Discover the signed CLI's built-in catalog offline. Only the approved
+/// model and effort enter a separate, tool-free drawing session.
 enum CodexArtistProtocol {
-  static let configuredModel = "gpt-6.2-astra"
-  static let configuredEffort: CodexModelIdentity.Effort = .high
+  static let defaultModel = "gpt-6.2-astra"
+  static let defaultEffort: CodexModelIdentity.Effort = .high
 
-  static let modelCatalog = #"""
+  static func validModelID(_ id: String) -> Bool {
+    !id.isEmpty && id.utf8.count <= 96 && id.utf8.allSatisfy {
+      (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)
+    }
+  }
+
+  static func modelCatalog(_ identity: CodexModelIdentity) throws -> String {
+    guard validModelID(identity.model), let effort = identity.effort else { throw CodexModelError.unexpectedModel }
+    return #"""
     {"models":[{
-      "slug":"gpt-6.2-astra",
-      "display_name":"GPT-6.2-Astra",
+      "slug":"\#(identity.model)",
+      "display_name":"\#(identity.model)",
       "description":"Studio bounded Stroke profile",
-      "default_reasoning_level":"low",
-      "supported_reasoning_levels":[{"effort":"low","description":"Low"},{"effort":"medium","description":"Medium"},
-        {"effort":"high","description":"High"},{"effort":"xhigh","description":"Extra high"},
-        {"effort":"max","description":"Maximum"},{"effort":"ultra","description":"Ultra"}],
+      "default_reasoning_level":"\#(effort.rawValue)",
+      "supported_reasoning_levels":[{"effort":"\#(effort.rawValue)","description":"Selected reasoning"}],
       "shell_type":"disabled","visibility":"list","supported_in_api":true,"priority":2,
       "additional_speed_tiers":["fast"],"service_tiers":[{"id":"priority","name":"Fast","description":"2x speed, increased usage"}],
       "base_instructions":"Process only the Studio submission. Return the requested output.",
@@ -38,6 +43,7 @@ enum CodexArtistProtocol {
       "node_repl_auto_review_required":true,"node_repl_disabled":true
     }]}
     """#
+  }
 
   private static let developer = "Return exactly the requested output structure for this Studio submission."
   private static let base = "Process only the Studio submission. Return the requested output."
@@ -108,19 +114,19 @@ enum CodexArtistProtocol {
   struct Configuration {
     let cwd: String
     let home: String
-    let catalogPath: String
+    let catalogPath: String?
     let authStore: String
     let providerOverride: String?
     let disabledFeatures: [String]
 
     /// Compare only the profile values Studio controls. Diagnostics never
     /// include the returned configuration or any account details.
-    func validate(_ packet: Packet, model: String) throws {
+    func validate(_ packet: Packet, model: String, effort: CodexModelIdentity.Effort) throws {
       guard let config = packet["config"] as? Packet,
         config["model_provider"] as? String == "openai", config["model"] as? String == model,
         config["chatgpt_base_url"] as? String == "https://chatgpt.com/backend-api/",
         config["openai_base_url"] as? String == providerOverride,
-        config["model_reasoning_effort"] as? String == configuredEffort.rawValue,
+        config["model_reasoning_effort"] as? String == effort.rawValue,
         config["model_catalog_json"] as? String == catalogPath,
         config["cli_auth_credentials_store"] as? String == authStore,
         config["approval_policy"] as? String == "never", config["sandbox_mode"] as? String == "read-only",
@@ -139,10 +145,21 @@ enum CodexArtistProtocol {
     }
   }
 
-  static func exchange(_ input: Input, client: any CodexProtocolIO, identity: CodexModelIdentity,
+  enum Operation: Sendable {
+    case listModels
+    case submit(Input)
+  }
+
+  enum Result: Sendable {
+    case models([DrawingModelOption])
+    case response(CodexModelResponse)
+  }
+
+  static func exchange(_ operation: Operation, client: any CodexProtocolIO, identity: CodexModelIdentity,
     configuration: Configuration, deadline: ContinuousClock.Instant,
     cancellation: CodexCancellation, attest: () throws -> Void,
-    report: (String) -> Void = { _ in }) throws -> (bytes: Data, cliVersion: String) {
+    report: (String) -> Void = { _ in }) throws -> Result {
+    guard validModelID(identity.model), let effort = identity.effort else { throw CodexModelError.unexpectedModel }
     let cwd = configuration.cwd
     func send(_ method: String, id: Int? = nil, parameters: Packet) throws {
       var packet: Packet = ["method": method, "params": parameters]
@@ -167,7 +184,7 @@ enum CodexArtistProtocol {
           return result
         }
         do {
-          try validateSetupNotification(packet, awaitingTurnFor: threadID, cwd: cwd, model: identity.model,
+          try validateSetupNotification(packet, awaitingTurnFor: threadID, cwd: cwd, model: identity.model, effort: effort,
             usingExistingLogin: configuration.authStore == "file")
         } catch CodexModelError.disallowedActivity {
           report(rejectedEventCategory(packet))
@@ -193,8 +210,35 @@ enum CodexArtistProtocol {
     try attest()
     try send("initialized", parameters: [:])
     try send("config/read", id: 5, parameters: ["cwd": cwd, "includeLayers": false])
-    try configuration.validate(reply(5), model: identity.model)
+    try configuration.validate(reply(5), model: identity.model, effort: effort)
     report("Signed process and isolated configuration verified")
+    let input: Input
+    switch operation {
+    case .listModels:
+      guard configuration.catalogPath == nil, configuration.authStore == "ephemeral",
+        configuration.providerOverride == nil else { throw CodexModelError.unsupportedIsolation }
+      var models = [DrawingModelOption]()
+      var cursors = Set<String>()
+      var params: Packet = ["limit": 50, "includeHidden": false]
+      for id in 6...13 {
+        try send("model/list", id: id, parameters: params)
+        let page = try reply(id)
+        guard let rows = page["data"] as? [Packet], rows.count <= 50 else { throw CodexModelError.malformedResponse }
+        models += rows.compactMap(modelOption)
+        if page["nextCursor"] == nil || page["nextCursor"] is NSNull {
+          guard !models.isEmpty else { throw CodexModelError.noModels }
+          guard Set(models.map(\.id)).count == models.count else { throw CodexModelError.malformedResponse }
+          return .models(models)
+        }
+        guard let cursor = page["nextCursor"] as? String, !cursor.isEmpty, cursor.utf8.count <= 1024,
+          cursors.insert(cursor).inserted else { throw CodexModelError.malformedResponse }
+        params["cursor"] = cursor
+      }
+      throw CodexModelError.outputLimit
+    case .submit(let prepared):
+      guard configuration.catalogPath != nil else { throw CodexModelError.unsupportedIsolation }
+      input = prepared
+    }
     if configuration.authStore == "file" {
       try send("account/read", id: 4, parameters: ["refreshToken": false])
       let account = try reply(4)
@@ -210,7 +254,7 @@ enum CodexArtistProtocol {
     let started = try reply(2)
     guard started["model"] as? String == identity.model,
       started["modelProvider"] as? String == "openai",
-      started["reasoningEffort"] as? String == configuredEffort.rawValue else { throw CodexModelError.unexpectedModel }
+      started["reasoningEffort"] as? String == effort.rawValue else { throw CodexModelError.unexpectedModel }
     guard started["cwd"] as? String == cwd, started["approvalPolicy"] as? String == "never",
       (started["runtimeWorkspaceRoots"] as? [String]) == [], (started["instructionSources"] as? [String]) == [],
       let sandbox = started["sandbox"] as? Packet, sandbox["type"] as? String == "readOnly",
@@ -222,17 +266,17 @@ enum CodexArtistProtocol {
     }
     report("Ephemeral thread verified")
     try send("turn/start", id: 3, parameters: ["threadId": threadID, "input": input.descriptionItems,
-      "model": identity.model, "effort": configuredEffort.rawValue, "environments": [], "additionalContext": [:],
+      "model": identity.model, "effort": effort.rawValue, "environments": [], "additionalContext": [:],
       "approvalPolicy": "never", "sandboxPolicy": ["type": "readOnly", "networkAccess": false],
       "collaborationMode": ["mode": "default", "settings": ["model": identity.model,
-        "reasoning_effort": configuredEffort.rawValue, "developer_instructions": developer]], "outputSchema": input.schema])
+        "reasoning_effort": effort.rawValue, "developer_instructions": developer]], "outputSchema": input.schema])
     report("Drawing turn submitted")
     let accepted = try reply(3, awaitingTurnFor: threadID)
     guard let turnID = (accepted["turn"] as? Packet)?["id"] as? String, UUID(uuidString: turnID) != nil else {
       throw CodexModelError.malformedResponse
     }
     report("Drawing turn accepted")
-    var state = Turn(threadID: threadID, turnID: turnID, cwd: cwd, model: identity.model,
+    var state = Turn(threadID: threadID, turnID: turnID, cwd: cwd, model: identity.model, effort: effort,
       usingExistingLogin: configuration.authStore == "file")
     while true {
       let packet = try next()
@@ -240,7 +284,7 @@ enum CodexArtistProtocol {
         if let text = try state.accept(packet) {
           let output = try input.output(text)
           report("Verified complete drawing response")
-          return (output, String(version))
+          return .response(.init(bytes: output, identity: identity, cliVersion: String(version)))
         }
       } catch CodexModelError.disallowedActivity {
         report(rejectedEventCategory(packet))
@@ -250,6 +294,19 @@ enum CodexArtistProtocol {
         throw CodexModelError.malformedResponse
       }
     }
+  }
+
+  static func modelOption(_ row: Packet) -> DrawingModelOption? {
+    guard row["hidden"] as? Bool == false,
+      let model = row["model"] as? String, validModelID(model),
+      let inputs = row["inputModalities"] as? [String], inputs.contains("text"), inputs.contains("image"),
+      let levels = row["supportedReasoningEfforts"] as? [Packet] else { return nil }
+    let efforts = levels.compactMap { ($0["reasoningEffort"] as? String).flatMap(CodexModelIdentity.Effort.init(rawValue:)) }
+    guard !efforts.isEmpty, Set(efforts).count == efforts.count else { return nil }
+    let suggested = (row["defaultReasoningEffort"] as? String).flatMap(CodexModelIdentity.Effort.init(rawValue:))
+    let title = (row["displayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return .init(id: model, title: title.isEmpty || title.utf8.count > 96 ? model : title,
+      efforts: efforts, defaultEffort: suggested)
   }
 
   /// Fixed labels only. Wire identifiers, content, errors, and account details
@@ -283,7 +340,7 @@ enum CodexArtistProtocol {
   }
 
   private static func validateSetupNotification(_ packet: Packet, awaitingTurnFor threadID: String?,
-    cwd: String, model: String, usingExistingLogin: Bool) throws {
+    cwd: String, model: String, effort: CodexModelIdentity.Effort, usingExistingLogin: Bool) throws {
     guard packet["id"] == nil, let method = packet["method"] as? String, let parameters = packet["params"] as? Packet else {
       throw CodexModelError.disallowedActivity
     }
@@ -300,7 +357,7 @@ enum CodexArtistProtocol {
       guard let threadID, parameters["threadId"] as? String == threadID else { throw CodexModelError.disallowedActivity }
     case "thread/settings/updated":
       guard let threadID, parameters["threadId"] as? String == threadID else { throw CodexModelError.disallowedActivity }
-      try validateThreadSettings(parameters, cwd: cwd, model: model)
+      try validateThreadSettings(parameters, cwd: cwd, model: model, effort: effort)
     case "model/rerouted": throw CodexModelError.unexpectedModel
     case "error": throw failure(parameters)
     default: throw CodexModelError.disallowedActivity
@@ -308,10 +365,10 @@ enum CodexArtistProtocol {
   }
 
 
-  private static func validateThreadSettings(_ parameters: Packet, cwd: String, model: String) throws {
+  private static func validateThreadSettings(_ parameters: Packet, cwd: String, model: String, effort: CodexModelIdentity.Effort) throws {
     guard let settings = parameters["threadSettings"] as? Packet else { throw CodexModelError.malformedResponse }
     guard settings["model"] as? String == model, settings["modelProvider"] as? String == "openai",
-      settings["effort"] as? String == configuredEffort.rawValue else { throw CodexModelError.unexpectedModel }
+      settings["effort"] as? String == effort.rawValue else { throw CodexModelError.unexpectedModel }
     guard settings["cwd"] as? String == cwd, (settings["environments"] as? [Packet])?.isEmpty == true,
       settings["approvalPolicy"] as? String == "never", settings["activePermissionProfile"] is NSNull,
       let sandbox = settings["sandboxPolicy"] as? Packet,
@@ -319,7 +376,7 @@ enum CodexArtistProtocol {
       settings["multiAgentMode"] as? String == "explicitRequestOnly",
       let collaboration = settings["collaborationMode"] as? Packet, collaboration["mode"] as? String == "default",
       let plan = collaboration["settings"] as? Packet,
-      plan["model"] as? String == model, plan["reasoning_effort"] as? String == configuredEffort.rawValue,
+      plan["model"] as? String == model, plan["reasoning_effort"] as? String == effort.rawValue,
       plan["developer_instructions"] as? String == developer else { throw CodexModelError.unsupportedIsolation }
   }
   private struct Turn {
@@ -327,16 +384,18 @@ enum CodexArtistProtocol {
     let turnID: String
     let cwd: String
     let model: String
+    let effort: CodexModelIdentity.Effort
     let usingExistingLogin: Bool
     private var message: String?
     private var rawAssistant: String?
     private var responseComplete = false
 
-    init(threadID: String, turnID: String, cwd: String, model: String, usingExistingLogin: Bool) {
+    init(threadID: String, turnID: String, cwd: String, model: String, effort: CodexModelIdentity.Effort, usingExistingLogin: Bool) {
       self.threadID = threadID
       self.turnID = turnID
       self.cwd = cwd
       self.model = model
+      self.effort = effort
       self.usingExistingLogin = usingExistingLogin
     }
 
@@ -359,7 +418,7 @@ enum CodexArtistProtocol {
           "item/reasoning/summaryPartAdded", "item/reasoning/textDelta":
         break
       case "thread/settings/updated":
-        try validateThreadSettings(parameters, cwd: cwd, model: model)
+        try validateThreadSettings(parameters, cwd: cwd, model: model, effort: effort)
       case "model/verification", "turn/moderationMetadata":
         // These are passive observations for this turn, never tool authorization.
         guard parameters["turnId"] as? String == turnID else { throw CodexModelError.disallowedActivity }

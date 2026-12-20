@@ -16,10 +16,11 @@ package enum CodexStrokeProfile {
     package let refusedDiagnostics: ExchangeDigest?
     package let preparedPNG: ExchangeDigest?
     package let targetObservation: ExchangeDigest?
+    package let reasoningEffort: String?
 
     package init(programID: ProgramID, field: Size2<FieldSpace>, style: StrokeStyle,
       correctionOf: UUID?, refusedRaw: ExchangeDigest?, refusedDiagnostics: ExchangeDigest?,
-      preparedPNG: ExchangeDigest?, targetObservation: ExchangeDigest?) {
+      preparedPNG: ExchangeDigest?, targetObservation: ExchangeDigest?, reasoningEffort: String? = nil) {
       self.programID = programID
       self.field = field
       self.style = style
@@ -28,6 +29,7 @@ package enum CodexStrokeProfile {
       self.refusedDiagnostics = refusedDiagnostics
       self.preparedPNG = preparedPNG
       self.targetObservation = targetObservation
+      self.reasoningEffort = reasoningEffort
     }
 
     package func parse(_ bytes: Data) throws -> StrokeDocument {

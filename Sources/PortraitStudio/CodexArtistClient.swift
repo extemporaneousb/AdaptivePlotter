@@ -8,10 +8,13 @@ import Security
 private let codexSignatureOffline = SecCSFlags(rawValue: 1 << 29)
 
 /// The standalone app alone can launch this fixed, signed Codex app-server.
-actor CodexArtistClient: CodexModelTransport {
+actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
+  nonisolated var catalog: (any DrawingModelCatalog)? { self }
+  nonisolated let providerName = "Codex"
+  private var discovered: (hash: String, models: [DrawingModelOption])?
   nonisolated let identity: CodexModelIdentity
-  private static let managedIdentity = CodexModelIdentity(model: CodexArtistProtocol.configuredModel,
-    revision: "studio-stroke-existing-cli-1", effort: CodexArtistProtocol.configuredEffort)
+  private static let managedIdentity = CodexModelIdentity(model: CodexArtistProtocol.defaultModel,
+    revision: "studio-stroke-existing-cli-1", effort: CodexArtistProtocol.defaultEffort)
   private let route: Route
   private let timeout: Duration
   private let report: @Sendable (String) -> Void
@@ -19,6 +22,7 @@ actor CodexArtistClient: CodexModelTransport {
 
   private enum Route: Sendable {
     case managed
+    case discovery
     #if DEBUG
     case loopback(UInt16)
     case offlineIdentity(URL)
@@ -35,10 +39,10 @@ actor CodexArtistClient: CodexModelTransport {
   #if DEBUG
   /// Exercise the exact native provider and RPC path through a private synthetic
   /// endpoint. The production initializer never accepts a provider override.
-  init(loopbackPort: UInt16, timeout: Duration = .seconds(12)) {
+  init(loopbackPort: UInt16, timeout: Duration = .seconds(25)) {
     report = { _ in }
-    identity = .init(model: CodexArtistProtocol.configuredModel, revision: "synthetic-loopback",
-      effort: CodexArtistProtocol.configuredEffort)
+    identity = .init(model: CodexArtistProtocol.defaultModel, revision: "synthetic-loopback",
+      effort: CodexArtistProtocol.defaultEffort)
     route = .loopback(loopbackPort)
     self.timeout = timeout
   }
@@ -47,26 +51,52 @@ actor CodexArtistClient: CodexModelTransport {
     report = { _ in }
     identity = Self.managedIdentity
     route = .offlineIdentity(offlineIdentityProbe)
-    timeout = .seconds(6)
+    timeout = .seconds(25)
   }
   #endif
 
+  /// Local, credential-free discovery. The drawing process never loads
+  /// provider instructions or tools from the general Codex catalog.
+  func availableModels() async throws -> [DrawingModelOption] {
+    try Task.checkCancellation()
+    if let discovered { return discovered.models }
+    let (result, hash) = try await run(.listModels, identity: identity, route: .discovery, timeout: .seconds(45))
+    guard case .models(let models) = result else { throw CodexModelError.noModels }
+    discovered = (hash, models)
+    return models
+  }
+
   func invoke(_ request: CodexModelRequest) async throws -> CodexModelResponse {
     try Task.checkCancellation()
+    let prepared = try CodexArtistProtocol.Input(request)
+    let choice = request.selection ?? identity
+    if let selection = request.selection {
+      guard selection.revision == identity.revision, let effort = selection.effort,
+        discovered?.models.contains(where: { $0.id == selection.model && $0.efforts.contains(effort) }) == true
+      else { throw CodexModelError.unexpectedModel }
+    }
+    let (result, _) = try await run(.submit(prepared), identity: choice, route: route, timeout: timeout,
+      expectedHash: discovered?.hash)
+    guard case .response(let response) = result else { throw CodexModelError.malformedResponse }
+    return response
+  }
+
+  private func run(_ operation: CodexArtistProtocol.Operation, identity: CodexModelIdentity,
+    route: Route, timeout: Duration, expectedHash: String? = nil) async throws -> (CodexArtistProtocol.Result, String) {
     guard !active else { throw CodexModelError.unavailable }
     active = true
     defer { active = false }
-
-    let identity = identity, route = route, report = report
+    let report = report
     let deadline = ContinuousClock.now.advanced(by: timeout)
     let cancellation = CodexCancellation()
     let work = Task.detached(priority: .userInitiated) {
       try cancellation.check(deadline: deadline)
-      let prepared = try CodexArtistProtocol.Input(request)
       let cli = try Self.verifyCLI()
+      if let expectedHash, expectedHash != cli.codeHash { throw CodexModelError.unsupportedCLI }
       try cancellation.check(deadline: deadline)
-      return try Self.perform(prepared, identity: identity, route: route, cli: cli, deadline: deadline,
+      let result = try Self.perform(operation, identity: identity, route: route, cli: cli, deadline: deadline,
         cancellation: cancellation, report: report)
+      return (result, cli.codeHash)
     }
     let output = try await withTaskCancellationHandler(operation: {
       try await work.value
@@ -162,9 +192,9 @@ actor CodexArtistClient: CodexModelTransport {
     }
   }
 
-  private static func perform(_ input: CodexArtistProtocol.Input, identity: CodexModelIdentity,
+  private static func perform(_ operation: CodexArtistProtocol.Operation, identity: CodexModelIdentity,
     route: Route, cli: Installation, deadline: ContinuousClock.Instant, cancellation: CodexCancellation,
-    report: (String) -> Void) throws -> CodexModelResponse {
+    report: (String) -> Void) throws -> CodexArtistProtocol.Result {
     let files = FileManager.default
     var name = Array("/private/tmp/portrait-studio-codex.XXXXXX".utf8CString)
     guard let scratchPath = name.withUnsafeMutableBufferPointer({ buffer in
@@ -179,12 +209,27 @@ actor CodexArtistClient: CodexModelTransport {
     for path in [home, cwd, cliState, isolatedCodexHome] {
       try files.createDirectory(at: path, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }
-    let catalog = scratch.appendingPathComponent("catalog.json")
-    try Data(CodexArtistProtocol.modelCatalog.utf8).write(to: catalog, options: [.withoutOverwriting])
+    guard CodexArtistProtocol.validModelID(identity.model), let effort = identity.effort else {
+      throw CodexModelError.unexpectedModel
+    }
+    let catalog: URL?
+    switch (route, operation) {
+    case (.discovery, .listModels): catalog = nil
+    case (.discovery, _), (_, .listModels): throw CodexModelError.unsupportedIsolation
+    case (_, .submit):
+      let file = scratch.appendingPathComponent("catalog.json")
+      try Data(CodexArtistProtocol.modelCatalog(identity).utf8).write(to: file, options: [.withoutOverwriting])
+      catalog = file
+    }
     let providerOverride: String?, network: String?, authStore: String
     let codexHome = isolatedCodexHome
     let credential: URL?
     switch route {
+    case .discovery:
+      credential = nil
+      providerOverride = nil
+      network = nil
+      authStore = "ephemeral"
     case .managed:
       let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
       guard home.path.hasPrefix("/Users/") else { throw CodexModelError.unsupportedIsolation }
@@ -254,17 +299,18 @@ actor CodexArtistClient: CodexModelTransport {
       profile += "\n" + #"(deny network-outbound (remote tcp "localhost:443"))"#
     }
     let providerConfig = providerOverride.map { #"openai_base_url="\#($0)""# } ?? ""
+    let catalogConfig = catalog.map { #"model_catalog_json="\#($0.path)""# } ?? ""
     let featureConfig = Self.disabledFeatures.map { "\($0)=false" }.joined(separator: "\n")
     let settings = """
       model_provider="openai"
       model="\(identity.model)"
-      model_reasoning_effort="\(CodexArtistProtocol.configuredEffort.rawValue)"
+      model_reasoning_effort="\(effort.rawValue)"
       approval_policy="never"
       sandbox_mode="read-only"
       chatgpt_base_url="https://chatgpt.com/backend-api/"
       \(providerConfig)
       cli_auth_credentials_store="\(authStore)"
-      model_catalog_json="\(catalog.path)"
+      \(catalogConfig)
       sqlite_home="\(cliState.path)"
       log_dir="\(cliState.path)"
       web_search="disabled"
@@ -304,11 +350,10 @@ actor CodexArtistClient: CodexModelTransport {
     let child = try CodexAppServer(argv: argv, environment: environment, cwd: cwd.path)
     defer { child.stop() }
     let configuration = CodexArtistProtocol.Configuration(cwd: cwd.path, home: codexHome.path,
-      catalogPath: catalog.path, authStore: authStore, providerOverride: providerOverride,
+      catalogPath: catalog?.path, authStore: authStore, providerOverride: providerOverride,
       disabledFeatures: Self.disabledFeatures)
-    let result = try CodexArtistProtocol.exchange(input, client: child, identity: identity, configuration: configuration,
+    return try CodexArtistProtocol.exchange(operation, client: child, identity: identity, configuration: configuration,
       deadline: deadline, cancellation: cancellation, attest: { try child.verifyRunningIdentity(codeHash: cli.codeHash) }, report: report)
-    return CodexModelResponse(bytes: result.bytes, identity: identity, cliVersion: result.cliVersion)
   }
 
   private static let disabledFeatures = [

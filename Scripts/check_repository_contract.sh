@@ -43,15 +43,15 @@ if [ -f "$approved_artist_client" ]; then
     fi
 fi
 
-# The standalone Studio client has one reviewed signed app-server launch.
+# One signed app-server launch path serves offline discovery and approved submissions.
 # Bind the driver, protocol, and shared input limit to independently reviewed source.
 # Do not refresh fingerprints automatically when the checks fail.
 if [ -f "$approved_codex_client" ]; then
     # Standalone installer or bundled CLI. Both require verified paths,
     # OpenAI signatures, reviewed refresh behavior and live PID attestation.
-    reviewed_codex_sha256='36a8afeed9910b7d6159c6ae3ae409cad306a1e31fade211766a470d4f6cb002'
-    reviewed_codex_protocol_sha256='8db9b78e65fc3f19558d7ffad88496049db65ae7458c59daebbcd069af4c901e'
-    reviewed_codex_transport_sha256='53c50d2d90d785af6b893d5f48a038a890c3dd73c2b75a67589414cf82652c82'
+    reviewed_codex_sha256='55015d9553094b93542dab39a949d6e3190ba0bc460bdc289e1172b291f692c4'
+    reviewed_codex_protocol_sha256='fe511cc0cb50a0a5427fba4738a587513a8791a28478245eac41ca46c485fde1'
+    reviewed_codex_transport_sha256='33b693cb6307b1e7bfa6ca49f59cb5b2bc84405250437a868721cdbaf0b4e30f'
     actual_codex_sha256=$(shasum -a 256 "$approved_codex_client" | awk '{print $1}')
     actual_codex_protocol_sha256=''
     if [ -f "$approved_codex_protocol" ]; then
@@ -66,6 +66,12 @@ if [ -f "$approved_codex_client" ]; then
         [ "$actual_codex_protocol_sha256" != "$reviewed_codex_protocol_sha256" ] ||
         [ "$actual_codex_transport_sha256" != "$reviewed_codex_transport_sha256" ] ||
         [ "$codex_constructor_count" != 1 ] ||
+        ! rg -Fq 'case (.discovery, .listModels): catalog = nil' "$approved_codex_client" ||
+        ! rg -Fq 'expectedHash != cli.codeHash' "$approved_codex_client" ||
+        ! rg -Fq 'guard CodexArtistProtocol.validModelID(identity.model)' "$approved_codex_client" ||
+        ! rg -Fq 'inputs.contains("text"), inputs.contains("image")' "$approved_codex_protocol" ||
+        ! rg -Fq '"allowProviderModelFallback": false' "$approved_codex_protocol" ||
+        ! rg -Fq 'started["reasoningEffort"] as? String == effort.rawValue' "$approved_codex_protocol" ||
         ! rg -Fq 'try CodexModelRequest.validatePrompt(request.prompt)' "$approved_codex_protocol" ||
         ! rg -Fq 'public static let maximumPromptBytes = 384 * 1024' "$approved_codex_transport" ||
         ! rg -Fq 'let argv = [sandboxExecutable, "-p", profile, cliExecutable, "app-server", "--listen", "stdio://"]' "$approved_codex_client" ||

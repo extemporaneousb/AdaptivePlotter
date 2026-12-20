@@ -41,7 +41,15 @@ final class StudioCodexDraft {
   private(set) var crop: StudioCodexPhoto?
   let photoOwner: PhotoRef?
   let observation: DrawingDestinationAuthoringTarget?
-  let model: CodexModelIdentity
+  private(set) var model: DrawingModelIdentity
+  let catalog: (any DrawingModelCatalog)?
+  private(set) var models: [DrawingModelOption] = []
+  private(set) var modelError: String?
+  private(set) var modelNotice: String?
+  private(set) var loadingModels = false
+  var selectedOption: DrawingModelOption? { models.first { $0.id == model.model } }
+  var modelReady: Bool { catalog == nil || selectedOption != nil }
+  var providerName: String { catalog?.providerName ?? "Codex" }
   var instruction = ""
   var usePhoto = false
   var useTarget = false
@@ -58,6 +66,7 @@ final class StudioCodexDraft {
   private static let blankField = try! Size2<FieldSpace>(width: 100, height: 100)
 
   private struct Admission: Sendable {
+    let model: DrawingModelIdentity
     let instructions: String
     let height: Double?
     let usePhoto: Bool
@@ -66,11 +75,64 @@ final class StudioCodexDraft {
   }
 
   init(photoReference: ImageInputRef?, photoOwner: PhotoRef?, observation: DrawingDestinationAuthoringTarget?,
-    model: CodexModelIdentity) {
+    model: DrawingModelIdentity, catalog: (any DrawingModelCatalog)? = nil) {
+    self.catalog = catalog
     self.photoReference = photoReference
     self.photoOwner = photoOwner
     self.observation = observation
     self.model = model
+  }
+
+  struct Preference: Codable {
+    let provider: String
+    let model: String
+    let effort: String?
+  }
+
+  var preference: Preference {
+    .init(provider: providerName, model: model.model, effort: model.effort?.rawValue)
+  }
+
+  func loadModels(preferred: Preference? = nil) async {
+    guard let catalog, models.isEmpty, !loadingModels, admitted == nil else { return }
+    loadingModels = true
+    modelError = nil
+    approval = false
+    defer { loadingModels = false }
+    do {
+      let options = try await catalog.availableModels()
+      try Task.checkCancellation()
+      guard !options.isEmpty, Set(options.map(\.id)).count == options.count else { throw CodexModelError.noModels }
+      let saved = preferred.flatMap { $0.provider == providerName ? $0 : nil }
+      let requested = saved?.model ?? model.model
+      let option = options.first { $0.id == requested } ?? options.first { $0.id == model.model } ?? options[0]
+      let effort = saved.map(\.effort) ?? model.effort?.rawValue
+      let valid = effort.flatMap { value in option.efforts.first { $0.rawValue == value } }
+      if option.id != requested || (effort != nil && valid == nil) {
+        modelNotice = "Previous settings unavailable. Review the current selection before sending."
+      }
+      models = options
+      model = .init(model: option.id, revision: model.revision, effort: valid ?? option.defaultEffort)
+    } catch is CancellationError {
+      return
+    } catch {
+      modelError = error.localizedDescription
+    }
+  }
+
+  func selectModel(_ id: String) {
+    guard phase == .ready, model.model != id, let option = models.first(where: { $0.id == id }) else { return }
+    let effort = model.effort.flatMap { option.efforts.contains($0) ? $0 : nil } ?? option.defaultEffort
+    model = .init(model: id, revision: model.revision, effort: effort)
+    modelNotice = nil
+    approval = false
+  }
+
+  func selectEffort(_ effort: DrawingModelIdentity.Effort) {
+    guard phase == .ready, effort != model.effort, selectedOption?.efforts.contains(effort) == true else { return }
+    model = .init(model: model.model, revision: model.revision, effort: effort)
+    modelNotice = nil
+    approval = false
   }
 
   func prepareCrop(_ load: @escaping @MainActor () async throws -> StudioCodexPhoto) -> Task<Void, Never> {
@@ -97,16 +159,26 @@ final class StudioCodexDraft {
   }
 
   var busy: Bool { phase == .preparing || phase == .generating || phase == .saving }
+  var canEditFailedRequest: Bool { phase == .failed && !usedCorrection && catalog != nil }
+
+  func editFailedRequest() {
+    guard canEditFailedRequest else { return }
+    admitted = nil
+    approval = false
+    message = nil
+    phase = .ready
+  }
+
   var canCorrect: Bool { phase == .refused && refusal != nil && !usedCorrection }
   var canGenerate: Bool {
     let bytes = instruction.utf8.count
     let validHeight = requestedHeight.isEmpty || Double(requestedHeight).map { $0.isFinite && $0 > 0 && $0 <= 100_000 } == true
-    return phase == .ready && approval && bytes > 0 && bytes <= 4_096 && (useTarget || validHeight)
+    return phase == .ready && modelReady && approval && bytes > 0 && bytes <= 4_096 && (useTarget || validHeight)
       && !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && (!usePhoto || photoReference != nil) && (!useTarget || observation != nil)
   }
 
-  func run(correcting: Bool, transport: any CodexModelTransport, library: DrawingLibrary,
+  func run(correcting: Bool, transport: any DrawingModelProvider, library: DrawingLibrary,
     status: PortraitCorpusCaptureStatus, current: @escaping @MainActor () -> Bool) -> Task<Void, Never>? {
     let repair: StudioCodexRepair?
     let change: Admission
@@ -118,7 +190,7 @@ final class StudioCodexDraft {
     } else {
       guard canGenerate else { return nil }
       repair = nil
-      change = .init(instructions: instruction, height: useTarget ? nil : Double(requestedHeight), usePhoto: usePhoto,
+      change = .init(model: model, instructions: instruction, height: useTarget ? nil : Double(requestedHeight), usePhoto: usePhoto,
         observation: useTarget ? observation : nil, consent: library.corpusAdmissionSnapshot())
       admitted = change
     }
@@ -126,6 +198,7 @@ final class StudioCodexDraft {
     phase = .preparing
     message = nil
     diagnostics = []
+    let model = change.model
     let attempt = UUID()
     let parents = correcting ? retainedRefusal.map { [$0] } ?? [] : []
     let lineageUnavailable = correcting && parents.isEmpty ? "The preceding refusal is not retained under the admitted consent." : nil
@@ -163,7 +236,8 @@ final class StudioCodexDraft {
             correctionOf: repair?.attempt,
             refusedRaw: repair.map { .hash($0.raw) },
             refusedDiagnostics: try repair.map { .hash(try DrawingArtifactCoding.encoder().encode($0.diagnostics)) },
-            preparedPNG: photo.map { .hash($0.png) }, targetObservation: try change.observation?.evidenceDigest()),
+            preparedPNG: photo.map { .hash($0.png) }, targetObservation: try change.observation?.evidenceDigest(),
+            reasoningEffort: model.effort?.rawValue),
           identity: .init(artist: StudioArtists.codex.descriptor.id, revision: StudioArtists.codex.descriptor.revision,
             modelRevision: model.model + "/" + model.revision),
           attempt: .sample(attempt), budget: context?.budget ?? StudioComparisonContext.limits, capture: capture?.sink)
@@ -177,10 +251,10 @@ final class StudioCodexDraft {
           await capture.sink.record(.artifact(.targetObservation, bytes))
         }
         guard current() else { throw CancellationError() }
-        let remote = try StudioCodexArtist.submission(for: request, repair: repair, preparedPNG: photo?.png)
+        let remote = try StudioCodexArtist.submission(for: request, repair: repair, preparedPNG: photo?.png, selection: model)
         phase = .generating
         let result = try await StudioArtists.codex.make().draw(StudioCodexArtist(transport: transport, remote: remote,
-          approvedIdentity: model, raw: raw), request: request)
+          raw: raw), request: request)
         let cliVersion = await raw.cliVersion
         guard current() else { throw CancellationError() }
         guard let program = result.program else {
@@ -192,7 +266,7 @@ final class StudioCodexDraft {
         if let context, let photo { proof = try StudioCodexProof(context: context, photo: photo, result: result) }
         else { proof = nil }
         let receipt = try StudioCodexProof.producer(model: model.model, revision: model.revision,
-          cliVersion: cliVersion, proof: proof)
+          cliVersion: cliVersion, reasoningEffort: model.effort?.rawValue, proof: proof)
         let dimensions = try requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }
         let drawing = try Drawing(program: program, input: photo.map { .present($0.frozen.reference) } ?? .none,
           parent: .none, producer: receipt, units: DrawingUnits(intendedPhysicalFieldMM: dimensions))

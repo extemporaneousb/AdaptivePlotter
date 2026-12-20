@@ -470,10 +470,16 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
       throw CorpusError.invalid("Codex response does not replay its parser refusal.")
     }
     if let drawingProof {
-      struct Receipt: Decodable { let profile: String; let model: String; let modelRevision: String }
+      struct Receipt: Decodable {
+        let profile: String
+        let model: String
+        let modelRevision: String
+        let reasoningEffort: String?
+      }
       let receipt = try JSONDecoder().decode(Receipt.self, from: drawingProof.producer.bytes)
       guard receipt.profile == CodexStrokeProfile.producer + "/" + CodexStrokeProfile.revision,
-        receipt.model + "/" + receipt.modelRevision == modelRevision else {
+        receipt.model + "/" + receipt.modelRevision == modelRevision,
+        receipt.reasoningEffort == settings.reasoningEffort else {
         throw CorpusError.invalid("Codex model identity differs from the bound Drawing receipt.")
       }
     }

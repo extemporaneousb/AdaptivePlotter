@@ -44,13 +44,13 @@ actor StudioCodexRaw {
 
 struct StudioCodexArtist: Artist {
   typealias Settings = CodexStrokeProfile.Settings
-  let transport: any CodexModelTransport
-  let remote: CodexModelRequest
-  let approvedIdentity: CodexModelIdentity
+  let transport: any DrawingModelProvider
+  let remote: DrawingModelRequest
   let raw: StudioCodexRaw
 
   func draw(_ request: ArtistRequest<Settings>, using context: ArtistContext) async throws -> StrokeDocument {
     DrawingWorkDiagnostics.record("codexTransportRequests")
+    guard let approvedIdentity = remote.selection else { throw StudioCodexError.identityMismatch }
     let response = try await transport.invoke(remote)
     try Task.checkCancellation()
     guard response.identity == approvedIdentity else {
@@ -63,10 +63,11 @@ struct StudioCodexArtist: Artist {
   }
 
   static func submission(for request: ArtistRequest<Settings>, repair: StudioCodexRepair?,
-    preparedPNG: Data?) throws -> CodexModelRequest {
+    preparedPNG: Data?, selection: DrawingModelIdentity) throws -> DrawingModelRequest {
     let text = try prompt(for: request, repair: repair)
     try CodexModelRequest.validatePrompt(text)
-    return .init(purpose: repair == nil ? .drawing : .correction, prompt: text, images: preparedPNG.map { [$0] } ?? [])
+    return .init(purpose: repair == nil ? .drawing : .correction, prompt: text, images: preparedPNG.map { [$0] } ?? [],
+      selection: selection)
   }
 
   static func prompt(for request: ArtistRequest<Settings>, repair: StudioCodexRepair?) throws -> String {

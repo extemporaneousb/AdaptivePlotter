@@ -55,6 +55,8 @@ struct CodexLivePortraitTests {
     await browser.restore(route)
     _ = try await library.setCorpusRetentionEnabled(true)
     let draft = try #require(browser.beginCodexAuthoring(route: route))
+    await draft.loadModels()
+    try #require(draft.modelReady && draft.model == transport.identity)
     try #require(draft.photoReference == input.reference)
     draft.usePhoto = true
     draft.instruction = """

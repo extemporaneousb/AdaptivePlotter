@@ -105,6 +105,7 @@ package struct StudioCodexProof: Codable, Sendable {
     let model: String
     let modelRevision: String
     let cliVersion: String?
+    let reasoningEffort: String?
     let approval: ExchangeDigest?
   }
 
@@ -116,6 +117,7 @@ package struct StudioCodexProof: Codable, Sendable {
   private let context: StudioComparisonContext
   private let contextDigest: ExchangeDigest
   private let modelRevision: String
+  private let reasoningEffort: String?
   private let programHash: String
 
   package init(context: StudioComparisonContext, photo: StudioCodexPhoto, result: ArtistResult) throws {
@@ -136,13 +138,14 @@ package struct StudioCodexProof: Codable, Sendable {
     self.context = context
     self.contextDigest = try context.digest
     self.modelRevision = model
+    self.reasoningEffort = settings.reasoningEffort
     self.programHash = program.contentHash.description
   }
 
   package static func producer(model: String, revision: String, cliVersion: String?,
-    proof: StudioCodexProof?) throws -> DrawingProducerReceipt {
+    reasoningEffort: String? = nil, proof: StudioCodexProof?) throws -> DrawingProducerReceipt {
     let receipt = Receipt(profile: profile, model: model, modelRevision: revision, cliVersion: cliVersion,
-      approval: try proof.map { .hash(try DrawingArtifactCoding.encoder().encode($0)) })
+      reasoningEffort: reasoningEffort ?? proof?.reasoningEffort, approval: try proof.map { .hash(try DrawingArtifactCoding.encoder().encode($0)) })
     return try .init(id: CodexStrokeProfile.producer, version: CodexStrokeProfile.revision,
       recordJSON: DrawingArtifactCoding.encoder().encode(receipt))
   }
@@ -170,7 +173,7 @@ package struct StudioCodexProof: Codable, Sendable {
     let payload = try DrawingArtifactCoding.encoder().encode(self)
     let program = drawing.program
     let size = try context.requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }
-    guard receipt.approval == .hash(payload), receipt.model + "/" + receipt.modelRevision == modelRevision,
+    guard receipt.reasoningEffort == reasoningEffort, receipt.approval == .hash(payload), receipt.model + "/" + receipt.modelRevision == modelRevision,
       contextDigest == (try context.digest), drawing.input == .present(input),
       drawing.units == (try DrawingUnits(intendedPhysicalFieldMM: size)),
       program.source == CodexStrokeProfile.source, program.contentHash.description == programHash,

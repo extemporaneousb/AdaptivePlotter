@@ -777,6 +777,19 @@ struct StudioCodexWorkflowTests {
     await browser.restore(route)
     _ = try await library.setCorpusRetentionEnabled(true)
     let draft = try #require(browser.beginCodexAuthoring(route: route))
+    await draft.loadModels()
+    try #require(draft.modelReady && draft.model == transport.identity, Comment(rawValue: draft.modelError ?? "Missing default"))
+    if ProcessInfo.processInfo.environment["STUDIO_CODEX_LOOPBACK_ALTERNATE"] == "1" {
+      draft.selectModel("gpt-6.3-astra")
+      draft.selectEffort(.medium)
+      try #require(draft.model.model == "gpt-6.3-astra" && draft.model.effort == .medium)
+    }
+    let selected = draft.model
+    if ProcessInfo.processInfo.environment["STUDIO_CODEX_FIXTURE_OUTPUT"] != nil {
+      try await mount(StudioCodexAuthoringView(draft: draft, library: library,
+        generate: { _ in }, save: {}, close: {}).padding(20), name: "StudioCodexPicker",
+        labels: ["Model", "Reasoning", "Allow this submission"], size: CGSize(width: 640, height: 570))
+    }
     draft.instruction = "STUDIO_SYNTHETIC_STROKE_ONLY"
     draft.approval = true
     await browser.generateCodex(draft, correcting: false, route: navigation).value
@@ -797,18 +810,38 @@ struct StudioCodexWorkflowTests {
     #expect(reopened.program == program && reopened.input == .none)
     #expect(reopened.producer.id == CodexStrokeProfile.producer)
     let receipt = try #require(JSONSerialization.jsonObject(with: reopened.producer.originalJSON) as? [String: String])
-    #expect(receipt["modelRevision"] == "synthetic-loopback" && receipt["model"] == "gpt-6.2-astra")
+    #expect(receipt["modelRevision"] == "synthetic-loopback" && receipt["model"] == selected.model)
+    #expect(receipt["reasoningEffort"] == selected.effort?.rawValue)
     let record = try #require(try await cold.corpusRecord(candidate.value.attempt))
     guard case .attempt(let retained) = record else { throw CorpusError.invalid("The signed Studio attempt did not survive cold open.") }
-    #expect(retained.provenance?.identity.modelRevision == "gpt-6.2-astra/synthetic-loopback")
+    #expect(retained.provenance?.identity.modelRevision == selected.model + "/synthetic-loopback")
     #expect(retained.outcome == .accepted && retained.drawing == reference)
     await cold.closeLibrary()
   }
   #endif
 
-  private func mount<Content: View>(_ content: Content, name: String, labels: [String]) async throws {
+  @Test("Prompt Agent shows the selected model and reasoning level in the sheet")
+  func promptModelPicker() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let transport = DrawingToolsTransport(selectable: true)
+    let draft = StudioCodexDraft(photoReference: nil, photoOwner: nil, observation: nil,
+      model: transport.identity, catalog: transport.catalog)
+    await draft.loadModels()
+    draft.selectModel("Second")
+    draft.selectEffort(.medium)
+    try await mount(StudioCodexAuthoringView(draft: draft, library: library,
+      generate: { _ in }, save: {}, close: {}).padding(20), name: "StudioModelPicker",
+      labels: ["Model", "Reasoning", "Second", "Medium", "Allow this submission"],
+      size: CGSize(width: 640, height: 570))
+    #expect(!draft.approval && !draft.canGenerate)
+    await library.closeLibrary()
+  }
+
+  private func mount<Content: View>(_ content: Content, name: String, labels: [String],
+    size: CGSize = CGSize(width: 950, height: 720)) async throws {
     _ = NSApplication.shared
-    let size = CGSize(width: 950, height: 720)
     let view = content.frame(width: size.width, height: size.height).background(.white).environment(\.colorScheme, .light)
     let host = NSHostingView(rootView: view)
     let window = NSWindow(contentRect: CGRect(origin: .init(x: -10_000, y: -10_000), size: size),

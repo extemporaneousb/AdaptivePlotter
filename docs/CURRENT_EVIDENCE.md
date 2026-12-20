@@ -8,6 +8,27 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Prompt Agent model and reasoning selection, 2026-12-19
+
+The signed standalone Codex CLI 0.179.0 on Intel returned 12 visible models
+with both text and image inputs during offline discovery. The number and
+effort choices describe that installation. Discovery did not check account
+entitlements.
+
+The [signed client](../Tests/PortraitStudioTests/CodexArtistClientTests.swift)
+sent a known prompt and an exact synthetic PNG to a loopback fixture with
+GPT-6.2-Astra at High and GPT-6.3-Astra at Medium. The fixture checked the
+requested model, effort, image bytes, output schema, empty tools and disabled
+storage. It also tested rerouting and attempted tool use. The
+[Studio workflow](../Tests/PortraitStudioTests/StudioCodexWorkflowTests.swift)
+compiled synthetic replies for blank fields and reopened both saved drawings
+with their selected settings. An offscreen 640 × 570 sheet showed both menus.
+
+[Drawing tests](../Tests/PortraitStudioTests/StudioDrawingToolsTests.swift)
+used a local provider to check a current crop, explicit correction, fresh
+approval after changes, an unavailable model and preference restoration.
+These checks did not send artwork to a hosted model or operate the plotter.
+
 ## Portrait Studio artist and learning cutover, 2026-12-17
 
 These checks use disposable Libraries and synthetic inputs. The current

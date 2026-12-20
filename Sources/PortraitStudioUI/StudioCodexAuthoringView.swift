@@ -14,10 +14,12 @@ struct StudioCodexAuthoringView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Prompt Agent").font(.title2.bold())
+      if draft.catalog != nil, draft.phase == .ready {
+        StudioModelPicker(draft: draft)
+      }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           if draft.phase == .ready { inputForm }
-          if draft.phase == .ready || draft.canCorrect { consent }
           if let message = draft.message { Text(message).foregroundStyle(.red).textSelection(.enabled) }
           ForEach(Array(draft.diagnostics.enumerated()), id: \.offset) { item in
             Text(item.element.detail).foregroundStyle(.red).textSelection(.enabled)
@@ -27,6 +29,7 @@ struct StudioCodexAuthoringView: View {
           }
         }.padding(.horizontal, 4)
       }
+      if draft.phase == .ready || draft.canCorrect { consent }
       Divider()
       controls.buttonStyle(.bordered).controlSize(.large)
     }
@@ -90,15 +93,18 @@ struct StudioCodexAuthoringView: View {
   private var consent: some View {
     let source = draft.usePhoto ? "the selected prepared raster" : "the blank field constraints"
     return VStack(alignment: .leading) {
-      Text(draft.model.effort.map { "\(draft.model.model) · \($0.rawValue.capitalized) reasoning" } ?? draft.model.model)
-        .font(.subheadline)
-      Text("Codex sends instructions, \(source), and any selected target constraints for remote processing. Private corpus retention is controlled separately.")
+      if draft.catalog == nil || draft.canCorrect {
+        Text(draft.model.effort.map { "\(draft.model.model) · \($0.title) reasoning" } ?? draft.model.model)
+          .font(.subheadline)
+      }
+      Text("\(draft.providerName) sends instructions, \(source), and any selected target constraints for remote processing. Private corpus retention is controlled separately.")
         .foregroundStyle(.secondary)
       if draft.canCorrect {
         Text("Correction also sends the exact refused Stroke and its mechanical diagnostics.")
           .foregroundStyle(.secondary)
       }
-      Toggle("Allow this submission to Codex", isOn: $draft.approval)
+      Toggle("Allow this submission to \(draft.providerName)", isOn: $draft.approval)
+        .disabled(!draft.modelReady)
         .accessibilityIdentifier("drawing.codex.transmission")
     }
   }
@@ -110,6 +116,10 @@ struct StudioCodexAuthoringView: View {
       physicalHeightMM: value.requestedSize?.height, appearance: value.appearance)
     return VStack(alignment: .leading) {
       PortraitPlaneProgramPreview(preview: preview).frame(height: 300)
+      if let selected = draft.selectedOption {
+        Text([selected.title, draft.model.effort.map { "\($0.title) reasoning" }].compactMap { $0 }.joined(separator: " · "))
+          .foregroundStyle(.secondary)
+      }
       if candidate.corrected { Text("First pass refused · Correction compiled").foregroundStyle(.secondary) }
       Text("\(drawing.cachedSummary.strokeCount) strokes · Passed Stroke compilation").foregroundStyle(.secondary)
     }
@@ -119,11 +129,15 @@ struct StudioCodexAuthoringView: View {
     HStack {
       if draft.busy {
         ProgressView().controlSize(.small)
-        Text(draft.phase == .preparing ? "Loading the input…" : draft.phase == .saving ? "Saving Drawing…" : "Waiting for Codex…")
+        Text(draft.phase == .preparing ? "Loading the input…" : draft.phase == .saving ? "Saving Drawing…" : "Waiting for \(draft.providerName)…")
       }
       Spacer()
       Button(draft.busy ? "Cancel" : "Close", action: close)
         .accessibilityIdentifier("drawing.codex.cancel")
+      if draft.canEditFailedRequest {
+        Button("Edit Request") { draft.editFailedRequest() }
+          .accessibilityIdentifier("drawing.agent.edit")
+      }
       if draft.phase == .ready {
         Button("Draw") { generate(false) }.disabled(!draft.canGenerate)
           .accessibilityIdentifier("drawing.codex.generate")

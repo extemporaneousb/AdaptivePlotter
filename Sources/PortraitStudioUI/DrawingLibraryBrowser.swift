@@ -40,7 +40,7 @@ package final class DrawingLibraryBrowserModel {
   private(set) var codexDraft: StudioCodexDraft?
   package var isAuthoringStroke: Bool { strokeDraft != nil || codexDraft != nil || comparisonDrawing != nil }
   private(set) var comparisonDrawing: DrawingRef?
-  let codexTransport: (any CodexModelTransport)?
+  let codexTransport: (any DrawingModelProvider)?
   package private(set) var isBusy = false
   package private(set) var redrawPhase: RedrawPhase?
   package enum RedrawPhase { case verifyingAndGenerating, retaining }
@@ -78,7 +78,7 @@ package final class DrawingLibraryBrowserModel {
     corpusCaptureStatus = PortraitCorpusCaptureStatus()
   }
   private init(sketches: PortraitSketchCollection, redrawProducer: PortraitFlowDrawingProducer,
-    corpusCaptureStatus: PortraitCorpusCaptureStatus, codexTransport: (any CodexModelTransport)?) {
+    corpusCaptureStatus: PortraitCorpusCaptureStatus, codexTransport: (any DrawingModelProvider)?) {
     self.sketches = sketches
     self.redrawProducer = redrawProducer
     self.corpusCaptureStatus = corpusCaptureStatus
@@ -87,7 +87,7 @@ package final class DrawingLibraryBrowserModel {
   package static func portraitStudio(sketches: PortraitSketchCollection,
     redrawProducer: PortraitFlowDrawingProducer = StudioArtists.flow.make(),
     corpusCaptureStatus: PortraitCorpusCaptureStatus? = nil,
-    codexTransport: (any CodexModelTransport)? = nil) -> DrawingLibraryBrowserModel {
+    codexTransport: (any DrawingModelProvider)? = nil) -> DrawingLibraryBrowserModel {
     .init(sketches: sketches, redrawProducer: redrawProducer, corpusCaptureStatus: corpusCaptureStatus ?? .init(),
       codexTransport: codexTransport)
   }
@@ -462,7 +462,7 @@ package final class DrawingLibraryBrowserModel {
     else { input = nil }
     let target = observation.flatMap { $0.drawing == selected?.reference ? $0 : nil }
     let draft = StudioCodexDraft(photoReference: input, photoOwner: route.photo,
-      observation: target, model: codexTransport.identity)
+      observation: target, model: codexTransport.identity, catalog: codexTransport.catalog)
     codexDraft = draft
     error = nil
     return draft

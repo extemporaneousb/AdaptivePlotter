@@ -1855,9 +1855,13 @@ Only an explicit member save does so. The Flow archive offers individual
 recovery of older candidates through the shared Drawing editor.
 
 Studio accepts Codex instructions on a blank field, a verified current crop or
-a retained variant. Previewing a draft makes no remote request and publishes
-no Drawing or photo variant. Each submission needs explicit approval. Saving a
-result from a new crop retains the exact input and Drawing together.
+a retained variant. Prompt Agent offers models that accept both text and
+images, with reasoning levels specific to the selected model. Local discovery
+and draft previews make no remote request and publish no Drawing or photo
+variant. Each submission needs explicit approval. Changing either choice
+clears approval. A correction uses the original model and reasoning level.
+Saving a result from a new crop retains the exact input and Drawing together.
+The Drawing receipt records the selected model and reasoning level.
 
 Studio's Drawing Library also accepts source-free Stroke text. **New Drawing from Stroke Text…**
 opens a draft in which the user can type, paste, or open a `.stroke` file.

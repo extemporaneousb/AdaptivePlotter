@@ -127,7 +127,7 @@ Stroke validation checks the artwork in its authored field. AdaptivePlotter
 reports placement and controller-resolution requirements at the chosen size in
 its Drawing preview and Draw readiness.
 
-## Prompt Codex for a Stroke drawing
+## Prompt Agent for a Stroke drawing
 
 In **Drawing**, frame a photo and choose **Prompt Agent** beside the crop.
 Check the grayscale **Current crop** preview. From a set of drawings, Studio
@@ -145,6 +145,19 @@ starts at 100 × 100 field units unless you choose a target from Prepare. The
 original photo stays in the Library. Only the approved prepared raster is
 attached to a photo request.
 
+Choose **Model** and **Reasoning**. The initial choice is GPT-6.2-Astra
+with High reasoning when available. The model menu includes only visible
+Codex models that accept both instructions and images. Reasoning shows the
+levels the selected model supports. Switching models keeps the current level
+when possible and otherwise selects the new model’s default.
+
+Studio remembers the provider, model and reasoning level for the next draft.
+If a saved choice is unavailable, Studio shows a notice and requires review.
+Changing either menu clears approval. The menus use the signed CLI’s local
+catalog, so the list can include models your account cannot use. If the first
+request fails, **Edit Request** lets you change the selection and approve a
+new attempt without retyping the prompt.
+
 Enter the drawing instructions and, optionally, the intended height in
 millimeters. When the exact selected Drawing has a returned device
 preparation, **Use target from Prepare** offers that prior observation,
@@ -159,7 +172,7 @@ submission. Private corpus retention is independent. **Cancel** stops
 waiting for the response and prevents a late result from replacing the
 current selection. A parsing or compiler refusal shows its diagnostics.
 **Correct Once** sends the exact refusal and diagnostics along with the
-original submitted context after separate approval. Studio offers one
+original context, model and reasoning level after separate approval. Studio offers one
 correction per draft when the exact refused text and diagnostics fit the
 submission limit. If they exceed the limit, the draft shows the diagnostics
 and the size limit. Private retention can preserve the exact refused response
@@ -214,9 +227,14 @@ then checks the ChatGPT bundle under `/Applications`. Launching from the Desktop
 does not require a shell PATH. The standalone link must resolve to a versioned
 executable under `~/.codex/packages/standalone/releases`. Studio checks the
 installation path, ownership, POSIX modes, signature and running executable.
-It verifies the restricted configuration before sending artwork and records
-the CLI version with the drawing. The requested model is `gpt-6.2-astra` with
-high reasoning. Verified Intel builds include standalone 0.179.0 and bundled
+Studio calls [Codex App Server model/list](https://learn.chatgpt.com/docs/app-server#list-models-modellist)
+in a separate process without credentials or network access. It caches those
+choices for the lifetime of the client. Drawing requires the same signed build
+and a restricted catalog with only the approved model and reasoning level.
+Studio verifies the configuration and thread before sending artwork, disallows
+model fallback and rejects reported changes to the model or level. New drawing
+receipts record both settings and the CLI version. Earlier receipts can omit
+the level. Verified Intel builds include standalone 0.179.0 and bundled
 0.179.0-alpha.5.1 and 0.178.0-alpha.5. New builds need review because the CLI does not report whether
 it can disable automatic token refresh. Studio does not evaluate additional ACL grants.
 
@@ -232,7 +250,7 @@ The CLI may contact its hosted service for account routing before the drawing
 turn. The drawing request may have reached the service by the time you cancel.
 To start a new sample, close the draft and explicitly approve the new
 submission. **Retry Save** is local and sends no model request. See
-[current evidence](CURRENT_EVIDENCE.md#studio-codex-authoring-and-matched-comparison-2026-12-15).
+[model selection checks](CURRENT_EVIDENCE.md#prompt-agent-model-and-reasoning-selection-2026-12-19).
 
 ## Edit a retained Drawing
 

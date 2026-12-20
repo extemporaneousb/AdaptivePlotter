@@ -121,7 +121,7 @@ struct PortraitStudioAuthoringWindow: View {
   }
   init(authoring: PortraitAuthoringModel, acquisition: PortraitStudioModel, library: DrawingLibrary,
     delegate: PortraitStudioApplicationDelegate, route: Binding<DrawingLibraryRoute>? = nil, showsCaptureLight: Bool = true,
-    codexTransport: (any CodexModelTransport)? = nil) {
+    codexTransport: (any DrawingModelProvider)? = nil) {
     self.authoring = authoring; self.acquisition = acquisition; self.library = library; self.delegate = delegate
     routeOverride = route; self.showsCaptureLight = showsCaptureLight
     _corpusReview = State(initialValue: StudioCorpusReviewModel(library: library))

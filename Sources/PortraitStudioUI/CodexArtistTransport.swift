@@ -2,9 +2,17 @@ import Foundation
 import PortraitCore
 
 /// The chosen model and the revision of the controlled invocation profile.
-public struct CodexModelIdentity: Equatable, Sendable {
-  public enum Effort: String, Equatable, Sendable {
-    case high
+public struct DrawingModelIdentity: Equatable, Sendable {
+  public enum Effort: String, Codable, Sendable {
+    case minimal, low, medium, high, xhigh, max, ultra, persistent
+
+    public var title: String {
+      switch self {
+      case .xhigh: "Extra high"
+      case .max: "Maximum"
+      default: rawValue.capitalized
+      }
+    }
   }
 
   public let model: String
@@ -20,7 +28,7 @@ public struct CodexModelIdentity: Equatable, Sendable {
 
 /// Studio supplies a bounded submission. The optional image inputs contain only
 /// prepared raster bytes in the same order as the prompt's labels.
-public struct CodexModelRequest: Sendable {
+public struct DrawingModelRequest: Sendable {
   public enum Purpose: String, Sendable {
     case drawing
     case correction
@@ -33,7 +41,10 @@ public struct CodexModelRequest: Sendable {
   public let prompt: String
   public let images: [Data]
 
-  public init(purpose: Purpose, prompt: String, images: [Data] = []) {
+  public let selection: DrawingModelIdentity?
+
+  public init(purpose: Purpose, prompt: String, images: [Data] = [], selection: DrawingModelIdentity? = nil) {
+    self.selection = selection
     self.purpose = purpose
     self.prompt = prompt
     self.images = images
@@ -49,13 +60,13 @@ public struct CodexModelRequest: Sendable {
 
 /// The exact completed assistant text, ready for Studio's Stroke or rubric
 /// decoder. Provider stream envelopes and diagnostics never become artwork.
-public struct CodexModelResponse: Sendable {
+public struct DrawingModelResponse: Sendable {
   public let bytes: Data
-  public let identity: CodexModelIdentity
+  public let identity: DrawingModelIdentity
 
   public let cliVersion: String?
 
-  public init(bytes: Data, identity: CodexModelIdentity, cliVersion: String? = nil) {
+  public init(bytes: Data, identity: DrawingModelIdentity, cliVersion: String? = nil) {
     self.bytes = bytes
     self.identity = identity
     self.cliVersion = cliVersion
@@ -87,10 +98,44 @@ public struct CodexAssessmentResponse: Sendable {
   }
 }
 
-public protocol CodexModelTransport: Sendable {
-  var identity: CodexModelIdentity { get }
-  func invoke(_ request: CodexModelRequest) async throws -> CodexModelResponse
+/// Providers return the final Stroke text. Studio owns the input raster,
+/// approval, compiler and save. A fixed provider needs no discovery step.
+public protocol DrawingModelProvider: Sendable {
+  var identity: DrawingModelIdentity { get }
+  var catalog: (any DrawingModelCatalog)? { get }
+  func invoke(_ request: DrawingModelRequest) async throws -> DrawingModelResponse
 }
+
+extension DrawingModelProvider {
+  public var catalog: (any DrawingModelCatalog)? { nil }
+}
+
+public protocol DrawingModelCatalog: Sendable {
+  var providerName: String { get }
+  func availableModels() async throws -> [DrawingModelOption]
+}
+
+/// The shared picker offers only models that accept instructions and photos.
+public struct DrawingModelOption: Sendable, Equatable, Identifiable {
+  public typealias Effort = DrawingModelIdentity.Effort
+  public let id: String
+  public let title: String
+  public let efforts: [Effort]
+  public let defaultEffort: Effort?
+
+  public init(id: String, title: String, efforts: [Effort], defaultEffort: Effort?) {
+    self.id = id
+    self.title = title
+    self.efforts = efforts
+    self.defaultEffort = defaultEffort.flatMap { efforts.contains($0) ? $0 : nil } ?? efforts.first
+  }
+}
+
+// Preserve the fixed-model API for existing Studio clients and fixtures.
+public typealias CodexModelTransport = DrawingModelProvider
+public typealias CodexModelRequest = DrawingModelRequest
+public typealias CodexModelResponse = DrawingModelResponse
+public typealias CodexModelIdentity = DrawingModelIdentity
 
 public enum CodexModelError: LocalizedError, Equatable, Sendable {
   case missingCLI
@@ -98,6 +143,7 @@ public enum CodexModelError: LocalizedError, Equatable, Sendable {
   case unsupportedIsolation
   case authenticationRequired
   case unavailable
+  case noModels
   case inputLimit
   case invalidImage
   case outputLimit
@@ -112,12 +158,13 @@ public enum CodexModelError: LocalizedError, Equatable, Sendable {
     case .unsupportedCLI: "This Codex CLI build has not been verified for read-only sign-in. Studio supports the signed standalone CLI 0.179.0 for Intel or the reviewed ChatGPT bundle."
     case .unsupportedIsolation: "Studio could not establish its restricted Codex mode."
     case .authenticationRequired: "Studio uses the standard Codex CLI’s file-backed ChatGPT sign-in. Sign in or refresh that login in Codex, then retry."
+    case .noModels: "Codex reported no drawing models that accept both text and photos."
     case .unavailable: "The restricted Codex invocation is unavailable."
     case .inputLimit: "The submission exceeds the Codex input limit."
     case .invalidImage: "A submitted image is invalid or exceeds the approved raster dimensions."
     case .outputLimit: "Codex exceeded the response size limit."
     case .malformedResponse: "Codex did not return a complete response for this Studio action."
-    case .unexpectedModel: "Codex did not confirm the model selected by Studio."
+    case .unexpectedModel: "Codex did not confirm the selected model and reasoning level. Choose another combination and try again."
     case .disallowedActivity: "Studio rejected a Codex protocol event outside its restricted mode."
     case .timedOut: "The restricted Codex invocation timed out."
     }

@@ -93,6 +93,50 @@ struct CodexArtistClientTests {
     #expect(throws: CodexModelError.outputLimit) { try judge.output(excess) }
   }
 
+  @Test func modelCatalogRequiresVisibleMultimodalModelsAndKnownEfforts() throws {
+    let valid: CodexArtistProtocol.Packet = ["model": "safe-model.1", "hidden": false, "displayName": "Safe",
+      "inputModalities": ["text", "image"], "defaultReasoningEffort": "high",
+      "supportedReasoningEfforts": [["reasoningEffort": "low"], ["reasoningEffort": "future"], ["reasoningEffort": "high"]]]
+    let option = try #require(CodexArtistProtocol.modelOption(valid))
+    #expect(option.id == "safe-model.1" && option.title == "Safe")
+    #expect(option.efforts == [.low, .high] && option.defaultEffort == .high)
+    for change: CodexArtistProtocol.Packet in [
+      ["hidden": true], ["inputModalities": ["text"]], ["inputModalities": ["image"]],
+      ["supportedReasoningEfforts": [["reasoningEffort": "future"]]], ["model": "bad\"\nkey=1"],
+      ["model": ""], ["model": String(repeating: "a", count: 97)]
+    ] {
+      #expect(CodexArtistProtocol.modelOption(valid.merging(change) { _, new in new }) == nil)
+    }
+  }
+
+  @Test func discoveryReadsOnlyLocalPagesAndNeverStartsATurn() throws {
+    typealias Packet = CodexArtistProtocol.Packet
+    let option: Packet = ["model": "alternate", "hidden": false, "inputModalities": ["text", "image"],
+      "supportedReasoningEfforts": [["reasoningEffort": "medium"]]]
+    let page: Packet = ["id": 6, "result": ["data": [], "nextCursor": "next"]]
+    let last: Packet = ["id": 7, "result": ["data": [option], "nextCursor": NSNull()]]
+    func discover(_ script: Script, store: String = "ephemeral") throws -> [DrawingModelOption] {
+      let result = try CodexArtistProtocol.exchange(.listModels, client: script,
+        identity: .init(model: "gpt-6.2-astra", revision: "fixture", effort: .high),
+        configuration: .init(cwd: Script.cwd, home: Script.home, catalogPath: nil, authStore: store,
+          providerOverride: nil, disabledFeatures: ["apps"]),
+        deadline: ContinuousClock.now.advanced(by: .seconds(2)), cancellation: CodexCancellation(), attest: {})
+      guard case .models(let options) = result else { throw CodexModelError.malformedResponse }
+      return options
+    }
+    let script = Script(extra: [page, last], discovery: true)
+    #expect(try discover(script).map(\.id) == ["alternate"])
+    #expect(script.sent.compactMap { $0["method"] as? String } ==
+      ["initialize", "initialized", "config/read", "model/list", "model/list"])
+    let params = try #require(script.sent.last?["params"] as? Packet)
+    #expect(params["cursor"] as? String == "next" && params["includeHidden"] as? Bool == false)
+    let cycle: Packet = ["id": 7, "result": ["data": [option], "nextCursor": "next"]]
+    #expect(throws: CodexModelError.malformedResponse) { try discover(Script(extra: [page, cycle], discovery: true)) }
+    let signedIn = Script(extra: [page, last], accountType: "chatgpt", discovery: true)
+    #expect(throws: CodexModelError.unsupportedIsolation) { try discover(signedIn, store: "file") }
+    #expect(signedIn.sent.count == 3)
+  }
+
   @Test func scriptedRPCRefusesToolsReroutesAndDuplicateTerminalText() throws {
     let input = try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape", images: [Self.fixturePNG]))
     let success = Script(extra: [])
@@ -111,6 +155,15 @@ struct CodexArtistClientTests {
     let drift = Script(extra: [], changedConfiguration: true)
     #expect(throws: CodexModelError.unsupportedIsolation) { try run(input, script: drift) }
     #expect(drift.sent.compactMap { $0["method"] as? String } == ["initialize", "initialized", "config/read"])
+
+    let wrongEffort = Script(extra: [], configEffort: "medium")
+    #expect(throws: CodexModelError.unsupportedIsolation) { try run(input, script: wrongEffort) }
+    #expect(wrongEffort.sent.count == 3)
+    let wrongThread = Script(extra: [], threadEffort: "medium")
+    #expect(throws: CodexModelError.unexpectedModel) { try run(input, script: wrongThread) }
+    #expect(!wrongThread.sent.contains { $0["method"] as? String == "turn/start" })
+    let wrongUpdate = Script(extra: [], updateEffort: "medium")
+    #expect(throws: CodexModelError.unexpectedModel) { try run(input, script: wrongUpdate) }
 
     let settingsDrift = Script(extra: [], changedThreadSettings: true)
     #expect(throws: CodexModelError.unsupportedIsolation) { try run(input, script: settingsDrift) }
@@ -186,15 +239,24 @@ struct CodexArtistClientTests {
   func signedCLIThroughLoopback() async throws {
     let port = try #require(Self.fixturePort)
     let mode = try #require(Self.fixtureMode)
-    let client = CodexArtistClient(loopbackPort: port, timeout: mode == "timeout" ? .seconds(4) : .seconds(12))
+    let client = CodexArtistClient(loopbackPort: port, timeout: mode == "timeout" ? .seconds(8) : .seconds(25))
     let assessment = mode == "assessment"
+    let alternate = ProcessInfo.processInfo.environment["STUDIO_CODEX_LOOPBACK_ALTERNATE"] == "1"
+    let selection = DrawingModelIdentity(model: "gpt-6.3-astra", revision: client.identity.revision, effort: .medium)
+    if alternate {
+      let models = try await client.availableModels()
+      try #require(models.contains { $0.id == selection.model && $0.efforts.contains(.medium) })
+      let unknown = DrawingModelIdentity(model: "missing", revision: client.identity.revision, effort: .medium)
+      await #expect(throws: CodexModelError.unexpectedModel) {
+        try await client.invoke(.init(purpose: .drawing, prompt: "STUDIO_SYNTHETIC_STROKE_ONLY", selection: unknown))
+      }
+    }
     let request = CodexModelRequest(purpose: assessment ? .assessment : .drawing, prompt: "STUDIO_SYNTHETIC_STROKE_ONLY",
-      images: assessment ? Self.assessmentPNGs : [Self.fixturePNG])
+      images: assessment ? Self.assessmentPNGs : [Self.fixturePNG], selection: alternate ? selection : nil)
     switch mode {
     case "drawing", "assessment":
       let reply = try await client.invoke(request)
-      #expect(reply.identity == client.identity)
-      #expect(reply.identity.model == "gpt-6.2-astra" && reply.identity.effort == .high)
+      #expect(reply.identity == (alternate ? selection : client.identity))
       #expect(reply.identity.revision == "synthetic-loopback")
       #expect(reply.cliVersion?.isEmpty == false)
       #expect(reply.bytes == (assessment ? Self.judgment : Self.stroke))
@@ -249,12 +311,14 @@ struct CodexArtistClientTests {
   #endif
 
   private func run(_ input: CodexArtistProtocol.Input, script: Script, authStore: String = "ephemeral") throws -> Data {
-    try CodexArtistProtocol.exchange(input, client: script,
-      identity: .init(model: "gpt-6.2-astra", revision: "fixture"),
+    let result = try CodexArtistProtocol.exchange(.submit(input), client: script,
+      identity: .init(model: "gpt-6.2-astra", revision: "fixture", effort: .high),
       configuration: .init(cwd: Script.cwd, home: Script.home, catalogPath: Script.catalog, authStore: authStore,
         providerOverride: nil, disabledFeatures: ["apps"]),
       deadline: ContinuousClock.now.advanced(by: .seconds(2)),
-      cancellation: CodexCancellation(), attest: {}).bytes
+      cancellation: CodexCancellation(), attest: {})
+    guard case .response(let response) = result else { throw CodexModelError.malformedResponse }
+    return response.bytes
   }
 
   private final class Script: CodexProtocolIO {
@@ -274,8 +338,9 @@ struct CodexArtistClientTests {
     private(set) var sent: [Packet] = []
 
     init(extra: [Packet], changedConfiguration: Bool = false, changedThreadSettings: Bool = false,
-      accountType: String? = nil) {
-      let config: Packet = ["model": "gpt-6.2-astra", "model_provider": "openai", "model_reasoning_effort": "high",
+      accountType: String? = nil, configEffort: String = "high", threadEffort: String = "high",
+      updateEffort: String = "high", discovery: Bool = false) {
+      var config: Packet = ["model": "gpt-6.2-astra", "model_provider": "openai", "model_reasoning_effort": configEffort,
         "model_catalog_json": Self.catalog, "chatgpt_base_url": "https://chatgpt.com/backend-api/",
         "openai_base_url": NSNull(), "cli_auth_credentials_store": accountType == nil ? "ephemeral" : "file", "web_search": "disabled",
         "approval_policy": "never", "sandbox_mode": "read-only",
@@ -283,6 +348,7 @@ struct CodexArtistClientTests {
         "include_apps_instructions": false, "include_permissions_instructions": false,
         "include_collaboration_mode_instructions": false, "include_environment_context": false,
         "include_environment_context_time": false, "features": ["apps": changedConfiguration], "mcp_servers": [:]]
+      if discovery { config.removeValue(forKey: "model_catalog_json") }
       let accountPackets: [Packet]
       if let accountType {
         accountPackets = [
@@ -294,13 +360,17 @@ struct CodexArtistClientTests {
         ["id": 1, "result": ["codexHome": Self.home, "platformOs": "macos", "userAgent": "portrait_studio/0.178.0-alpha.5 fixture"]],
         ["id": 5, "result": ["config": config]],
       ]
+      if discovery {
+        queued = (startup + extra)[...]
+        return
+      }
       let threadAndTurn: [Packet] = [
-        ["id": 2, "result": ["model": "gpt-6.2-astra", "modelProvider": "openai", "reasoningEffort": "high",
+        ["id": 2, "result": ["model": "gpt-6.2-astra", "modelProvider": "openai", "reasoningEffort": threadEffort,
           "cwd": Self.cwd, "approvalPolicy": "never", "instructionSources": [], "runtimeWorkspaceRoots": [],
           "sandbox": ["type": "readOnly", "networkAccess": false],
           "thread": ["id": Self.thread, "ephemeral": true, "path": NSNull(), "gitInfo": NSNull(), "environments": []]]],
         Self.event("thread/settings/updated", ["threadSettings": [
-          "model": "gpt-6.2-astra", "modelProvider": "openai", "effort": "high", "cwd": Self.cwd,
+          "model": "gpt-6.2-astra", "modelProvider": "openai", "effort": updateEffort, "cwd": Self.cwd,
           "environments": [], "approvalPolicy": "never", "activePermissionProfile": NSNull(),
           "sandboxPolicy": ["type": "readOnly", "networkAccess": changedThreadSettings],
           "multiAgentMode": "explicitRequestOnly", "collaborationMode": ["mode": "default", "settings": [
