@@ -106,7 +106,7 @@ struct PortraitStudioShellTests {
     let owner = PortraitStudioModel(library: library)
     let model = PortraitAuthoringModel(directory: directory, library: library)
     // A cold window must load a library-only photo without pre-opening the model.
-    let bytes = FlowAuthoringFixture.image(29)
+    let bytes = try PopulationAuditionTests.source()
     let imported = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(),
       capturedAt: nil, importedAt: Date())
     try await library.commitRecords([], closure: .init(photo: imported))
@@ -160,7 +160,7 @@ struct PortraitStudioShellTests {
     try snapshot(host.view, name: "studio-production-crop.png")
     for (action, close) in [
       ("drawing.codex.author", "drawing.codex.cancel"),
-      ("population.artists", "population.artist.study.audition")
+      ("population.artists", "population.artist.cancel")
     ] {
       try press(action, in: window)
       try #require(await wait {
@@ -170,6 +170,10 @@ struct PortraitStudioShellTests {
       let sheet = try #require(window.attachedSheet)
       if action == "drawing.codex.author" {
         try #require(await wait { self.button("drawing.codex.generate", in: sheet)?.isAccessibilityEnabled() == false })
+      } else {
+        try #require(await wait(timeout: .seconds(60)) { self.button("population.artist.example.0", in: sheet) != nil })
+        try press("population.artist.example.0", in: sheet)
+        try #require(await wait { self.button("population.artist.use", in: sheet)?.isAccessibilityEnabled() == true })
       }
       try snapshot(try #require(sheet.contentView), name: "studio-\(action).png")
       try press(close, in: sheet)
@@ -181,6 +185,25 @@ struct PortraitStudioShellTests {
     #expect(await transport.requests.isEmpty && model.population.rounds.isEmpty)
     #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
     #expect(button("drawing.library.stroke.author", in: window) == nil)
+    try await submittedAgent(in: window)
+    #expect(await transport.requests.count == 1)
+    #expect(try await library.drawings(in: .photo(photo)).entries.isEmpty)
+    try press("population.artists", in: window)
+    try #require(await wait {
+      guard let sheet = window.attachedSheet else { return false }
+      return self.button("population.artist.example.2", in: sheet)?.isAccessibilityEnabled() == true
+    })
+    let guide = try #require(window.attachedSheet)
+    try press("population.artist.example.2", in: guide)
+    try #require(await wait { self.button("population.artist.use", in: guide)?.isAccessibilityEnabled() == true })
+    try press("population.artist.use", in: guide)
+    try #require(await wait {
+      window.attachedSheet == nil && !model.population.guidePresented && !model.isBusy
+        && self.button("population.variations", in: window)?.isAccessibilityEnabled() == true
+    })
+    #expect(model.population.current?.search.selectedArtist == .flow)
+    try press("population.crop", in: window)
+    try #require(await wait { self.button("population.generate", in: window)?.isAccessibilityEnabled() == true })
     try press("population.generate", in: window)
     try #require(await wait(timeout: .seconds(60)) {
       !model.isBusy && self.button("population.select.0", in: window) != nil
@@ -678,6 +701,35 @@ struct PortraitStudioShellTests {
     }
     return children.joined(separator: ", ")
   }
+  private func submittedAgent(in window: NSWindow) async throws {
+    try press("drawing.codex.author", in: window)
+    try #require(await wait {
+      guard let sheet = window.attachedSheet else { return false }
+      return HostedAccessibility.tree(sheet).contains { $0.accessibilityIdentifier() == "drawing.codex.transmission" }
+    })
+    let draft = try #require(window.attachedSheet)
+    let consent = try #require(HostedAccessibility.tree(draft).first { $0.accessibilityIdentifier() == "drawing.codex.transmission" })
+    try #require(consent.accessibilityPerformPress())
+    try #require(await wait { self.button("drawing.codex.generate", in: draft)?.isAccessibilityEnabled() == true })
+    try press("drawing.codex.generate", in: draft)
+    for id in ["drawing.agent.hide", "drawing.codex.cancel"] {
+      try #require(await wait {
+        window.attachedSheet == nil && self.button("drawing.agent.review", in: window)?.isAccessibilityEnabled() == true
+      }, "Missing background result. \(diagnostic(window))")
+      try press("drawing.agent.review", in: window)
+      try #require(await wait {
+        guard let sheet = window.attachedSheet else { return false }
+        return self.button("drawing.codex.save", in: sheet)?.isAccessibilityEnabled() == true
+      })
+      let review = try #require(window.attachedSheet)
+      try snapshot(try #require(review.contentView), name: "studio-agent-review.png")
+      try press(id, in: review)
+    }
+    try #require(await wait {
+      window.attachedSheet == nil && self.button("drawing.codex.author", in: window)?.isAccessibilityEnabled() == true
+    })
+  }
+
   private func button(_ id: String, in window: NSWindow) -> HostedAccessibility? {
     HostedAccessibility.tree(window).first { $0.accessibilityRole() == .button && $0.accessibilityIdentifier() == id }
   }

@@ -72,7 +72,8 @@ struct PopulationView: View {
               await cropPreview.load(photo: model.currentPhotoRef, data: model.sourceData,
                 cache: workspace.worker.preparationCache)
             }
-          Text(sheet.record.search.lineage?.variationSource == nil ? "Drawings" : "Variations")
+          Text(sheet.record.search.selectedArtist?.title ??
+            (sheet.record.search.lineage?.variationSource == nil ? "Drawings" : "Variations"))
             .font(.title2.bold())
           if sheet.isReviewOnly {
             Text("Review only").foregroundStyle(.secondary)
@@ -92,9 +93,12 @@ struct PopulationView: View {
               .disabled(model.isBusy).accessibilityIdentifier("population.return")
           }
           Spacer()
-          PopulationArtistGuideButton(model: model).disabled(model.isBusy)
         }
         if displayed?.isReviewOnly == true { Spacer() }
+        PopulationArtistGuideButton(model: model, crop: cropPreview) { id in
+          reviewing = false
+          picked = id
+        }.disabled(model.isBusy || model.currentPhotoRef == nil)
         if model.generationIndexRequired {
           Button("Index earlier drawings") { Task { await model.indexGenerations() } }
             .disabled(model.isBusy || model.loadingGenerations)

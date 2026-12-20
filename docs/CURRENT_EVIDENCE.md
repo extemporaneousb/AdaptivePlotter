@@ -8,6 +8,37 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Artist ranges and background drawing, 2026-12-20
+
+The [drawing set checks](../Tests/PortraitStudioTests/StudioDrawingSetTests.swift)
+exercised transient previews, rejected a stale crop and an unknown selection,
+then reopened the published examples and a single-parent variation set from
+a disposable Library. The Softer curves children contained only that layer.
+[Background requests](../Tests/PortraitStudioTests/StudioCodexWorkflowTests.swift)
+used a held fixture transport. Navigation and another editor left the request
+alive, a second request was blocked, and shutdown prevented a late result.
+[Crop and correction checks](../Tests/PortraitStudioTests/StudioDrawingToolsTests.swift)
+preserved the approved input through a route change and explicit Save.
+These tests involved no hosted request.
+
+A local probe measured [regional admission](../Sources/PortraitArtists/PortraitDrawingSets.swift)
+on a single 512 × 512 NASA Eileen Collins photograph. Analysis used a maximum
+dimension of 320 and nominal width 0.4 mm. The crops were a masked face at
+margin 0.18, an unmasked face at 0.65 and the entire image. For each of
+the 13 audition treatments including Flow extension, the probe varied
+features, face and surround independently over 0.20, 0.50 and 0.85, keeping
+supporting outlines fixed. Exact ordered point sequences gave 291, 291 and
+243 distinct drawings out of 351 per crop. Empty and sparsely populated
+regions repeated the same lines. SwiftSketch and remote drawing were excluded.
+
+The five shipped settings produced 65 distinct drawings per crop. Sampling
+centerlines at intervals up to half a cell on a grid of 256 cells per 100 mm
+gave 38 of 390 within-artist pairs and 11 of 5,850 cross-artist pairs with
+at least 90% intersection over union. On the tight crop, scaling supporting
+Flow lines reduced median overlap among the ten Flow tone pairs from 97.4%
+to 79.4%. This is an occupancy proxy on one sitter. It establishes neither
+perceptual equivalence, preference, likeness nor physical ink behavior.
+
 ## Portrait prompts and Codex drawing waits, 2026-12-19
 
 [Prompt tests](../Tests/PortraitStudioTests/StudioDrawingToolsTests.swift)

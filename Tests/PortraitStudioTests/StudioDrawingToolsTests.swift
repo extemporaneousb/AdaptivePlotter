@@ -162,6 +162,10 @@ struct StudioDrawingToolsTests {
     #expect(draft.model == choice)
     draft.approval = true
     await browser.generateCodex(draft, correcting: false, route: navigation).value
+    #expect(browser.codexInBackground && !browser.isAuthoringStroke)
+    route = DrawingLibraryRoute()
+    await browser.restore(route)
+    #expect(browser.codexDraft === draft && route.photo == nil)
     if !blank {
       try #require(draft.canCorrect && !draft.approval, Comment(rawValue: draft.message ?? "Expected a geometry refusal"))
       draft.selectPrompt(.movieStar)

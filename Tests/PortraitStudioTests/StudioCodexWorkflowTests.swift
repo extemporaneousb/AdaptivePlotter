@@ -335,6 +335,48 @@ struct StudioCodexWorkflowTests {
     await cold.closeLibrary()
   }
 
+  @Test("One submitted request survives navigation, stays unsaved and stops on shutdown", arguments: [false, true])
+  func backgroundRequest(close: Bool) async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let sketches = PortraitSketchCollection(library: library)
+    let transport = CodexWorkflowTransport([Data("FIELD 100 100\nSTROKE 1 1 80 40\n".utf8)], holdFirst: true)
+    let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches, codexTransport: transport)
+    var route = DrawingLibraryRoute()
+    let navigation = Binding(get: { route }, set: { route = $0 })
+    await browser.restore(route)
+    let draft = try #require(browser.beginCodexAuthoring(route: route))
+    draft.approval = true
+    let task = browser.generateCodex(draft, correcting: false, route: navigation)
+    await transport.waitUntilFirstInvocation()
+    #expect(browser.codexInBackground && !browser.isAuthoringStroke)
+    route.collection = .drawings
+    let destination = route
+    await browser.restore(route)
+    #expect(browser.beginCodexAuthoring(route: route) == nil)
+    #expect(browser.beginStrokeAuthoring() != nil)
+    browser.dismissStrokeAuthoring()
+    #expect(browser.codexDraft === draft && draft.phase == .generating)
+    if close { browser.close() }
+    await transport.releaseFirst()
+    await task.value
+    #expect(route == destination && sketches.selected == nil)
+    #expect(await transport.requests.count == 1)
+    #expect(try await library.drawings().entries.isEmpty)
+    if close {
+      #expect(browser.codexDraft == nil && draft.candidate == nil)
+    } else {
+      #expect(browser.codexDraft === draft && draft.phase == .compiled)
+      await browser.saveCodex(draft, route: navigation).value
+      #expect(route.drawing != nil && !browser.codexInBackground && browser.codexDraft == nil)
+      #expect(try await library.drawings().entries.count == 1)
+    }
+    browser.close()
+    await browser.stopCodexWork()
+    await sketches.shutdown()
+  }
+
   @Test("A cancelled attempt cannot change the replacement draft; discard retains private bytes when enabled")
   func cancelAndReplace() async throws {
     let root = DrawingEditFixture.root()

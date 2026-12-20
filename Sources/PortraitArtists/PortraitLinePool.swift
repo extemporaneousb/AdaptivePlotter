@@ -298,6 +298,8 @@ package struct PopulationSearch: Codable, Sendable {
     self.steps = steps
   }
   package var lineage: PopulationLineage? = nil
+  /// Only explicit artist picks constrain subsequent single-parent variations.
+  package var selectedArtist: PopulationArtist?
   package var additionalFounders: [PopulationMember]? = nil
   package var members: [PopulationMember] { steps.last ?? [] }
   package var reserve: [PopulationMember] { lineage?.reserve ?? additionalFounders ?? [] }

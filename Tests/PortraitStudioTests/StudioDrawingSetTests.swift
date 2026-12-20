@@ -45,6 +45,46 @@ struct StudioDrawingSetTests {
     #expect(await model.shutdown())
   }
 
+  @Test("Preview is transient. A chosen artist and its exact strokes survive refinement and reopening.")
+  func chooseArtist() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = PortraitAuthoringModel(directory: root)
+    await model.open()
+    await model.addPhoto(data: try PopulationAuditionTests.source(), title: "Artist range")
+    let photo = try #require(model.currentPhotoRef)
+    let store = try #require(model.populationStore)
+    let state = model.population
+    state.options = .init(cropToFace: false, removeBackground: false)
+    let first = try await model.previewArtist(.flow)
+    let panel = try await model.previewArtist(.smooth)
+    let members = panel.record.search.members
+    #expect(first.record.poolDigest == panel.record.poolDigest)
+    #expect(state.current == nil && state.rounds.isEmpty)
+    #expect(members.count == 5 && Set(members.map(\.lines)).count == 5)
+    #expect(panel.record.search.reserve.isEmpty && panel.record.review.events.isEmpty)
+    let picked = try #require(members.first { $0.name == "Balanced" })
+    let options = state.options
+    state.options.manualRegion = .init(x: 0.1, y: 0.1, width: 0.6, height: 0.6)
+    #expect(await !model.useArtist(panel, selection: picked.id))
+    state.options = options
+    #expect(await !model.useArtist(panel, selection: UUID()))
+    try #require(await model.useArtist(panel, selection: picked.id))
+    #expect(state.rounds.count == 1 && state.gallery.panel == members)
+    let original = try await store.population(panel.record.summary)
+    #expect(original.search.selectedArtist == .smooth && original.search.members == members)
+    state.drawingCount = 3
+    await model.drawVariations(of: picked.id, seed: 71)
+    let next = try #require(state.current)
+    try #require(next.summary.previous == original.summary.id, Comment(rawValue: model.error ?? "No variations"))
+    let reopened = try await store.population(next.summary)
+    #expect(reopened.summary.breeders == [picked.id] && reopened.search.selectedArtist == .smooth)
+    #expect(reopened.search.members.allSatisfy { $0.parents == [picked.id] })
+    #expect(reopened.search.members.flatMap(\.lines).allSatisfy { reopened.index.lines[$0].artist == .smooth })
+    #expect(try await store.library.drawings(in: .photo(photo)).entries.isEmpty)
+    #expect(await model.shutdown())
+  }
+
   @Test("Counted sets and repeated single-source variations survive reopening without implicit saves")
   func refine() async throws {
     let root = DrawingEditFixture.root()

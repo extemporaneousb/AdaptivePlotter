@@ -68,20 +68,21 @@ calibration, motion, paper-clearance or mechanical Learning controls.
 
 ## What can draw in Studio?
 
-There are three starting points in **Drawing**. Each can produce an ordinary
+There are four starting points in **Drawing**. Each can produce an ordinary
 Drawing for the same editor, export and plotter handoff.
 
 | Action | Input | Output and feedback |
 | --- | --- | --- |
 | **Draw 6 drawings** | Current crop and count | Explore local styles. Choose a drawing for close variations or save it directly. |
+| **Explore Artists** | Current crop | Compare up to five drawings by one artist, pick one and refine it. |
 | **Prompt Agent** | Instructions and a blank field or prepared crop | Review the compiled result before saving. A compatible saved photo result can be compared with native Flow. Each remote request needs consent. |
 | **File → New Drawing from Stroke Text…** | Text or a local .stroke file | Check and save a source-free Drawing. Diagnostics identify invalid input. |
 
-**Artists** selects a study by the marks it can use. The catalog has fourteen
-live entries. Seven trace pixels, five transform another source's strokes,
-SwiftSketch predicts curves locally and Flow extension varies endpoints during
-evolution. A study can use several sources. Selecting an artist does not guarantee
-a solo drawing or that every member will include its strokes. Four older IDs
+**Explore Artists** lists fourteen live entries. Seven trace pixels and five
+transform another source's strokes. SwiftSketch predicts curves locally after
+you click **Run local SwiftSketch**. Flow extension substitutes longer ends
+where the pixels support them. Flow tone and Swept ink use Flow outlines to
+support their shadow strokes. Four older IDs
 remain readable in existing records. The separate **Redraw** command requires a
 supported saved Flow recipe and its source. Editing a drawing does not imply
 that its producer supports regeneration or learns from the edit.
@@ -184,9 +185,17 @@ A placement-only response carries no device context. Prepare the new drawing
 independently in AdaptivePlotter.
 
 Before **Draw**, read the remote processing disclosure and allow that
-submission. Private corpus retention is independent. During drawing, the
-sheet shows the current stage and elapsed time. **Cancel** closes the draft
-and prevents a late result from replacing the current selection.
+submission. Private corpus retention is independent. Once submitted, the
+request continues in the open Studio window. You can switch tabs, change
+photos or try local artists. The status row shows the direction, model,
+reasoning, stage and elapsed time. **Cancel** closes the draft and prevents
+a late result from replacing the current selection.
+
+Studio holds one request or result at a time. **Review** opens the result
+or diagnostics. **Review later** leaves it available. **Discard** frees the
+slot. A completed drawing waits for **Save Drawing** and keeps its submitted
+input even if another photo is now selected. Quitting cancels pending work
+and drops unsaved results.
 
 A model list timeout is local. **Retry** reloads the list. A setup timeout
 happens before Studio sends the drawing. A submission or response timeout
@@ -409,9 +418,25 @@ process/log/XML/refusal artifacts and scope are in
    **Edit**, **Export Drawing** or **Send to Plotter**. **Open drawing** reuses
    the same saved revision.
 
+### Choose an artist
+
+Click **Explore Artists** from the crop or the drawing grid. Select a name on
+the left to see what that method does to this crop. **Balanced** uses the
+artist’s regional settings or the middle audition setting for a layer without
+tuned fractions. The other examples admit fewer or more of the ranked marks
+in the features, face and surrounding area. The Flow outline supporting a
+shadow treatment varies with the amount of detail. These are samples of the
+available strokes. A crop with few marks can give fewer distinct choices.
+
+Browsing or cancelling leaves history alone. Select a card and click **Use
+drawing** to open the exact set in History with that card selected. **More
+like this** uses the selected drawing as the sole parent and recruits new
+marks only from that artist. Repeat with any new favorite. **Explore styles**
+returns to a mix of artists. Explicit **Save drawing** retains a revision.
+
 ### Optional methods and review tools
 
-**Artists** on the crop screen offers individual studies. The default combines
+**Explore Artists → Other studies** offers individual studies. The default combines
 different line styles. **Mark styles** compares mark sources, **Flow variants**
 changes tracing and **Line variations** changes stroke geometry. **Model studies**
 uses the installed SwiftSketch CPU worker. **Facial detail** and **Feature lines**
@@ -589,7 +614,7 @@ Only an explicitly requested local fit can influence the population.
 
 [StudioArtists.swift](../Sources/PortraitArtists/StudioArtists.swift) registers
 whole artwork operations. [PopulationArtist.swift](../Sources/PortraitArtists/PopulationArtist.swift)
-defines the mark sources and studies within that registry. **Artists** shows
+defines the mark sources and studies within that registry. **Explore Artists** shows
 live components. The linked guide covers both levels. The bundler runs the newly built executable with `--artist-guide`
 before signing and includes `Contents/Resources/Artists.md`. That command
 exits before creating a window, library or camera. To inspect the same document

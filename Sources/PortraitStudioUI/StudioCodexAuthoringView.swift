@@ -10,6 +10,7 @@ struct StudioCodexAuthoringView: View {
   let generate: (Bool) -> Void
   let save: () -> Void
   let close: () -> Void
+  var hide: (() -> Void)? = nil
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -127,7 +128,14 @@ struct StudioCodexAuthoringView: View {
     let preview = PortraitPlanePreview.reference(drawing.program,
       physicalHeightMM: value.requestedSize?.height, appearance: value.appearance)
     return VStack(alignment: .leading) {
-      PortraitPlaneProgramPreview(preview: preview).frame(height: 300)
+      HStack(spacing: 12) {
+        if let photo = value.photo {
+          PortraitAuthoringImage(data: photo.png, identity: photo.frozen.reference.digest.description, maximumDimension: 320)
+            .frame(width: 144, height: 144).accessibilityLabel("Submitted crop")
+        }
+        PortraitPlaneProgramPreview(preview: preview).frame(height: 300)
+      }
+      Text(draft.instruction).font(.callout).fixedSize(horizontal: false, vertical: true)
       if let selected = draft.selectedOption {
         Text([selected.title, draft.model.effort.map { "\($0.title) reasoning" }].compactMap { $0 }.joined(separator: " · "))
           .foregroundStyle(.secondary)
@@ -142,7 +150,7 @@ struct StudioCodexAuthoringView: View {
       TimelineView(.periodic(from: .now, by: 1)) { _ in
         HStack {
           ProgressView().controlSize(.small)
-          Text(statusLabel(progress.stage)).font(.headline)
+          Text(draft.statusLabel(progress.stage)).font(.headline)
           Spacer()
           Text(progress.started.duration(to: .now).formatted(.time(pattern: .minuteSecond)))
             .monospacedDigit().foregroundStyle(.secondary)
@@ -159,17 +167,6 @@ struct StudioCodexAuthoringView: View {
     .accessibilityIdentifier("drawing.agent.progress")
   }
 
-  private func statusLabel(_ stage: DrawingModelProgress.Stage) -> String {
-    switch stage {
-    case .starting: "Starting \(draft.providerName)…"
-    case .connecting: "Connecting to \(draft.providerName)…"
-    case .submitting: "Sending drawing request…"
-    case .waiting: "Waiting for \(draft.providerName) to draw…"
-    case .receiving: "Receiving drawing…"
-    case .checking: "Checking strokes…"
-    }
-  }
-
   private var controls: some View {
     HStack {
       if draft.phase == .preparing || draft.phase == .saving {
@@ -177,7 +174,10 @@ struct StudioCodexAuthoringView: View {
         Text(draft.phase == .preparing ? "Loading the input…" : "Saving Drawing…")
       }
       Spacer()
-      Button(draft.busy ? "Cancel" : "Close", action: close)
+      if let hide, !draft.busy {
+        Button("Review later", action: hide).accessibilityIdentifier("drawing.agent.hide")
+      }
+      Button(draft.busy ? "Cancel" : hide == nil ? "Close" : "Discard", action: close)
         .accessibilityIdentifier("drawing.codex.cancel")
       if draft.canEditFailedRequest {
         Button("Edit Request") { draft.editFailedRequest() }
@@ -195,6 +195,31 @@ struct StudioCodexAuthoringView: View {
         Button(draft.message == nil ? "Save Drawing" : "Retry Save", action: save).disabled(draft.busy)
           .accessibilityIdentifier("drawing.codex.save")
       }
+    }
+  }
+}
+
+extension StudioCodexDraft {
+  var backgroundTitle: String {
+    switch phase {
+    case .preparing: "Preparing drawing…"
+    case .generating: progress.map { statusLabel($0.stage) } ?? "Drawing…"
+    case .saving: "Saving drawing…"
+    case .compiled: message == nil ? "Drawing ready" : "Save failed"
+    case .failed: "Request failed"
+    case .refused: "Drawing needs attention"
+    case .ready: "Edit request"
+    }
+  }
+
+  func statusLabel(_ stage: DrawingModelProgress.Stage) -> String {
+    switch stage {
+    case .starting: "Starting \(providerName)…"
+    case .connecting: "Connecting to \(providerName)…"
+    case .submitting: "Sending drawing request…"
+    case .waiting: "Waiting for \(providerName) to draw…"
+    case .receiving: "Receiving drawing…"
+    case .checking: "Checking strokes…"
     }
   }
 }

@@ -100,7 +100,7 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
       return (paths, receipt)
     })
   package static let continuation = Self("continuation", "Flow extension",
-    "Extends a stroke at one end when the image supports it. Evolution can swap in this alternative while preserving the original path.",
+    "Extends a stroke at one end when the image supports it. The original path remains available.",
     limit: 32, renderer: .alternative)
 
   private static func variation(_ id: String, _ name: String, _ method: String,
@@ -157,6 +157,8 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
     return family
   }
   package var family: Self { self == .continuation ? .flow : self }
+  package var usesFlowSupport: Bool { self == .tone || self == .sweep || self == .continuation }
+
   func fraction(in region: PopulationRegion) -> Double {
     switch region {
     case .features: fractions.0

@@ -6,7 +6,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The Drawing workspace keeps its framing and selection while the same draft
-/// editor used by Photos runs in a sheet. Navigation revokes the draft.
+/// editor used by Photos runs in a sheet. Submitted requests stay with Studio.
 package struct StudioDrawingTools: View {
   let model: DrawingLibraryBrowserModel
   let authoring: PortraitAuthoringModel
@@ -49,6 +49,51 @@ package struct StudioDrawingTools: View {
     .onDisappear { closeDraft() }
   }
 
+  /// Hosted above the destinations so route changes never dismiss the result.
+  @ViewBuilder package func agentStatus(reviewing: Binding<Bool>) -> some View {
+    if model.codexInBackground, let draft = model.codexDraft {
+      HStack(spacing: 12) {
+        if draft.busy { ProgressView().controlSize(.small) }
+        else { Image(systemName: draft.candidate == nil ? "exclamationmark.circle" : "pencil.and.outline") }
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          Text(draft.backgroundTitle).fontWeight(.medium)
+          if let progress = draft.progress {
+            Text(progress.started.duration(to: .now).formatted(.time(pattern: .minuteSecond)))
+              .monospacedDigit().foregroundStyle(.secondary)
+          }
+        }
+        Text([draft.prompt?.rawValue ?? "Custom", draft.selectedOption?.title ?? draft.model.model,
+          draft.model.effort.map { "\($0.title) reasoning" }].compactMap { $0 }.joined(separator: " · "))
+          .foregroundStyle(.secondary).lineLimit(1)
+        Spacer()
+        if draft.busy {
+          Button("Cancel") { model.dismissCodexAuthoring() }
+            .disabled(draft.phase == .saving).accessibilityIdentifier("drawing.agent.cancel")
+        } else {
+          Button("Review") {
+            authoring.population.pause()
+            reviewing.wrappedValue = true
+          }.disabled(model.isBusy || authoring.isBusy || model.isAuthoringStroke || model.editor != nil)
+            .accessibilityIdentifier("drawing.agent.review")
+        }
+      }
+      .padding(.horizontal, 20).padding(.vertical, 8)
+      .background(.bar)
+      .accessibilityElement(children: .contain)
+      .accessibilityIdentifier("drawing.agent.status")
+      .sheet(isPresented: reviewing) {
+        StudioDraftEditor(model: model, route: $route, hideAgent: { reviewing.wrappedValue = false })
+          .padding(20).frame(width: 640, height: 570)
+          .interactiveDismissDisabled()
+      }
+      .onChange(of: draft.phase) { _, phase in
+        if phase == .preparing || phase == .generating { reviewing.wrappedValue = false }
+      }
+      .onDisappear { reviewing.wrappedValue = false }
+      Divider()
+    }
+  }
+
   private func closeDraft() {
     guard presenting else { return }
     presenting = false
@@ -81,7 +126,7 @@ struct StudioDraftActions: View {
 
   var actions: [Action] {
     var result: [Action] = []
-    if model.codexTransport != nil {
+    if model.codexTransport != nil && !model.codexInBackground {
       result.append(.init(artist: StudioArtists.codex.descriptor, context: context) {
         if let authoring { return model.beginCodexForDrawing(authoring, route: route, observation: target) != nil }
         return model.beginCodexAuthoring(route: route, observation: target) != nil
@@ -117,17 +162,18 @@ struct StudioDraftActions: View {
 struct StudioDraftEditor: View {
   let model: DrawingLibraryBrowserModel
   @Binding var route: DrawingLibraryRoute
+  var hideAgent: (() -> Void)? = nil
   @Environment(\.drawingPresentationPolicy) private var presentationPolicy
   @State private var panel: NSOpenPanel?
 
   var body: some View {
     Group {
-      if let draft = model.codexDraft {
+      if let draft = model.codexDraft, (hideAgent != nil) == model.codexInBackground {
         StudioCodexAuthoringView(draft: draft, library: model.sketches.library, generate: { correcting in
           model.generateCodex(draft, correcting: correcting, route: $route)
         }, save: {
           model.saveCodex(draft, route: $route)
-        }, close: { model.dismissCodexAuthoring() })
+        }, close: { model.dismissCodexAuthoring() }, hide: hideAgent)
       } else if let draft = model.strokeDraft {
         StrokeAuthoringView(draft: draft, openFile: {
           model.openStrokeFile(draft, route: $route, choose: chooseStrokeFile)

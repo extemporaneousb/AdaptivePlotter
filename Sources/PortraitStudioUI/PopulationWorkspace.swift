@@ -218,6 +218,31 @@ extension PortraitAuthoringModel {
     await generatePopulation(evolving: false, seed: seed, clockID: nil, automatic: false, retained: sheet.record)
   }
 
+  func previewArtist(_ artist: PopulationArtist) async throws -> PopulationSheet {
+    guard acceptsChanges, !isBusy, !needsRecovery, let photo = currentPhotoRef,
+      let data = sourceData, let store = populationStore else { throw CancellationError() }
+    let options = population.options
+    let result = try await population.worker.population(photo: photo, data: data, options: options,
+      study: artist == .swiftSketch ? .models : .audition, rounds: 0, parent: nil, store: store,
+      seed: 0, width: strokeStyle.nominalLineWidth, request: .artist(artist))
+    try Task.checkCancellation()
+    guard currentPhotoRef == photo, population.options == options else { throw CancellationError() }
+    return result
+  }
+
+  func useArtist(_ sheet: PopulationSheet, selection: UUID) async -> Bool {
+    let record = sheet.record
+    guard acceptsChanges, !isBusy, !needsRecovery, let store = populationStore,
+      record.summary.photo == currentPhotoRef, record.summary.options == population.options,
+      record.pool.fieldWidth == strokeStyle.nominalLineWidth, record.search.selectedArtist != nil,
+      record.summary.previous == nil, record.search.members.contains(where: { $0.id == selection })
+    else { return false }
+    let worker = population.worker
+    return await runPopulation(photo: record.summary.photo, publishing: true, status: "Opening drawings…") {
+      try await worker.publishArtist(sheet, store: store)
+    }
+  }
+
   func drawStyles(seed: UInt64 = .random(in: 1...UInt64.max)) async {
     let avoid = population.current.flatMap { prior -> [[Int]]? in
       guard prior.summary.options == population.options, prior.search.study == .audition else { return nil }

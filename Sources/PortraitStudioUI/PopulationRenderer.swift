@@ -37,6 +37,8 @@ struct PopulationCropCache {
     let pool: PortraitLinePool
     let index: PopulationIndex
     let digest: ExchangeDigest
+    // The first preview may have prepared a pool that isn't in the library yet.
+    var unpublished: DrawingLibraryClosureAsset?
   }
   let key: Key
   let raster: PortraitRaster
@@ -52,6 +54,7 @@ struct PopulationCropCache {
 }
 
 enum StudioDrawingSet: Sendable {
+  case artist(PopulationArtist)
   case styles(count: Int, avoiding: [[Int]])
   case variations(count: Int, source: UUID)
 }
@@ -149,6 +152,8 @@ extension PortraitAuthoringRenderer {
         pool = cached.pool
         index = cached.index
         digest = cached.digest
+        newPool = cached.unpublished
+        poolKey = key
         await pool.recordModelReuse(source: data, capture: capture)
       } else {
         let previous = cache?.closest(to: sources)
@@ -169,14 +174,16 @@ extension PortraitAuthoringRenderer {
         if retainedCrop == nil { poolKey = key }
       }
       var engine = PortraitEvolution(index: index, seed: seed)
-      if case let .styles(count, previous) = request {
+      if case let .artist(artist) = request {
+        search = try engine.artistRange(artist)
+      } else if case let .styles(count, previous) = request {
         search = try engine.explore(count: count, avoiding: previous)
       } else {
         search = try engine.initialPopulation(study: study, rounds: rounds)
       }
     }
     let focused = search.lineage?.variationSource != nil
-    let title = focused ? "Variations" : depth == 0 ? study.title : "Birth \(depth)"
+    let title = focused ? "Variations" : depth == 0 ? (search.selectedArtist?.title ?? study.title) : "Birth \(depth)"
     let policy = study == .audition ? "Style rotation" : "Random mates"
     let control = focused ? "selected-variations/1" : rounds == 0 && fallback == nil ? "unscored/1" : "fixed/1"
     let summary = PopulationSummary(id: id, photo: photo, title: title, previous: parent?.summary.id,
@@ -190,14 +197,15 @@ extension PortraitAuthoringRenderer {
       review: PopulationReview(round: id, search: search, previous: parent?.review))
     var result = try PopulationSheet(record)
     try Task.checkCancellation()
-    do { try await store.publishPopulation(record, newPool: newPool, using: active?.policy, parent: parent) }
-    catch let refusal as StudioRankingError { throw refusal }
-    catch let refused as StudioDecisionError { throw refused }
-    catch is CancellationError { throw CancellationError() }
-    catch {
-      throw PendingPopulationPublication(failure: error, sheet: result, asset: newPool, store: store,
-        corpus: corpus, ranking: active?.policy, parent: active == nil ? nil : parent)
+    if let poolKey, let newPool {
+      if populationCache?.key != poolKey || populationCache?.width != width {
+        populationCache = PopulationCropCache(key: poolKey, raster: pool.raster, width: width)
+      }
+      populationCache?.entries[PopulationArtist.sources(for: study)] = .init(pool: pool, index: index,
+        digest: digest, unpublished: newPool)
     }
+    if case .artist = request { return result }
+    try await publish(result, newPool: newPool, store: store, corpus: corpus, ranking: active?.policy, parent: parent)
     if var active {
       do {
         active.policy = try await active.service.advance(active.policy, child: record)
@@ -212,14 +220,35 @@ extension PortraitAuthoringRenderer {
     }
     result.fallback = fallback
     await PopulationTrace.shared.birth(record)
-    if let newPool, let poolKey, !Task.isCancelled {
-      if populationCache?.key != poolKey || populationCache?.width != width {
-        populationCache = PopulationCropCache(key: poolKey, raster: pool.raster, width: width)
-      }
-      populationCache?.entries[PopulationArtist.sources(for: study)] = .init(pool: pool, index: index,
-        digest: newPool.descriptor.asset.object)
-    }
     return result
+  }
+
+  func publishArtist(_ sheet: PopulationSheet, store: StudioPopulationStore) async throws -> PopulationSheet {
+    let record = sheet.record
+    let cached = populationCache?.entries[PopulationArtist.sources(for: record.search.study)]
+    let asset = try cached?.digest == record.poolDigest ? cached?.unpublished : StudioPopulationStore.populationAsset(record.pool)
+    try Task.checkCancellation()
+    try await publish(sheet, newPool: asset, store: store)
+    await PopulationTrace.shared.birth(record)
+    return sheet
+  }
+
+  private func publish(_ sheet: PopulationSheet, newPool: DrawingLibraryClosureAsset?, store: StudioPopulationStore,
+    corpus: PortraitCorpusCapture? = nil, ranking: StudioRankingPolicy? = nil, parent: PopulationRecord? = nil
+  ) async throws {
+    let record = sheet.record
+    do { try await store.publishPopulation(record, newPool: newPool, using: ranking, parent: parent) }
+    catch let refusal as StudioRankingError { throw refusal }
+    catch let refused as StudioDecisionError { throw refused }
+    catch is CancellationError { throw CancellationError() }
+    catch {
+      throw PendingPopulationPublication(failure: error, sheet: sheet, asset: newPool, store: store,
+        corpus: corpus, ranking: ranking, parent: ranking == nil ? nil : parent)
+    }
+    let sources = PopulationArtist.sources(for: record.search.study)
+    if newPool != nil, populationCache?.entries[sources]?.digest == record.poolDigest {
+      populationCache?.entries[sources]?.unpublished = nil
+    }
   }
 
   func restore(_ summary: PopulationSummary, store: StudioPopulationStore) async throws -> PopulationSheet {

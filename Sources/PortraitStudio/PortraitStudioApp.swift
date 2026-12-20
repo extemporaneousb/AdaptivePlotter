@@ -84,6 +84,7 @@ struct PortraitStudioAuthoringWindow: View {
   private let showsCaptureLight: Bool
   @ObservedObject var delegate: PortraitStudioApplicationDelegate
   @State private var libraryError: String?
+  @State private var reviewingAgent = false
   @State private var browserModel: DrawingLibraryBrowserModel
   @State private var corpusReview: StudioCorpusReviewModel
   @State private var showsCorpusReview = false
@@ -273,6 +274,7 @@ struct PortraitStudioAuthoringWindow: View {
         sendReason: sendUnavailableReason, tools: route.wrappedValue.photo == nil || showsRetainedDrawing ? drawingTools : nil,
         showSend: showsRetainedDrawing && route.wrappedValue.drawing != nil, send: { Task { await sendToPlotter() } })
       Divider()
+      drawingTools.agentStatus(reviewing: $reviewingAgent)
       if destination == .booth {
         PortraitStudioBooth(model: authoring, camera: acquisition,
           showsSource: route.wrappedValue.photo.map(authoring.hasLoadedPhoto) == true,

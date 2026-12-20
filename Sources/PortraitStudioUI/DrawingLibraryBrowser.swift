@@ -38,7 +38,10 @@ package final class DrawingLibraryBrowserModel {
   package private(set) var editor: PortraitLineEditModel?
   package private(set) var strokeDraft: StrokeAuthoringDraft?
   private(set) var codexDraft: StudioCodexDraft?
-  package var isAuthoringStroke: Bool { strokeDraft != nil || codexDraft != nil || comparisonDrawing != nil }
+  private(set) var codexInBackground = false
+  package var isAuthoringStroke: Bool {
+    strokeDraft != nil || (codexDraft != nil && !codexInBackground) || comparisonDrawing != nil
+  }
   private(set) var comparisonDrawing: DrawingRef?
   let codexTransport: (any DrawingModelProvider)?
   package private(set) var isBusy = false
@@ -447,13 +450,13 @@ package final class DrawingLibraryBrowserModel {
     }
     strokeTask = nil
     strokeDraft = nil
-    dismissCodexAuthoring()
+    if isClosed || !codexInBackground { dismissCodexAuthoring() }
     dismissComparison()
   }
 
   @discardableResult func beginCodexAuthoring(route: DrawingLibraryRoute,
     observation: DrawingDestinationAuthoringTarget? = nil) -> StudioCodexDraft? {
-    guard let codexTransport, !isClosed, !isBusy, !sketches.isClosing, editor == nil, !isAuthoringStroke else { return nil }
+    guard codexDraft == nil, let codexTransport, !isClosed, !isBusy, !sketches.isClosing, editor == nil, !isAuthoringStroke else { return nil }
     requestRevision &+= 1
     let selected = sketches.selected.flatMap { $0.reference == route.drawing && route.drawing != nil ? $0 : nil }
     let input: ImageInputRef?
@@ -508,6 +511,7 @@ package final class DrawingLibraryBrowserModel {
     }
     codexTask = nil
     codexDraft = nil
+    codexInBackground = false
   }
 
   private func trackCodexSettlement(_ next: Task<Void, Never>) {
@@ -537,9 +541,15 @@ package final class DrawingLibraryBrowserModel {
 
   @discardableResult func generateCodex(_ draft: StudioCodexDraft, correcting: Bool,
     route: Binding<DrawingLibraryRoute>) -> Task<Void, Never> {
-    let current = codexRequest(draft, route: route)
-    guard current(), let codexTransport, let task = draft.run(correcting: correcting, transport: codexTransport,
-      library: sketches.library, status: corpusCaptureStatus, current: current) else { return Task {} }
+    // Admission freezes the requested photo, model, direction and approval.
+    // Only the draft and Studio lifetime own the response after that point.
+    guard codexRequest(draft, route: route)(), let codexTransport,
+      let task = draft.run(correcting: correcting, transport: codexTransport, library: sketches.library,
+        status: corpusCaptureStatus, current: { [weak self, weak draft] in
+          guard let self, let draft else { return false }
+          return !self.isClosed && !self.sketches.isClosing && self.codexDraft === draft && !Task.isCancelled
+        }) else { return Task {} }
+    codexInBackground = true
     codexTask = task
     return task
   }
@@ -557,16 +567,19 @@ package final class DrawingLibraryBrowserModel {
           await candidate.capture?.finish(drawing: reference, boundInput: retained.input,
             previewRecipe: candidate.value.preview,
             parents: candidate.parents, corrected: !candidate.parents.isEmpty, lineageUnavailable: candidate.lineageUnavailable)
-          guard current() else { return }
+          guard codexDraft === draft else { return }
+          let present = current()
           codexTask = nil
           codexDraft = nil
+          codexInBackground = false
+          guard present else { return }
           var destination = route.wrappedValue
           destination.showDrawing(reference, forPhoto: candidate.value.photo?.frozen.photo.reference)
           route.wrappedValue = destination
           await restore(destination, isStillCurrent: { route.wrappedValue == destination })
         }
       } catch {
-        if current() { draft.saveFailed(error) }
+        if codexDraft === draft { draft.saveFailed(error) }
       }
     }
     codexTask = task

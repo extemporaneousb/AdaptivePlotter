@@ -1847,7 +1847,11 @@ paths supports population artists, controlled comparisons and descendants.
 Existing drawings and judgments retain their original evidence. The sidebar
 counts saved Drawing revisions under the exact photo. Day disclosure is
 independent of photo selection. **History** lists resumable sessions.
-The default action explores varied styles on the selected crop. **More like this**
+The default action explores varied styles on the selected crop. **Explore Artists**
+previews up to five distinct examples for a registered artist without writing
+history. **Use drawing** publishes the displayed panel to history and keeps the
+chosen card selected. Its focused variations retain the artist across reopening.
+**More like this**
 uses only the chosen drawing as the parent and structural baseline for a new
 set. Opening the crop and returning restores the selection and prior settings.
 Choosing a card, exploring and requesting variations create no votes or saved Drawings.
@@ -1862,7 +1866,10 @@ variant. The prompt menu supplies editable portrait directions for the selected
 input. Each submission needs explicit approval. Changing the instructions,
 model, reasoning or input clears approval. A correction uses the original
 instructions, model and reasoning level. An accepted drawing has its own
-bounded, cancellable wait. Studio never resubmits a timed-out turn on its own.
+bounded, cancellable wait. Studio owns a single submitted request across
+tab and photo changes until cancellation, discard, save or shutdown. Completion
+leaves the active selection alone and offers review. Studio never resubmits
+a timed-out turn on its own.
 Saving a result from a new crop retains the exact input and Drawing together.
 The Drawing receipt records the selected model and reasoning level.
 
