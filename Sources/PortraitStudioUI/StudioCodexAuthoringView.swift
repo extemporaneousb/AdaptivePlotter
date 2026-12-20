@@ -20,6 +20,7 @@ struct StudioCodexAuthoringView: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           if draft.phase == .ready { inputForm }
+          if draft.phase == .generating, let progress = draft.progress { drawingStatus(progress) }
           if let message = draft.message { Text(message).foregroundStyle(.red).textSelection(.enabled) }
           ForEach(Array(draft.diagnostics.enumerated()), id: \.offset) { item in
             Text(item.element.detail).foregroundStyle(.red).textSelection(.enabled)
@@ -36,42 +37,53 @@ struct StudioCodexAuthoringView: View {
   }
 
   private var inputForm: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      TextField("Drawing instructions", text: Binding(get: { draft.instruction }, set: {
-        draft.instruction = $0; draft.approval = false
-      }), axis: .vertical)
-        .lineLimit(3...8)
-        .accessibilityIdentifier("drawing.codex.instructions")
-      Picker("Input", selection: Binding(get: { draft.usePhoto }, set: {
-        draft.usePhoto = $0; draft.approval = false
-      })) {
-        Text("Blank field").tag(false)
-        if let ref = draft.photoReference {
-          Text(draft.crop == nil ? "Prepared photo variant \(ref.revision.uuidString.prefix(8))" : "Current crop").tag(true)
+    VStack(alignment: .leading, spacing: 10) {
+      Picker("Prompt", selection: Binding(get: { draft.prompt }, set: { draft.selectPrompt($0) })) {
+        ForEach(StudioDrawingPrompt.allCases, id: \.self) { choice in
+          if choice == .robot || choice == .sad { Divider() }
+          Text(choice.rawValue).tag(Optional(choice))
         }
-      }.pickerStyle(.radioGroup)
-        .accessibilityIdentifier("drawing.codex.input")
-      if let ref = draft.photoReference {
-        if draft.usePhoto {
+        Divider()
+        Text("Custom").tag(nil as StudioDrawingPrompt?)
+      }
+      .pickerStyle(.menu)
+      .accessibilityIdentifier("drawing.agent.prompt")
+      TextField("Drawing instructions", text: $draft.instruction, axis: .vertical)
+        .lineLimit(4...8)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("drawing.codex.instructions")
+      HStack(alignment: .top, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
+          if let ref = draft.photoReference {
+            Picker("Input", selection: $draft.usePhoto) {
+              Text(draft.crop == nil ? "Prepared photo variant \(ref.revision.uuidString.prefix(8))" : "Current crop").tag(true)
+              Text("Blank field").tag(false)
+            }.pickerStyle(.radioGroup)
+              .accessibilityIdentifier("drawing.codex.input")
+          } else {
+            Text("Blank field").font(.headline)
+            Text("Choose a photo in Drawing to use its crop, or a saved variant in Photos.").foregroundStyle(.secondary)
+          }
+          if let observation = draft.observation { targetOption(observation) }
+          if !draft.useTarget {
+            LabeledContent("Intended height (mm)") {
+              TextField("Optional", text: Binding(get: { draft.requestedHeight }, set: {
+                draft.requestedHeight = $0
+                draft.approval = false
+              })).textFieldStyle(.roundedBorder).frame(maxWidth: 120)
+                .accessibilityLabel("Intended height in millimeters")
+            }.frame(maxWidth: 320)
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        if let ref = draft.photoReference, draft.usePhoto {
           Group {
             if let crop = draft.crop {
               PortraitAuthoringImage(data: crop.png, identity: ref.digest.description, maximumDimension: 320)
             } else {
               DrawingLibraryThumbnail(library: library, source: .input(ref), maximumDimension: 320)
             }
-          }.frame(width: 158, height: 158).accessibilityLabel("Selected prepared raster")
+          }.frame(width: 148, height: 148).accessibilityLabel("Selected prepared raster")
         }
-      } else {
-        Text("Choose a photo in Drawing to use its current crop, or choose a saved variant in Photos.").foregroundStyle(.secondary)
-      }
-      if let observation = draft.observation { targetOption(observation) }
-      if !draft.useTarget {
-        LabeledContent("Intended height (mm)") {
-          TextField("Optional", text: Binding(get: { draft.requestedHeight }, set: {
-            draft.requestedHeight = $0; draft.approval = false
-          })).textFieldStyle(.roundedBorder).frame(maxWidth: 120)
-            .accessibilityLabel("Intended height in millimeters")
-        }.frame(maxWidth: 320)
       }
     }
   }
@@ -125,11 +137,44 @@ struct StudioCodexAuthoringView: View {
     }
   }
 
+  private func drawingStatus(_ progress: DrawingModelProgress) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      TimelineView(.periodic(from: .now, by: 1)) { _ in
+        HStack {
+          ProgressView().controlSize(.small)
+          Text(statusLabel(progress.stage)).font(.headline)
+          Spacer()
+          Text(progress.started.duration(to: .now).formatted(.time(pattern: .minuteSecond)))
+            .monospacedDigit().foregroundStyle(.secondary)
+        }
+      }
+      Text([draft.prompt?.rawValue ?? "Custom", draft.selectedOption?.title ?? draft.model.model,
+        draft.model.effort.map { "\($0.title) reasoning" }].compactMap { $0 }.joined(separator: " · "))
+        .foregroundStyle(.secondary)
+      Text(draft.instruction).fixedSize(horizontal: false, vertical: true)
+      Text("Detailed drawings can take several minutes. Cancel stops waiting and closes this draft.")
+        .font(.callout).foregroundStyle(.secondary)
+    }
+    .padding(.vertical, 12)
+    .accessibilityIdentifier("drawing.agent.progress")
+  }
+
+  private func statusLabel(_ stage: DrawingModelProgress.Stage) -> String {
+    switch stage {
+    case .starting: "Starting \(draft.providerName)…"
+    case .connecting: "Connecting to \(draft.providerName)…"
+    case .submitting: "Sending drawing request…"
+    case .waiting: "Waiting for \(draft.providerName) to draw…"
+    case .receiving: "Receiving drawing…"
+    case .checking: "Checking strokes…"
+    }
+  }
+
   private var controls: some View {
     HStack {
-      if draft.busy {
+      if draft.phase == .preparing || draft.phase == .saving {
         ProgressView().controlSize(.small)
-        Text(draft.phase == .preparing ? "Loading the input…" : draft.phase == .saving ? "Saving Drawing…" : "Waiting for \(draft.providerName)…")
+        Text(draft.phase == .preparing ? "Loading the input…" : "Saving Drawing…")
       }
       Spacer()
       Button(draft.busy ? "Cancel" : "Close", action: close)

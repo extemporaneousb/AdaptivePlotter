@@ -50,13 +50,33 @@ final class StudioCodexDraft {
   var selectedOption: DrawingModelOption? { models.first { $0.id == model.model } }
   var modelReady: Bool { catalog == nil || selectedOption != nil }
   var providerName: String { catalog?.providerName ?? "Codex" }
-  var instruction = ""
-  var usePhoto = false
+  private(set) var prompt: StudioDrawingPrompt? = .portrait
+  private var customInstruction = ""
+  var instruction: String {
+    get { prompt?.instructions(usePhoto: usePhoto) ?? customInstruction }
+    set {
+      guard phase == .ready, newValue != instruction else { return }
+      customInstruction = newValue
+      prompt = nil
+      approval = false
+    }
+  }
+
+  func selectPrompt(_ choice: StudioDrawingPrompt?) {
+    guard phase == .ready, prompt != choice else { return }
+    prompt = choice
+    approval = false
+  }
+
+  var usePhoto = false {
+    didSet { if oldValue != usePhoto { approval = false } }
+  }
   var useTarget = false
   var requestedHeight = ""
   var approval = false
   private(set) var phase: Phase = .ready
   private(set) var message: String?
+  private(set) var progress: DrawingModelProgress?
   private(set) var diagnostics: [CorpusDiagnostic] = []
   private(set) var candidate: Candidate?
   private var refusal: StudioCodexRepair?
@@ -203,6 +223,7 @@ final class StudioCodexDraft {
     let parents = correcting ? retainedRefusal.map { [$0] } ?? [] : []
     let lineageUnavailable = correcting && parents.isEmpty ? "The preceding refusal is not retained under the admitted consent." : nil
     return Task {
+      defer { progress = nil }
       var capture: PortraitCorpusCapture?
       let raw = StudioCodexRaw()
       var admittedRequest: ArtistRequest<CodexStrokeProfile.Settings>?
@@ -252,6 +273,7 @@ final class StudioCodexDraft {
         }
         guard current() else { throw CancellationError() }
         let remote = try StudioCodexArtist.submission(for: request, repair: repair, preparedPNG: photo?.png, selection: model)
+        progress = remote.progress
         phase = .generating
         let result = try await StudioArtists.codex.make().draw(StudioCodexArtist(transport: transport, remote: remote,
           raw: raw), request: request)

@@ -16,7 +16,7 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
   private static let managedIdentity = CodexModelIdentity(model: CodexArtistProtocol.defaultModel,
     revision: "studio-stroke-existing-cli-1", effort: CodexArtistProtocol.defaultEffort)
   private let route: Route
-  private let timeout: Duration
+  private let responseTimeout: Duration
   private let report: @Sendable (String) -> Void
   private var active = false
 
@@ -33,7 +33,7 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
     self.report = report
     identity = Self.managedIdentity
     route = .managed
-    timeout = .seconds(180)
+    responseTimeout = CodexArtistProtocol.ResponseWindow.silenceLimit
   }
 
   #if DEBUG
@@ -44,14 +44,14 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
     identity = .init(model: CodexArtistProtocol.defaultModel, revision: "synthetic-loopback",
       effort: CodexArtistProtocol.defaultEffort)
     route = .loopback(loopbackPort)
-    self.timeout = timeout
+    responseTimeout = timeout
   }
 
   init(offlineIdentityProbe: URL) {
     report = { _ in }
     identity = Self.managedIdentity
     route = .offlineIdentity(offlineIdentityProbe)
-    timeout = .seconds(25)
+    responseTimeout = .seconds(25)
   }
   #endif
 
@@ -60,7 +60,7 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
   func availableModels() async throws -> [DrawingModelOption] {
     try Task.checkCancellation()
     if let discovered { return discovered.models }
-    let (result, hash) = try await run(.listModels, identity: identity, route: .discovery, timeout: .seconds(45))
+    let (result, hash) = try await run(.listModels, identity: identity, route: .discovery, setupTimeout: .seconds(60))
     guard case .models(let models) = result else { throw CodexModelError.noModels }
     discovered = (hash, models)
     return models
@@ -75,19 +75,20 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
         discovered?.models.contains(where: { $0.id == selection.model && $0.efforts.contains(effort) }) == true
       else { throw CodexModelError.unexpectedModel }
     }
-    let (result, _) = try await run(.submit(prepared), identity: choice, route: route, timeout: timeout,
+    let (result, _) = try await run(.submit(prepared), identity: choice, route: route, setupTimeout: .seconds(90),
       expectedHash: discovered?.hash)
     guard case .response(let response) = result else { throw CodexModelError.malformedResponse }
     return response
   }
 
   private func run(_ operation: CodexArtistProtocol.Operation, identity: CodexModelIdentity,
-    route: Route, timeout: Duration, expectedHash: String? = nil) async throws -> (CodexArtistProtocol.Result, String) {
+    route: Route, setupTimeout: Duration, expectedHash: String? = nil) async throws -> (CodexArtistProtocol.Result, String) {
     guard !active else { throw CodexModelError.unavailable }
     active = true
     defer { active = false }
     let report = report
-    let deadline = ContinuousClock.now.advanced(by: timeout)
+    let deadline = ContinuousClock.now.advanced(by: setupTimeout)
+    let responseTimeout = responseTimeout
     let cancellation = CodexCancellation()
     let work = Task.detached(priority: .userInitiated) {
       try cancellation.check(deadline: deadline)
@@ -95,11 +96,16 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
       if let expectedHash, expectedHash != cli.codeHash { throw CodexModelError.unsupportedCLI }
       try cancellation.check(deadline: deadline)
       let result = try Self.perform(operation, identity: identity, route: route, cli: cli, deadline: deadline,
-        cancellation: cancellation, report: report)
+        responseTimeout: responseTimeout, cancellation: cancellation, report: report)
       return (result, cli.codeHash)
     }
     let output = try await withTaskCancellationHandler(operation: {
-      try await work.value
+      do {
+        return try await work.value
+      } catch is CodexDeadlineExceeded {
+        try Task.checkCancellation()
+        throw operation.timeoutError
+      }
     }, onCancel: {
       cancellation.cancel()
     })
@@ -193,8 +199,8 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
   }
 
   private static func perform(_ operation: CodexArtistProtocol.Operation, identity: CodexModelIdentity,
-    route: Route, cli: Installation, deadline: ContinuousClock.Instant, cancellation: CodexCancellation,
-    report: (String) -> Void) throws -> CodexArtistProtocol.Result {
+    route: Route, cli: Installation, deadline: ContinuousClock.Instant, responseTimeout: Duration,
+    cancellation: CodexCancellation, report: (String) -> Void) throws -> CodexArtistProtocol.Result {
     let files = FileManager.default
     var name = Array("/private/tmp/portrait-studio-codex.XXXXXX".utf8CString)
     guard let scratchPath = name.withUnsafeMutableBufferPointer({ buffer in
@@ -353,7 +359,8 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
       catalogPath: catalog?.path, authStore: authStore, providerOverride: providerOverride,
       disabledFeatures: Self.disabledFeatures)
     return try CodexArtistProtocol.exchange(operation, client: child, identity: identity, configuration: configuration,
-      deadline: deadline, cancellation: cancellation, attest: { try child.verifyRunningIdentity(codeHash: cli.codeHash) }, report: report)
+      deadline: deadline, responseTimeout: responseTimeout, cancellation: cancellation,
+      attest: { try child.verifyRunningIdentity(codeHash: cli.codeHash) }, report: report)
   }
 
   private static let disabledFeatures = [
@@ -402,6 +409,8 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
   }
 }
 
+private struct CodexDeadlineExceeded: Error {}
+
 final class CodexCancellation: @unchecked Sendable {
   private let lock = NSLock()
   private var cancelled = false
@@ -410,7 +419,7 @@ final class CodexCancellation: @unchecked Sendable {
 
   func check(deadline: ContinuousClock.Instant) throws {
     if lock.withLock({ cancelled }) { throw CancellationError() }
-    if ContinuousClock.now >= deadline { throw CodexModelError.timedOut }
+    if ContinuousClock.now >= deadline { throw CodexDeadlineExceeded() }
   }
 }
 

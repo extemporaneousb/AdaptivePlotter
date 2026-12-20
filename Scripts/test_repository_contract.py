@@ -78,6 +78,7 @@ class RepositoryContractTests(unittest.TestCase):
             (CODEX, b"case (.discovery, .listModels)", b"case (.managed, .listModels)"),
             (CODEX, b"expectedHash != cli.codeHash", b"false"),
             (CODEX, b"CodexArtistProtocol.validModelID(identity.model)", b"true"),
+            (CODEX_PROTOCOL, b"min(now.advanced(by: silence), hardStop)", b"now.advanced(by: silence)"),
             (CODEX_PROTOCOL, b'inputs.contains("image")', b'true'),
             (CODEX_PROTOCOL, b'"allowProviderModelFallback": false', b'"allowProviderModelFallback": true'),
             (CODEX_PROTOCOL, b'"effort": effort.rawValue', b'"effort": "high"'),

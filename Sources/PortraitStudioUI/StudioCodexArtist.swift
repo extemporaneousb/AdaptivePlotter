@@ -56,6 +56,7 @@ struct StudioCodexArtist: Artist {
     guard response.identity == approvedIdentity else {
       throw StudioCodexError.identityMismatch
     }
+    remote.progress.update(.checking)
     await raw.set(response)
     await request.capture?.record(.artifact(.rawOutput, response.bytes))
     try Task.checkCancellation()

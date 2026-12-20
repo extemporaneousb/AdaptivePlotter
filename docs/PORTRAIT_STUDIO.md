@@ -145,6 +145,23 @@ starts at 100 × 100 field units unless you choose a target from Prepare. The
 original photo stays in the Library. Only the approved prepared raster is
 attached to a photo request.
 
+**Prompt** starts on **Ink portrait**. Choose another direction to replace the
+instructions. You can use any of these without typing.
+
+| Direction | Choices |
+| --- | --- |
+| Portrait styles | Ink portrait, Movie star, Woodcut, One flowing line |
+| Transformations | Robot, Fish, Owl, Constellation |
+| Expressions | Sad, Melancholy, Laughing, Curious |
+
+The text below the menu shows exactly what you are asking the artist to do.
+For example, **Robot** follows the sitter’s cheek shape with curved metal
+plates and fits lens rings around the eyes. **Blank field** asks for an
+invented face. Changing the input updates preset text automatically.
+Type in the box to switch to **Custom**. You can choose another preset and
+return to **Custom** to recover your edits within the draft. Custom text
+stays as written when you switch inputs. A new draft starts fresh.
+
 Choose **Model** and **Reasoning**. The initial choice is GPT-6.2-Astra
 with High reasoning when available. The model menu includes only visible
 Codex models that accept both instructions and images. Reasoning shows the
@@ -153,13 +170,12 @@ when possible and otherwise selects the new model’s default.
 
 Studio remembers the provider, model and reasoning level for the next draft.
 If a saved choice is unavailable, Studio shows a notice and requires review.
-Changing either menu clears approval. The menus use the signed CLI’s local
+Changing the prompt, model, reasoning or input clears approval. The menus use the signed CLI’s local
 catalog, so the list can include models your account cannot use. If the first
 request fails, **Edit Request** lets you change the selection and approve a
 new attempt without retyping the prompt.
 
-Enter the drawing instructions and, optionally, the intended height in
-millimeters. When the exact selected Drawing has a returned device
+Optionally set the intended height in millimeters. When the exact selected Drawing has a returned device
 preparation, **Use target from Prepare** offers that prior observation,
 including field, physical size, and whether the resolution came from
 simulation or controller readback. Studio offers this option only when
@@ -168,9 +184,23 @@ A placement-only response carries no device context. Prepare the new drawing
 independently in AdaptivePlotter.
 
 Before **Draw**, read the remote processing disclosure and allow that
-submission. Private corpus retention is independent. **Cancel** stops
-waiting for the response and prevents a late result from replacing the
-current selection. A parsing or compiler refusal shows its diagnostics.
+submission. Private corpus retention is independent. During drawing, the
+sheet shows the current stage and elapsed time. **Cancel** closes the draft
+and prevents a late result from replacing the current selection.
+
+A model list timeout is local. **Retry** reloads the list. A setup timeout
+happens before Studio sends the drawing. A submission or response timeout
+can mean the service has already received it. Studio never starts a second
+drawing automatically. After a failed first attempt, choose **Edit Request**
+to keep the prompt and crop, adjust settings and approve another attempt.
+A lower reasoning level can reduce the wait.
+
+Model discovery allows 60 seconds. Setup and request acknowledgement each
+allow 90 seconds. Once Codex accepts the turn, Studio allows 15 minutes
+without drawing output and at most 30 minutes for the response. Only
+drawing text for the accepted turn renews the wait.
+
+A parsing or compiler refusal shows its diagnostics.
 **Correct Once** sends the exact refusal and diagnostics along with the
 original context, model and reasoning level after separate approval. Studio offers one
 correction per draft when the exact refused text and diagnostics fit the

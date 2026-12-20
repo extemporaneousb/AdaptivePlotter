@@ -55,6 +55,7 @@ enum CodexArtistProtocol {
     let purpose: CodexModelRequest.Purpose
     let prompt: String
     let images: [Data]
+    let progress: DrawingModelProgress
 
     init(_ request: CodexModelRequest) throws {
       try CodexModelRequest.validatePrompt(request.prompt)
@@ -75,6 +76,7 @@ enum CodexArtistProtocol {
       purpose = request.purpose
       prompt = request.prompt
       images = request.images
+      progress = request.progress
     }
 
     var descriptionItems: [Packet] {
@@ -148,6 +150,37 @@ enum CodexArtistProtocol {
   enum Operation: Sendable {
     case listModels
     case submit(Input)
+
+    var timeoutError: CodexModelError {
+      switch self {
+      case .listModels: .discoveryTimedOut
+      case .submit(let input):
+        switch input.progress.stage {
+        case .starting, .connecting: .startupTimedOut
+        case .submitting: .submissionTimedOut
+        case .waiting, .receiving, .checking: .responseTimedOut
+        }
+      }
+    }
+  }
+
+  /// The response clock starts at turn acceptance. Only output for the
+  /// approved turn can renew the idle deadline, never unrelated notifications.
+  struct ResponseWindow {
+    static let silenceLimit: Duration = .seconds(15 * 60)
+    private let silence: Duration
+    private let hardStop: ContinuousClock.Instant
+    private(set) var deadline: ContinuousClock.Instant
+
+    init(start: ContinuousClock.Instant, silence: Duration = Self.silenceLimit) {
+      self.silence = silence
+      hardStop = start.advanced(by: .seconds(30 * 60))
+      deadline = min(start.advanced(by: silence), hardStop)
+    }
+
+    mutating func receivedOutput(at now: ContinuousClock.Instant) {
+      deadline = min(now.advanced(by: silence), hardStop)
+    }
   }
 
   enum Result: Sendable {
@@ -156,11 +189,12 @@ enum CodexArtistProtocol {
   }
 
   static func exchange(_ operation: Operation, client: any CodexProtocolIO, identity: CodexModelIdentity,
-    configuration: Configuration, deadline: ContinuousClock.Instant,
-    cancellation: CodexCancellation, attest: () throws -> Void,
+    configuration: Configuration, deadline setupDeadline: ContinuousClock.Instant,
+    responseTimeout: Duration = ResponseWindow.silenceLimit, cancellation: CodexCancellation, attest: () throws -> Void,
     report: (String) -> Void = { _ in }) throws -> Result {
     guard validModelID(identity.model), let effort = identity.effort else { throw CodexModelError.unexpectedModel }
     let cwd = configuration.cwd
+    var deadline = setupDeadline
     func send(_ method: String, id: Int? = nil, parameters: Packet) throws {
       var packet: Packet = ["method": method, "params": parameters]
       if let id { packet["id"] = id }
@@ -239,6 +273,7 @@ enum CodexArtistProtocol {
       guard configuration.catalogPath != nil else { throw CodexModelError.unsupportedIsolation }
       input = prepared
     }
+    input.progress.update(.connecting)
     if configuration.authStore == "file" {
       try send("account/read", id: 4, parameters: ["refreshToken": false])
       let account = try reply(4)
@@ -265,6 +300,9 @@ enum CodexArtistProtocol {
       throw CodexModelError.unsupportedIsolation
     }
     report("Ephemeral thread verified")
+    try cancellation.check(deadline: deadline)
+    deadline = ContinuousClock.now.advanced(by: .seconds(90))
+    input.progress.update(.submitting)
     try send("turn/start", id: 3, parameters: ["threadId": threadID, "input": input.descriptionItems,
       "model": identity.model, "effort": effort.rawValue, "environments": [], "additionalContext": [:],
       "approvalPolicy": "never", "sandboxPolicy": ["type": "readOnly", "networkAccess": false],
@@ -275,6 +313,9 @@ enum CodexArtistProtocol {
     guard let turnID = (accepted["turn"] as? Packet)?["id"] as? String, UUID(uuidString: turnID) != nil else {
       throw CodexModelError.malformedResponse
     }
+    var window = ResponseWindow(start: .now, silence: responseTimeout)
+    deadline = window.deadline
+    input.progress.update(.waiting)
     report("Drawing turn accepted")
     var state = Turn(threadID: threadID, turnID: turnID, cwd: cwd, model: identity.model, effort: effort,
       usingExistingLogin: configuration.authStore == "file")
@@ -285,6 +326,13 @@ enum CodexArtistProtocol {
           let output = try input.output(text)
           report("Verified complete drawing response")
           return .response(.init(bytes: output, identity: identity, cliVersion: String(version)))
+        }
+        if packet["method"] as? String == "item/agentMessage/delta",
+          let params = packet["params"] as? Packet, params["turnId"] as? String == turnID,
+          let delta = params["delta"] as? String, !delta.isEmpty {
+          input.progress.update(.receiving)
+          window.receivedOutput(at: .now)
+          deadline = window.deadline
         }
       } catch CodexModelError.disallowedActivity {
         report(rejectedEventCategory(packet))

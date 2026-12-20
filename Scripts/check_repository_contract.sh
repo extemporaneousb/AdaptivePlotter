@@ -49,9 +49,9 @@ fi
 if [ -f "$approved_codex_client" ]; then
     # Standalone installer or bundled CLI. Both require verified paths,
     # OpenAI signatures, reviewed refresh behavior and live PID attestation.
-    reviewed_codex_sha256='55015d9553094b93542dab39a949d6e3190ba0bc460bdc289e1172b291f692c4'
-    reviewed_codex_protocol_sha256='fe511cc0cb50a0a5427fba4738a587513a8791a28478245eac41ca46c485fde1'
-    reviewed_codex_transport_sha256='33b693cb6307b1e7bfa6ca49f59cb5b2bc84405250437a868721cdbaf0b4e30f'
+    reviewed_codex_sha256='7f50b4ded40606583463185a1e0992eda45ce17044d218140edc96fd6542c3c2'
+    reviewed_codex_protocol_sha256='de98eb4d08115348126a72ff33a6c7d1dd03edc73a50ac7660c464d6dc646865'
+    reviewed_codex_transport_sha256='4931b1d9ee2d744d0a18ce47fc4d913177d121d804ef0c277625c2d5a19b691c'
     actual_codex_sha256=$(shasum -a 256 "$approved_codex_client" | awk '{print $1}')
     actual_codex_protocol_sha256=''
     if [ -f "$approved_codex_protocol" ]; then
@@ -72,6 +72,7 @@ if [ -f "$approved_codex_client" ]; then
         ! rg -Fq 'inputs.contains("text"), inputs.contains("image")' "$approved_codex_protocol" ||
         ! rg -Fq '"allowProviderModelFallback": false' "$approved_codex_protocol" ||
         ! rg -Fq 'started["reasoningEffort"] as? String == effort.rawValue' "$approved_codex_protocol" ||
+        ! rg -Fq 'deadline = min(now.advanced(by: silence), hardStop)' "$approved_codex_protocol" ||
         ! rg -Fq 'try CodexModelRequest.validatePrompt(request.prompt)' "$approved_codex_protocol" ||
         ! rg -Fq 'public static let maximumPromptBytes = 384 * 1024' "$approved_codex_transport" ||
         ! rg -Fq 'let argv = [sandboxExecutable, "-p", profile, cliExecutable, "app-server", "--listen", "stdio://"]' "$approved_codex_client" ||

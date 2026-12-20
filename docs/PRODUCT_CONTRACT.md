@@ -1858,8 +1858,11 @@ Studio accepts Codex instructions on a blank field, a verified current crop or
 a retained variant. Prompt Agent offers models that accept both text and
 images, with reasoning levels specific to the selected model. Local discovery
 and draft previews make no remote request and publish no Drawing or photo
-variant. Each submission needs explicit approval. Changing either choice
-clears approval. A correction uses the original model and reasoning level.
+variant. The prompt menu supplies editable portrait directions for the selected
+input. Each submission needs explicit approval. Changing the instructions,
+model, reasoning or input clears approval. A correction uses the original
+instructions, model and reasoning level. An accepted drawing has its own
+bounded, cancellable wait. Studio never resubmits a timed-out turn on its own.
 Saving a result from a new crop retains the exact input and Drawing together.
 The Drawing receipt records the selected model and reasoning level.
 

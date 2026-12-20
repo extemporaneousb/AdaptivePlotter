@@ -137,6 +137,42 @@ struct CodexArtistClientTests {
     #expect(signedIn.sent.count == 3)
   }
 
+  @Test func drawingWindowStartsAtAcceptanceAndRemainsBounded() throws {
+    let start = ContinuousClock.now
+    var window = CodexArtistProtocol.ResponseWindow(start: start)
+    #expect(window.deadline == start.advanced(by: .seconds(900)))
+    window.receivedOutput(at: start.advanced(by: .seconds(840)))
+    #expect(window.deadline == start.advanced(by: .seconds(1740)))
+    window.receivedOutput(at: start.advanced(by: .seconds(1700)))
+    #expect(window.deadline == start.advanced(by: .seconds(1800)))
+
+    let input = try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape"))
+    let script = Script(extra: [Script.event("item/reasoning/textDelta", ["delta": "ignored"]),
+      Script.event("thread/tokenUsage/updated", [:]), Script.event("item/agentMessage/delta", ["delta": "{"])])
+    #expect(try run(input, script: script) == Self.stroke)
+    #expect(input.progress.stage == .receiving)
+    // Startup is limited to two seconds by the test. Acknowledgement and
+    // the drawing response get their own deadlines.
+    let times = script.receiveDeadlines
+    try #require(times.count >= 9)
+    #expect(times[3] > times[2] && times[5] > start.advanced(by: .seconds(899)))
+    #expect(times[5] == times[6] && times[6] == times[7])
+    #expect(times[8] > times[7])
+  }
+
+  @Test func timeoutReportsWhetherDrawingCouldHaveBeenSubmitted() throws {
+    let input = try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape"))
+    let request = CodexArtistProtocol.Operation.submit(input)
+    #expect(CodexArtistProtocol.Operation.listModels.timeoutError == .discoveryTimedOut)
+    #expect(request.timeoutError == .startupTimedOut)
+    input.progress.update(.connecting)
+    #expect(request.timeoutError == .startupTimedOut)
+    input.progress.update(.submitting)
+    #expect(request.timeoutError == .submissionTimedOut)
+    input.progress.update(.waiting)
+    #expect(request.timeoutError == .responseTimedOut)
+  }
+
   @Test func scriptedRPCRefusesToolsReroutesAndDuplicateTerminalText() throws {
     let input = try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape", images: [Self.fixturePNG]))
     let success = Script(extra: [])
@@ -239,7 +275,7 @@ struct CodexArtistClientTests {
   func signedCLIThroughLoopback() async throws {
     let port = try #require(Self.fixturePort)
     let mode = try #require(Self.fixtureMode)
-    let client = CodexArtistClient(loopbackPort: port, timeout: mode == "timeout" ? .seconds(8) : .seconds(25))
+    let client = CodexArtistClient(loopbackPort: port, timeout: mode == "timeout" ? .seconds(2) : .seconds(25))
     let assessment = mode == "assessment"
     let alternate = ProcessInfo.processInfo.environment["STUDIO_CODEX_LOOPBACK_ALTERNATE"] == "1"
     let selection = DrawingModelIdentity(model: "gpt-6.3-astra", revision: client.identity.revision, effort: .medium)
@@ -267,7 +303,8 @@ struct CodexArtistClientTests {
     case "malformed":
       await #expect(throws: CodexModelError.malformedResponse) { try await client.invoke(request) }
     case "timeout":
-      await #expect(throws: CodexModelError.timedOut) { try await client.invoke(request) }
+      await #expect(throws: CodexModelError.responseTimedOut) { try await client.invoke(request) }
+      #expect(request.progress.stage == .waiting)
     case "cancel":
       let path = try #require(ProcessInfo.processInfo.environment["STUDIO_CODEX_SYNTHETIC_TURN_MARKER"])
       let marker = URL(fileURLWithPath: path)
@@ -277,7 +314,7 @@ struct CodexArtistClientTests {
       try #require(folder.deletingLastPathComponent().path == "/private/tmp")
       let task = Task { try await client.invoke(request) }
       defer { task.cancel() }
-      let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+      let deadline = ContinuousClock.now.advanced(by: .seconds(30))
       while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(15))
       }
@@ -336,6 +373,7 @@ struct CodexArtistClientTests {
 
     private var queued: ArraySlice<Packet>
     private(set) var sent: [Packet] = []
+    private(set) var receiveDeadlines: [ContinuousClock.Instant] = []
 
     init(extra: [Packet], changedConfiguration: Bool = false, changedThreadSettings: Bool = false,
       accountType: String? = nil, configEffort: String = "high", threadEffort: String = "high",
@@ -402,6 +440,7 @@ struct CodexArtistClientTests {
     }
 
     func receive(deadline: ContinuousClock.Instant, cancellation: CodexCancellation) throws -> Data {
+      receiveDeadlines.append(deadline)
       guard let next = queued.popFirst() else { throw CodexModelError.malformedResponse }
       return try JSONSerialization.data(withJSONObject: next)
     }

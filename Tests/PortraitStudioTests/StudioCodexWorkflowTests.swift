@@ -267,8 +267,13 @@ struct StudioCodexWorkflowTests {
     let draft = try #require(browser.beginCodexAuthoring(route: route))
     #expect(sketches.selected == nil && route.drawing == nil && draft.photoReference == input.reference)
     #expect(!draft.usePhoto)
-    draft.instruction = "Trace the prepared synthetic shape."
     draft.usePhoto = true
+    draft.selectPrompt(.movieStar)
+    try await mount(StudioCodexAuthoringView(draft: draft, library: library,
+      generate: { _ in }, save: {}, close: {}).padding(20), name: "StudioPhotoPrompt",
+      labels: ["Movie star", "background bare", "Prepared photo", "Intended height", "Allow this submission"],
+      size: CGSize(width: 640, height: 570))
+    draft.instruction = "Trace the prepared synthetic shape."
     draft.approval = true
     await browser.generateCodex(draft, correcting: false, route: navigation).value
     let candidate = try #require(draft.candidate, Comment(rawValue: draft.message ?? "No candidate was compiled"))
@@ -349,6 +354,12 @@ struct StudioCodexWorkflowTests {
     let late = browser.generateCodex(first, correcting: false, route: navigation)
     await transport.waitUntilFirstInvocation()
     #expect(first.phase == .generating)
+    let progress = try #require(first.progress)
+    progress.update(.waiting)
+    try await mount(StudioCodexAuthoringView(draft: first, library: library,
+      generate: { _ in }, save: {}, close: {}).padding(20), name: "StudioWaitingForDrawing",
+      labels: ["Waiting for Codex", "First synthetic shape", "Cancel"],
+      size: CGSize(width: 640, height: 570))
     browser.dismissCodexAuthoring()
     let replacement = try #require(browser.beginCodexAuthoring(route: route))
     replacement.instruction = "Replacement synthetic shape"
@@ -357,6 +368,7 @@ struct StudioCodexWorkflowTests {
     let settled = try #require(replacement.candidate?.value)
     await transport.releaseFirst()
     await late.value
+    #expect(first.progress == nil && replacement.progress == nil)
     #expect(replacement.candidate?.value.attempt == settled.attempt && first.candidate == nil)
     browser.dismissCodexAuthoring()
     var discarded: CorpusAttempt?
@@ -785,6 +797,7 @@ struct StudioCodexWorkflowTests {
       try #require(draft.model.model == "gpt-6.3-astra" && draft.model.effort == .medium)
     }
     let selected = draft.model
+    draft.selectPrompt(.robot)
     if ProcessInfo.processInfo.environment["STUDIO_CODEX_FIXTURE_OUTPUT"] != nil {
       try await mount(StudioCodexAuthoringView(draft: draft, library: library,
         generate: { _ in }, save: {}, close: {}).padding(20), name: "StudioCodexPicker",
@@ -833,7 +846,7 @@ struct StudioCodexWorkflowTests {
     draft.selectEffort(.medium)
     try await mount(StudioCodexAuthoringView(draft: draft, library: library,
       generate: { _ in }, save: {}, close: {}).padding(20), name: "StudioModelPicker",
-      labels: ["Model", "Reasoning", "Second", "Medium", "Allow this submission"],
+      labels: ["Model", "Reasoning", "Second", "Medium", "Ink portrait", "Invent a face", "background bare", "Allow this submission"],
       size: CGSize(width: 640, height: 570))
     #expect(!draft.approval && !draft.canGenerate)
     await library.closeLibrary()

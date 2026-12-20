@@ -8,6 +8,24 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Portrait prompts and Codex drawing waits, 2026-12-19
+
+[Prompt tests](../Tests/PortraitStudioTests/StudioDrawingToolsTests.swift)
+checked 12 distinct directions, blank-field wording, custom text recovery,
+fresh approval and identical instructions for a crop and its correction.
+[The native sheet](../Tests/PortraitStudioTests/StudioCodexWorkflowTests.swift)
+was exercised at 640 × 570 with a selected variant and a pending drawing.
+
+The signed Intel CLI 0.179.0 connected to a local synthetic endpoint with
+a known PNG and GPT-6.2-Astra at High. Holding the drawing output for 190
+seconds produced a verified reply after about 206 seconds, beyond the old
+180-second limit. Separate runs checked cancellation, a deliberately stalled
+turn with one submission, model rerouting and a prohibited tool request.
+[Protocol tests](../Tests/PortraitStudioTests/CodexArtistClientTests.swift)
+checked that only matching drawing text renews the wait and that the
+30-minute cap holds with simulated timestamps. These checks isolate Studio’s
+deadlines. The previous timeout message did not identify the failing stage.
+
 ## Prompt Agent model and reasoning selection, 2026-12-19
 
 The signed standalone Codex CLI 0.179.0 on Intel returned 12 visible models

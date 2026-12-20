@@ -10,6 +10,32 @@ import Testing
 @Suite("Drawing workspace authoring", .serialized)
 @MainActor
 struct StudioDrawingToolsTests {
+  @Test("Each prompt works without typing and changes invalidate submission approval")
+  func presetDirections() throws {
+    let draft = StudioCodexDraft(photoReference: nil, photoOwner: nil, observation: nil,
+      model: DrawingToolsTransport().identity)
+    #expect(draft.prompt == .portrait && !draft.approval)
+    var unique = Set<String>()
+    for choice in StudioDrawingPrompt.allCases {
+      draft.selectPrompt(choice)
+      #expect(!draft.approval && !draft.canGenerate)
+      #expect(draft.instruction == choice.instructions(usePhoto: false))
+      #expect(!draft.instruction.contains("this crop"))
+      #expect(unique.insert(draft.instruction).inserted)
+      draft.approval = true
+      #expect(draft.canGenerate)
+    }
+    let original = draft.instruction
+    draft.instruction += " Keep the freckles."
+    #expect(draft.prompt == nil && !draft.approval)
+    draft.selectPrompt(.fish)
+    draft.approval = true
+    draft.usePhoto = true
+    #expect(!draft.approval && draft.instruction == StudioDrawingPrompt.fish.instructions(usePhoto: true))
+    draft.selectPrompt(nil)
+    #expect(draft.instruction == original + " Keep the freckles.")
+  }
+
   @Test("An unavailable crop offers a blank field and requires a new approval")
   func unavailableCrop() async {
     let draft = StudioCodexDraft(photoReference: nil, photoOwner: nil, observation: nil,
@@ -41,7 +67,7 @@ struct StudioDrawingToolsTests {
     let data = try JSONEncoder().encode(original.preference)
     let restored = draft()
     await restored.loadModels(preferred: try JSONDecoder().decode(StudioCodexDraft.Preference.self, from: data))
-    #expect(restored.model == original.model && !restored.approval && restored.instruction.isEmpty)
+    #expect(restored.model == original.model && !restored.approval && restored.prompt == .portrait && restored.instruction != original.instruction)
     #expect(restored.modelNotice == nil)
     let stale = draft()
     await stale.loadModels(preferred: .init(provider: "Fixture", model: "Second", effort: "high"))
@@ -52,13 +78,14 @@ struct StudioDrawingToolsTests {
     #expect(await provider.requests.isEmpty)
   }
 
-  @Test("An unavailable model leaves an editable prompt and requires a fresh approval")
-  func unavailableModel() async throws {
+  @Test("A failed request keeps its prompt and requires new approval",
+    arguments: [CodexModelError.unavailable, .responseTimedOut, .startupTimedOut, .submissionTimedOut])
+  func unavailableModel(failure: CodexModelError) async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
     let sketches = PortraitSketchCollection(library: library)
-    let transport = DrawingToolsTransport(selectable: true, failFirst: true)
+    let transport = DrawingToolsTransport(selectable: true, failFirst: failure)
     let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches, codexTransport: transport)
     var route = DrawingLibraryRoute()
     let navigation = Binding(get: { route }, set: { route = $0 })
@@ -69,6 +96,7 @@ struct StudioDrawingToolsTests {
     draft.approval = true
     await browser.generateCodex(draft, correcting: false, route: navigation).value
     try #require(draft.canEditFailedRequest && !draft.approval)
+    #expect(draft.message == failure.localizedDescription && draft.progress == nil)
     draft.editFailedRequest()
     draft.selectModel("Second")
     #expect(draft.instruction == "Draw a triangle." && !draft.canGenerate && draft.message == nil)
@@ -118,8 +146,10 @@ struct StudioDrawingToolsTests {
     #expect(try await library.inputs(for: photo).entries.isEmpty)
     #expect(await transport.requests.isEmpty)
     if !blank { _ = try await library.setCorpusRetentionEnabled(true) }
+    draft.selectPrompt(.robot)
     draft.usePhoto = !blank
-    draft.instruction = "Draw a triangle."
+    let approvedText = StudioDrawingPrompt.robot.instructions(usePhoto: !blank)
+    #expect(draft.instruction == approvedText && draft.prompt == .robot)
     draft.approval = true
     draft.selectModel("Second")
     #expect(draft.model.effort == .low && !draft.canGenerate && !draft.approval)
@@ -134,6 +164,8 @@ struct StudioDrawingToolsTests {
     await browser.generateCodex(draft, correcting: false, route: navigation).value
     if !blank {
       try #require(draft.canCorrect && !draft.approval, Comment(rawValue: draft.message ?? "Expected a geometry refusal"))
+      draft.selectPrompt(.movieStar)
+      #expect(draft.prompt == .robot)
       draft.selectModel("Fixture")
       draft.selectEffort(.low)
       #expect(draft.model == choice)
@@ -148,7 +180,7 @@ struct StudioDrawingToolsTests {
     let candidate = try #require(draft.candidate, Comment(rawValue: draft.message ?? "No candidate"))
     let requests = await transport.requests
     #expect(requests.count == (blank ? 1 : 2) && requests.allSatisfy { $0.images == (blank ? [] : [crop.png]) })
-    #expect(requests.allSatisfy { $0.selection == choice })
+    #expect(requests.allSatisfy { $0.selection == choice && $0.prompt.contains(approvedText) })
     #expect(candidate.value.drawing.input == (blank ? .none : .present(crop.frozen.reference)))
     #expect(try await library.inputs(for: photo).entries.isEmpty)
     #expect(try await library.drawings(in: .all).entries.isEmpty)
@@ -191,8 +223,8 @@ actor DrawingToolsTransport: DrawingModelProvider, DrawingModelCatalog {
 
   nonisolated let identity = CodexModelIdentity(model: "Fixture", revision: "local")
   let refuseFirst: Bool
-  let failFirst: Bool
-  init(refuseFirst: Bool = false, selectable: Bool = false, failFirst: Bool = false) {
+  let failFirst: CodexModelError?
+  init(refuseFirst: Bool = false, selectable: Bool = false, failFirst: CodexModelError? = nil) {
     self.failFirst = failFirst
     self.refuseFirst = refuseFirst
     self.selectable = selectable
@@ -200,7 +232,7 @@ actor DrawingToolsTransport: DrawingModelProvider, DrawingModelCatalog {
   private(set) var requests: [CodexModelRequest] = []
   func invoke(_ request: CodexModelRequest) async throws -> CodexModelResponse {
     requests.append(request)
-    if failFirst && requests.count == 1 { throw CodexModelError.unavailable }
+    if let failFirst, requests.count == 1 { throw failFirst }
     let identity = request.selection ?? self.identity
     if refuseFirst && requests.count == 1 {
       return .init(bytes: Data("FIELD 100 100\nSTROKE 10 10 50 101 90 10\n".utf8), identity: identity)

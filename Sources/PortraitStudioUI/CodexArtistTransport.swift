@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PortraitCore
 
 /// The chosen model and the revision of the controlled invocation profile.
@@ -26,6 +27,19 @@ public struct DrawingModelIdentity: Equatable, Sendable {
   }
 }
 
+/// Local, per-attempt status shared by the provider and the sheet. No
+/// response bytes or reasoning content enter this progress indicator.
+public final class DrawingModelProgress: Sendable {
+  public enum Stage: Sendable {
+    case starting, connecting, submitting, waiting, receiving, checking
+  }
+
+  let started = ContinuousClock.now
+  private let state = OSAllocatedUnfairLock(initialState: Stage.starting)
+  public var stage: Stage { state.withLock { $0 } }
+  public func update(_ stage: Stage) { state.withLock { $0 = stage } }
+}
+
 /// Studio supplies a bounded submission. The optional image inputs contain only
 /// prepared raster bytes in the same order as the prompt's labels.
 public struct DrawingModelRequest: Sendable {
@@ -42,6 +56,7 @@ public struct DrawingModelRequest: Sendable {
   public let images: [Data]
 
   public let selection: DrawingModelIdentity?
+  public let progress = DrawingModelProgress()
 
   public init(purpose: Purpose, prompt: String, images: [Data] = [], selection: DrawingModelIdentity? = nil) {
     self.selection = selection
@@ -150,7 +165,10 @@ public enum CodexModelError: LocalizedError, Equatable, Sendable {
   case malformedResponse
   case unexpectedModel
   case disallowedActivity
-  case timedOut
+  case discoveryTimedOut
+  case startupTimedOut
+  case submissionTimedOut
+  case responseTimedOut
 
   public var errorDescription: String? {
     switch self {
@@ -166,7 +184,10 @@ public enum CodexModelError: LocalizedError, Equatable, Sendable {
     case .malformedResponse: "Codex did not return a complete response for this Studio action."
     case .unexpectedModel: "Codex did not confirm the selected model and reasoning level. Choose another combination and try again."
     case .disallowedActivity: "Studio rejected a Codex protocol event outside its restricted mode."
-    case .timedOut: "The restricted Codex invocation timed out."
+    case .discoveryTimedOut: "The local Codex model list timed out. Retry to reload it."
+    case .startupTimedOut: "Codex timed out during setup. No drawing request was sent. Check your Codex sign-in and connection."
+    case .submissionTimedOut: "Codex did not confirm the request in time. It may still have reached the service. Studio did not resend it."
+    case .responseTimedOut: "Codex accepted the request but did not finish in time. Studio stopped waiting. For a faster attempt, try a lower reasoning level."
     }
   }
 }
