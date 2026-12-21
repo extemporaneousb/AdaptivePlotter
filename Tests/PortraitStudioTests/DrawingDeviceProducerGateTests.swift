@@ -106,11 +106,11 @@ struct DrawingDeviceProducerGateTests {
     }
     let dash = try builder.appendStroke([Point2(x: 10, y: 60), Point2(x: 10.625, y: 60)], style: style)
     let program = try StrokeCompiler.compile(builder.document())
-    let artwork = try PopulationArtwork(program)
+    let artwork = try ArtistArtwork(program)
     #expect(artwork.estimate.meetsMinimums)
     #expect(artwork.estimate.policy.usesReferenceHeight)
-    #expect(throws: PopulationArtwork.Refusal.clearance) { try PopulationArtwork(program, heightMM: 95) }
-    #expect(throws: PopulationArtwork.Refusal.detail(3)) { try PopulationArtwork(program, heightMM: 50) }
+    #expect(throws: ArtistArtwork.Refusal.clearance) { try ArtistArtwork(program, heightMM: 95) }
+    #expect(throws: ArtistArtwork.Refusal.detail(3)) { try ArtistArtwork(program, heightMM: 50) }
     let bounds = try AxisAlignedBounds<MachineSpace>(minX: 0, minY: 0, maxX: 250, maxY: 250)
     let region = try DrawableMachineRegion(bounds: bounds)
     let hash = try Digest(bytes: Array(repeating: 7, count: Digest.byteCount))
@@ -132,7 +132,7 @@ struct DrawingDeviceProducerGateTests {
     let machine = Self.machine()
     let full = try prepare(100, machine: machine)
     #expect(full.scheduledStrokes.map(\.id) == program.strokes.map(\.id))
-    #expect(try PopulationArtwork(program, target: full.capture.target).program == program)
+    #expect(try ArtistArtwork(program, target: full.capture.target).program == program)
     for height in [80.0, 60, 50] {
       #expect(throws: DrawingDevicePreparation.Refusal.insufficientMaterialDetail) { try prepare(height, machine: machine) }
     }

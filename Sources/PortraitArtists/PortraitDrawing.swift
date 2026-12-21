@@ -1,4 +1,5 @@
 import CryptoKit
+import Drawing
 import Foundation
 import PlotterModel
 
@@ -368,7 +369,7 @@ package enum PortraitVectorizer {
     vectorOptions: PortraitVectorOptions = PortraitVectorOptions(),
     flowLayers: PortraitFlowRenderer.Layers? = nil
   ) throws -> DrawingProgram {
-    try StrokeCompiler.compile(document(from: raster, pose: pose, style: style, levels: levels,
+    try ArtistHost.compileForReview(document(from: raster, pose: pose, style: style, levels: levels,
       strokeStyle: strokeStyle, vectorOptions: vectorOptions, flowLayers: flowLayers))
   }
 

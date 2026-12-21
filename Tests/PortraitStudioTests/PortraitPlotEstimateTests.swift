@@ -44,6 +44,7 @@ struct PortraitPlotEstimateTests {
     let scaled = try #require(PortraitPlotEstimate(drawing: saved))
     #expect(!scaled.policy.usesReferenceHeight)
     #expect(scaled.policy.minimumLengthMM == 1)
+    #expect(scaled.details.contains("nominal pen width"))
     #expect(scaled.policy.minimumSpanMM == 0.5)
     #expect(scaled.policy.minimumSpacingMM == 1.5)
     #expect(scaled.inkMM == 8)
@@ -96,11 +97,25 @@ struct PortraitPlotEstimateTests {
     #expect(PortraitPlotEstimate(program: program, policy: other) == nil)
   }
 
+  @Test("The authored style controls reference detail without claiming a retained or measured pen")
+  func authoredReferenceWidth() throws {
+    let program = try artwork([[(1, 1), (1.6, 1)]], width: 0.8)
+    let drawing = try StudioDrawingFixture.drawing(program: program)
+    let estimate = try #require(PortraitPlotEstimate(drawing: drawing))
+    #expect(estimate.policy.penWidthMM == 0.8)
+    #expect(estimate.details.contains("0.8 mm reference pen width"))
+    #expect(estimate.firstViolation == 1)
+    let target = try simulatedTarget()
+    let placed = try #require(PortraitPlotEstimate(drawing: drawing, target: target))
+    #expect(placed.policy.penWidthMM == 0.3)
+  }
+
   @Test("Invalid assumptions and impossible arithmetic yield no estimate")
   func invalid() throws {
     #expect(Policy(requestedHeightMM: .nan) == nil)
     #expect(Policy(requestedHeightMM: 0) == nil)
     #expect(Policy(penWidthMM: .infinity) == nil)
+    #expect(Policy(referencePenWidthMM: 0) == nil)
     #expect(Policy(minimumLengthMM: -1) == nil)
     #expect(Policy(minimumSpanMM: 0) == nil)
     #expect(Policy(feedMMPerMinute: 0) == nil)
@@ -110,8 +125,8 @@ struct PortraitPlotEstimateTests {
     #expect(PortraitPlotEstimate(program: program, policy: policy) == nil)
   }
 
-  private func artwork(_ coordinates: [[(Double, Double)]]) throws -> DrawingProgram {
-    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+  private func artwork(_ coordinates: [[(Double, Double)]], width: Double = 0.4) throws -> DrawingProgram {
+    let style = try StrokeStyle(nominalLineWidth: width, penProfileID: PenProfileID())
     let strokes = try coordinates.enumerated().map { index, points in
       LogicalStroke(id: StrokeID(), path: try Polyline(points: points.map { try Point2(x: $0.0, y: $0.1) }),
         style: style, ordering: UInt32(index))

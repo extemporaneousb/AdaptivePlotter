@@ -6,8 +6,8 @@ import PortraitCore
 import PortraitLibrary
 
 extension PortraitAuthoringRenderer {
-  func codexCrop(photo: FrozenPhotoRecord, data: Data, options: PortraitAnalysisOptions,
-    displayedRaster: PortraitRaster?) async throws -> StudioCodexPhoto {
+  func preparedCrop(photo: FrozenPhotoRecord, data: Data, options: PortraitAnalysisOptions,
+    displayedRaster: PortraitRaster?) async throws -> StudioPreparedPhoto {
     let raster: PortraitRaster
     if let displayedRaster {
       raster = displayedRaster
@@ -20,9 +20,9 @@ extension PortraitAuthoringRenderer {
     let revision = PortraitVectorizer.stableID("studio-codex-crop-v1|\(photo.reference.digest)|\(digest)")
     guard let frozen = try PortraitDrawingImages.input(raster: raster, field: PortraitVectorizer.fieldExtent(for: raster),
       data: data, photo: photo, identity: .init(issuer: photo.reference.issuer, revision: revision)) else {
-      throw StudioCodexError.cropUnavailable
+      throw StudioCropError.cropUnavailable
     }
-    return try await StudioCodexPhoto.verify(frozen, photo: photo.reference)
+    return try await StudioPreparedPhoto.verify(frozen, photo: photo.reference)
   }
 }
 
@@ -168,8 +168,9 @@ struct StudioCodexArtist: Artist {
       seed: request.seed, refusedStroke: repair.map { String(decoding: $0.raw, as: UTF8.self) },
       observations: repair?.diagnostics.map(Observation.init)))
     guard let policy = PortraitPlotEstimate.Policy(target: request.target,
-      requestedHeightMM: request.requestedSize?.height, requestedWidthMM: request.requestedSize?.width) else {
-      throw StudioCodexError.fieldMismatch
+      requestedHeightMM: request.requestedSize?.height, requestedWidthMM: request.requestedSize?.width,
+      referencePenWidthMM: request.settings.style.nominalLineWidth) else {
+      throw StudioCropError.fieldMismatch
     }
     let mmPerY = policy.heightMM / request.settings.field.height
     let mmPerX = request.requestedSize.map { $0.width / request.settings.field.width } ?? mmPerY

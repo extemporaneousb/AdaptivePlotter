@@ -21,10 +21,10 @@ struct PopulationMarkTests {
 
   @Test("Active portrait kernels share a normalized, ranked, replayable crop")
   func geometry() throws {
-    #expect(PopulationArtist.active == [.flow, .tone, .contour, .sketch])
+    #expect(PopulationMarkSource.active == [.flow, .tone, .contour, .sketch])
     let bank = try PopulationMarkBank(raster: fixture)
-    #expect(Set(bank.layers.keys) == Set(PopulationArtist.active))
-    for artist in PopulationArtist.active {
+    #expect(Set(bank.layers.keys) == Set(PopulationMarkSource.active))
+    for artist in PopulationMarkSource.active {
       let marks = try #require(bank.layers[artist])
       #expect(!marks.isEmpty)
       #expect(marks.allSatisfy {
@@ -72,7 +72,7 @@ struct PopulationMarkTests {
     #expect(records.compactMap { $0["artist"] as? String } == names)
     let restored = try JSONDecoder().decode(PopulationMarkBank.self, from: encoded)
     #expect(restored.layers == bank.layers)
-    #expect(Set(PopulationArtist.active).isDisjoint(with: [.stipple, .hatch, .ribbon, .facets]))
+    #expect(Set(PopulationMarkSource.active).isDisjoint(with: [.stipple, .hatch, .ribbon, .facets]))
   }
 
   @Test("Older banks can contain fewer artists, never duplicate layers")
@@ -88,16 +88,16 @@ struct PopulationMarkTests {
 
   @Test("Every shipped registration appears in the linked guide and preserves its stable wire key")
   func catalog() throws {
-    let guide = try PopulationArtist.guide()
-    #expect(guide.components(separatedBy: "\n## ").count == PopulationArtist.catalog.count + 1)
-    for artist in PopulationArtist.allCases {
+    let guide = try PopulationMarkSource.guide()
+    #expect(guide.components(separatedBy: "\n## ").count == PopulationMarkSource.catalog.count + 1)
+    for artist in PopulationMarkSource.allCases {
       let key = try JSONEncoder().encode(artist)
       #expect(try JSONDecoder().decode(String.self, from: key) == artist.rawValue)
-      #expect(try JSONDecoder().decode(PopulationArtist.self, from: key) == artist)
-      #expect(guide.contains("## \(artist.title)\n") == PopulationArtist.catalog.contains(artist))
+      #expect(try JSONDecoder().decode(PopulationMarkSource.self, from: key) == artist)
+      #expect(guide.contains("## \(artist.title)\n") == PopulationMarkSource.catalog.contains(artist))
     }
     #expect(throws: DecodingError.self) {
-      try JSONDecoder().decode(PopulationArtist.self, from: Data(#""unknown-artist""#.utf8))
+      try JSONDecoder().decode(PopulationMarkSource.self, from: Data(#""unknown-artist""#.utf8))
     }
   }
 
@@ -119,22 +119,22 @@ struct PopulationMarkTests {
     ]
     #expect(StudioArtists.studies == studies.map { $0.0 })
     for (study, sources) in studies {
-      #expect(PopulationArtist.sources(for: study).map(\.id) == sources)
-      #expect(PopulationArtist.continuation.studies.contains(study))
+      #expect(PopulationMarkSource.sources(for: study).map(\.id) == sources)
+      #expect(PopulationMarkSource.continuation.studies.contains(study))
     }
   }
 
   @Test("Duplicate, cyclic, missing and unsupported component registrations are refused")
   func rejectedGraphs() {
-    func derived(_ id: String, from upstream: PopulationArtist, input: PopulationArtist.Input = .crop,
-      studies: [PopulationStudy] = [.styles]) -> PopulationArtist {
-      PopulationArtist(id, id, "Test transform", studies: studies, input: input,
-        renderer: .derived(upstream) { _, marks, _, _ in marks.map(\.points) })
+    func derived(_ id: String, from upstream: PopulationMarkSource, input: PopulationMarkSource.Input = .crop,
+      studies: [PopulationStudy] = [.styles]) -> PopulationMarkSource {
+      PopulationMarkSource(id, id, "Test transform", studies: studies, input: input,
+        proposal: .derived(upstream) { _, marks, _, _ in marks.map(\.points) })
     }
     let first = derived("first", from: .flow)
     let second = derived("second", from: first)
     let cycle = derived("first", from: second)
-    let invalid: [[PopulationArtist]] = [
+    let invalid: [[PopulationMarkSource]] = [
       [.flow], [second], [cycle, second], [derived("archived", from: .stipple)],
       [derived("face", from: .flow, input: .face)], [derived("mismatch", from: .swiftSketch)],
       [derived("repeated", from: .flow, studies: [.styles, .styles])]
@@ -178,7 +178,7 @@ struct PopulationMarkTests {
     var json = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
     let layers = try #require(json["bank"] as? [[String: Any]])
     json["bank"] = layers.filter { ($0["artist"] as? String) != "continuation" }
-    json["order"] = PopulationArtist.active.map(\.id)
+    json["order"] = PopulationMarkSource.active.map(\.id)
     let old = try JSONDecoder().decode(PortraitLinePool.self, from: JSONSerialization.data(withJSONObject: json))
     let extended = try PortraitLinePool(raster: old.raster, extending: old)
     #expect(extended.order.contains(.continuation))

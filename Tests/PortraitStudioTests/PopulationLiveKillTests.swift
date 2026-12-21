@@ -157,7 +157,7 @@ struct PopulationLiveKillTests {
 
   @Test("A reserve backfill favors distinct mark families and stroke sets over a near duplicate")
   func contrast() {
-    func member(_ family: PopulationArtist, _ lines: [Int]) -> PopulationMember {
+    func member(_ family: PopulationMarkSource, _ lines: [Int]) -> PopulationMember {
       .init(id: UUID(), name: family.title, lines: lines, parents: [],
         metrics: .init(family: family, salience: 0.5, coverage: 0.5, featureCoverage: 0.5,
           faceInk: 0.5, crowding: 0, ink: 1, lifts: lines.count, shares: [:]))

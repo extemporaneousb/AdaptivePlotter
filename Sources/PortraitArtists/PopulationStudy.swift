@@ -38,7 +38,7 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
     if self == .omission { return "Compare the same Flow contours with and without deliberate gaps." }
     if paired { return "\(question) Requires a visible face." }
     guard self == .styles else { return question }
-    let names = PopulationArtist.active.map(\.title).formatted(.list(type: .and))
+    let names = PopulationMarkSource.active.map(\.title).formatted(.list(type: .and))
     return "\(names), plus two combinations that fill gaps in line coverage."
   }
 
@@ -62,7 +62,7 @@ package enum PopulationStudy: String, Codable, CaseIterable, Sendable {
 extension PortraitLinePool {
   package func matches(study: PopulationStudy, runtime: ExchangeDigest?) -> Bool {
     !isHistorical && (study != .models || hasCurrentModelBank(runtime))
-      && Set(order) == Set(PopulationArtist.sources(for: study) + [.continuation])
+      && Set(order) == Set(PopulationMarkSource.sources(for: study) + [.continuation])
   }
 
   private func hasCurrentModelBank(_ runtime: ExchangeDigest?) -> Bool {
@@ -87,12 +87,12 @@ extension PortraitLinePool {
       return cached
     }
     let replaceModel = cached?.hasCurrentModelBank(runtime) != true
-    var paths = [PopulationArtist: [[CGPoint]]]()
+    var paths = [PopulationMarkSource: [[CGPoint]]]()
     var swiftSketchReceipt: SwiftSketchInference.Receipt?
-    for artist in PopulationArtist.sources(for: study)
+    for artist in PopulationMarkSource.sources(for: study)
       where cached?.bank.layers[artist] == nil || (artist == .swiftSketch && replaceModel) {
       guard artist.input != .face || raster.faceBounds != nil else { throw PopulationError.noFace }
-      if case .prediction(let infer) = artist.renderer {
+      if let infer = artist.inference {
         try Task.checkCancellation()
         let prediction = try await infer(raster, width, source, host, temporaryParent, inference, capture)
         paths[artist] = prediction.paths

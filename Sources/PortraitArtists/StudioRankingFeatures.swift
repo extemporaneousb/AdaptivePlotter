@@ -1,3 +1,4 @@
+import Drawing
 import Foundation
 import PlotterModel
 
@@ -78,6 +79,10 @@ extension StudioRanking {
       }
       return masks
     }
+  }
+
+  package static func features(image: Image, artwork: ArtistArtwork) throws -> Features {
+    try features(image: image, paths: artwork.program.strokes.map(\.path.points), field: artwork.program.fieldExtent)
   }
 
   package static func features(raster: PortraitRaster, paths: [[Point2<FieldSpace>]], field: Size2<FieldSpace>)

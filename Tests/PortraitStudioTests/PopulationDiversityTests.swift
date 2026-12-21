@@ -91,11 +91,11 @@ struct PopulationDiversityTests {
   func sparseSupport() throws {
     // Two known measured ridges avoid depending on the incidental endpoints
     // the full Flow detector chooses on a closed circle.
-    struct Layer: Codable { let artist: PopulationArtist; let marks: [PopulationMark] }
+    struct Layer: Codable { let artist: PopulationMarkSource; let marks: [PopulationMark] }
     struct Pool: Encodable {
       let raster: PortraitRaster
       let bank: [Layer]
-      let order: [PopulationArtist] = [.flow, .continuation]
+      let order: [PopulationMarkSource] = [.flow, .continuation]
       let fieldWidth = 0.4
     }
     let w = 128, h = 96
@@ -402,7 +402,7 @@ extension PopulationDiversityTests {
 
   @Test("Within-style questions prefer close stroke counts and fall back without repeating")
   func matchedComparison() {
-    func member(_ count: Int, _ artist: PopulationArtist) -> PopulationMember {
+    func member(_ count: Int, _ artist: PopulationMarkSource) -> PopulationMember {
       .init(id: UUID(), name: artist.title, lines: Array(0..<count), parents: [],
         metrics: .init(family: artist, salience: 0.5, coverage: 0.5, featureCoverage: 0.5,
           faceInk: 0, crowding: 0, ink: 1, lifts: count, shares: [:]))

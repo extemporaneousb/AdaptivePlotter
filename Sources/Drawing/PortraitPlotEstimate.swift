@@ -23,16 +23,16 @@ package struct PortraitPlotEstimate: Sendable {
     private let resolutionSource: DrawingTarget.ResolutionEvidence.Source?
 
     package init?(target: DrawingTarget? = nil, requestedHeightMM: Double? = nil,
-      requestedWidthMM: Double? = nil, penWidthMM: Double? = nil,
+      requestedWidthMM: Double? = nil, penWidthMM: Double? = nil, referencePenWidthMM: Double = 0.4,
       minimumLengthMM: Double? = nil, minimumSpanMM: Double? = nil,
       feedMMPerMinute: Double = PlotterMotionThroughput.applicationXYFeedMMPerMinute,
       settleSeconds: Double = 0.3) {
       let material = target?.material ?? .unknown
       let appearance = DrawingStrokeAppearance(material: material)
-      let width = appearance.widthMM ?? material.nominalWidthMM ?? penWidthMM ?? 0.4
+      let width = appearance.widthMM ?? material.nominalWidthMM ?? penWidthMM ?? referencePenWidthMM
       let settle = target?.pen.settleSeconds ?? settleSeconds
       let wire = target?.wireIncrementMM ?? 0
-      let positive = [requestedHeightMM, requestedWidthMM, penWidthMM, minimumLengthMM,
+      let positive = [requestedHeightMM, requestedWidthMM, penWidthMM, referencePenWidthMM, minimumLengthMM,
         minimumSpanMM, material.nominalWidthMM, width, feedMMPerMinute, target?.wireIncrementMM]
       let nonnegative = [material.minimumUsefulLengthMM, material.minimumCenterlineSpacingMM,
         material.minimumClearGapMM, settle]
@@ -116,9 +116,14 @@ package struct PortraitPlotEstimate: Sendable {
 
   package init?(drawing: Drawing, target: DrawingTarget? = nil) {
     let size = drawing.units.intendedPhysicalFieldMM
-    guard let policy = Policy(target: target, requestedHeightMM: size?.height,
-      requestedWidthMM: size?.width, penWidthMM: drawing.units.nominalPenWidthMM
-        ?? (drawing.usesComparisonPreview ? drawing.program.strokes.first?.style.nominalLineWidth : nil)) else { return nil }
+    // The single-pen estimate follows the authored pen at any requested size.
+    // Preview policy and producer identity carry no material information.
+    guard let style = drawing.program.strokes.first?.style,
+      drawing.program.strokes.allSatisfy({ $0.style == style }),
+      let policy = Policy(target: target, requestedHeightMM: size?.height,
+        requestedWidthMM: size?.width, penWidthMM: drawing.units.nominalPenWidthMM,
+        referencePenWidthMM: style.nominalLineWidth)
+    else { return nil }
     self.init(program: drawing.program, policy: policy)
   }
 

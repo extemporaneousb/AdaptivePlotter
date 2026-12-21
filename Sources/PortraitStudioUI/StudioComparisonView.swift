@@ -21,7 +21,7 @@ extension StudioCodexDraft {
 final class StudioComparisonSession {
   enum Source: Sendable {
     case member(PopulationRecord, PopulationMember, PlotterModel.StrokeStyle)
-    case codex(DrawingRef)
+    case drawing(DrawingRef)
   }
   struct Display: Sendable {
     let pair: StudioComparison
@@ -84,8 +84,8 @@ final class StudioComparisonSession {
             return id == member.id && pool == record.poolDigest && indices == member.lines
           }
         }
-      case .codex(let ref):
-        guard case .present(let input) = try await library.drawing(ref).input else { throw StudioCodexError.cropUnavailable }
+      case .drawing(let ref):
+        guard case .present(let input) = try await library.drawing(ref).input else { throw StudioCropError.cropUnavailable }
         photo = try await library.input(input).photo.reference
         matches = { proof in proof.candidates.contains { $0.source == .saved(ref) } }
       }
@@ -104,8 +104,8 @@ final class StudioComparisonSession {
         case .member(let record, let member, let style):
           pair = try await .prepare(in: library, record: record, member: member, style: style,
             epoch: expected, flowFirst: flowFirst)
-        case .codex(let ref):
-          pair = try await .prepare(in: library, codex: ref, epoch: expected, flowFirst: flowFirst)
+        case .drawing(let ref):
+          pair = try await .prepare(in: library, drawing: ref, epoch: expected, flowFirst: flowFirst)
         }
       }
       guard !Task.isCancelled, epoch == expected else { return }

@@ -122,7 +122,7 @@ extension PortraitEvolution {
     let counts = Dictionary(grouping: peers, by: { $0.metrics.family }).mapValues(\.count)
     var source = live
     random.shuffle(&source)
-    var seen = Set<PopulationArtist>()
+    var seen = Set<PopulationMarkSource>()
     let leaders = source.filter { seen.insert($0.metrics.family).inserted }
     let ids = Set(leaders.map(\.id))
     let sample = leaders + source.filter { !ids.contains($0.id) }.prefix(max(0, 64 - leaders.count))

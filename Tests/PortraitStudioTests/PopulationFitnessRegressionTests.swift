@@ -4,7 +4,7 @@ import Testing
 
 @Suite("Population selection and inheritance regressions")
 struct PopulationFitnessRegressionTests {
-  private func metric(_ artist: PopulationArtist) -> PopulationMetrics {
+  private func metric(_ artist: PopulationMarkSource) -> PopulationMetrics {
     .init(family: artist, salience: 0.5, coverage: 0.5, featureCoverage: 0.5,
       faceInk: 0, crowding: 0, ink: 1, lifts: 1, shares: [:])
   }
@@ -34,13 +34,13 @@ struct PopulationFitnessRegressionTests {
   // marks on the left, two feature marks in one tile on the right.
   private func index(variant: Bool = false) throws -> PopulationIndex {
     struct Layer: Encodable {
-      let artist: PopulationArtist
+      let artist: PopulationMarkSource
       let marks: [PopulationMark]
     }
     struct Pool: Encodable {
       let raster: PortraitRaster
       let bank: [Layer]
-      let order: [PopulationArtist]
+      let order: [PopulationMarkSource]
       let fieldWidth = 0.4
     }
     let marks: [PopulationMark] = (0..<18).map { i in

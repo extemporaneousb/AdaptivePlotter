@@ -60,7 +60,7 @@ struct StudioComparisonSessionTests {
     await browser.restore(route)
     #expect(browser.comparisonDrawing == ref)
 
-    let source = StudioComparisonSession.Source.codex(ref)
+    let source = StudioComparisonSession.Source.drawing(ref)
     let session = StudioComparisonSession()
     await session.prepare(in: library, source: source, flowFirst: false)
     let pair = try #require(session.display?.pair, Comment(rawValue: session.issue ?? "Missing pair"))

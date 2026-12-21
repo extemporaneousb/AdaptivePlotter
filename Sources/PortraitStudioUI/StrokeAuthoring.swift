@@ -237,7 +237,7 @@ private struct StrokeFilePreview: View {
       Text("Stroke preview").font(.title2)
       if let drawing {
         StudioSavedPlotEstimate(drawing: drawing)
-        PortraitPlaneProgramPreview(preview: .reference(drawing.program, physicalHeightMM: nil, appearance: .unknown))
+        StudioArtworkCanvas(reference: drawing)
       } else if let error {
         Text(error).foregroundStyle(.red).textSelection(.enabled)
       } else {

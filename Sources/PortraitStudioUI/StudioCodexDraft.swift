@@ -8,15 +8,17 @@ import PortraitArtists
 
 struct StudioCodexCandidate: Sendable {
   let attempt: UUID
-  let draft: StudioArtistDraft<StudioCodexPhoto?>
+  let draft: StudioArtistDraft<StudioPreparedPhoto?>
   let style: StrokeStyle
   var drawing: Drawing { draft.drawing }
-  var photo: StudioCodexPhoto? { draft.artifacts }
+  var photo: StudioPreparedPhoto? { draft.artifacts }
   var requestedSize: Size2<MachineSpace>? { draft.provenance.requestedSize }
   var target: DrawingTarget? { draft.provenance.target }
   var budget: ArtistBudget { draft.provenance.budget }
   var preview: CorpusPreviewRecipe {
-    .init(physicalHeightMM: requestedSize?.height ?? CorpusPreviewRecipe(drawing).physicalHeightMM, appearance: appearance)
+    if target == nil { return CorpusPreviewRecipe(drawing) }
+    return .init(physicalHeightMM: requestedSize?.height ?? CorpusPreviewRecipe(drawing).physicalHeightMM,
+      appearance: appearance)
   }
   var appearance: DrawingStrokeAppearance {
     guard let target else { return .unknown }
@@ -39,7 +41,7 @@ final class StudioCodexDraft {
   }
 
   private(set) var photoReference: ImageInputRef?
-  private(set) var crop: StudioCodexPhoto?
+  private(set) var crop: StudioPreparedPhoto?
   let photoOwner: PhotoRef?
   let observation: DrawingDestinationAuthoringTarget?
   private(set) var model: DrawingModelIdentity
@@ -185,13 +187,13 @@ final class StudioCodexDraft {
     approval = false
   }
 
-  func prepareCrop(_ load: @escaping @MainActor () async throws -> StudioCodexPhoto) -> Task<Void, Never> {
+  func prepareCrop(_ load: @escaping @MainActor () async throws -> StudioPreparedPhoto) -> Task<Void, Never> {
     phase = .preparing
     return Task {
       do {
         let photo = try await load()
         try Task.checkCancellation()
-        guard photo.frozen.photo.reference == photoOwner else { throw StudioCodexError.cropUnavailable }
+        guard photo.frozen.photo.reference == photoOwner else { throw StudioCropError.cropUnavailable }
         crop = photo
         photoReference = photo.frozen.reference
         usePhoto = true
@@ -260,16 +262,16 @@ final class StudioCodexDraft {
       let raw = StudioCodexRaw()
       var admittedRequest: ArtistRequest<CodexStrokeProfile.Settings>?
       do {
-        let photo: StudioCodexPhoto?
+        let photo: StudioPreparedPhoto?
         if change.usePhoto, let crop { photo = crop }
         else if change.usePhoto, let photoReference {
-          photo = try await StudioCodexPhoto.load(photoReference, photo: photoOwner, from: library)
-        } else if change.usePhoto { throw StudioCodexError.cropUnavailable }
+          photo = try await StudioPreparedPhoto.load(photoReference, photo: photoOwner, from: library)
+        } else if change.usePhoto { throw StudioCropError.cropUnavailable }
         else { photo = nil }
         guard current() else { throw CancellationError() }
         let field = photo?.field ?? change.observation?.target.field ?? Self.blankField
         let target = change.observation?.target
-        guard target?.field == field || target == nil else { throw StudioCodexError.fieldMismatch }
+        guard target?.field == field || target == nil else { throw StudioCropError.fieldMismatch }
         let requestedSize = try change.height.map { try Size2<MachineSpace>(width: $0 * field.width / field.height, height: $0) }
           ?? target?.intendedSize
         capture = await PortraitCorpusCapture.begin(library, id: attempt, source: photo?.frozen.photo.reference,
@@ -281,7 +283,7 @@ final class StudioCodexDraft {
         let context: StudioComparisonContext?
         if let photo, target == nil, PortraitImageAnalyzer.cachedRasterIsCompatible(photo.raster, with: .flowEdges) {
           context = try StudioComparisonContext(input: photo.frozen, field: field, style: style, requestedSize: requestedSize)
-          guard context?.reference == .hash(photo.png) else { throw StudioCodexError.cropPixels }
+          guard context?.reference == .hash(photo.png) else { throw StudioCropError.cropPixels }
         } else { context = nil }
         let guide: StudioArtistGuide?
         if correcting {
@@ -289,17 +291,17 @@ final class StudioCodexDraft {
         } else {
           switch change.guideKind {
           case .grid:
-            guard let photo else { throw StudioCodexError.cropUnavailable }
+            guard let photo else { throw StudioCropError.cropUnavailable }
             guide = try await Self.gridGuide(photo)
           case .flow:
-            guard let photo else { throw StudioCodexError.cropUnavailable }
+            guard let photo else { throw StudioCropError.cropUnavailable }
             let reference = try await StudioFlowGuide.make(photo: photo, style: style,
               requestedSize: requestedSize, target: target, budget: context?.budget ?? StudioComparisonContext.limits)
             guide = .init(kind: .flow, reference: reference, feedback: nil)
           case .revision:
             guard let previous, previous.drawing.program.fieldExtent == field,
               previous.drawing.input == (photo.map { .present($0.frozen.reference) } ?? .none) else {
-              throw StudioCodexError.fieldMismatch
+              throw StudioCropError.fieldMismatch
             }
             guide = try await Self.revisionGuide(previous)
           case nil:
@@ -355,7 +357,7 @@ final class StudioCodexDraft {
         let draft = try StudioArtistDraft(drawing: drawing, artifacts: photo, provenance: result.provenance,
           pendingInput: crop == nil ? nil : photo?.frozen, use: result.use)
         guard let estimate = PortraitPlotEstimate(drawing: drawing, target: target) else {
-          throw StudioCodexError.fieldMismatch
+          throw StudioCropError.fieldMismatch
         }
         candidate = .init(value: .init(attempt: attempt, draft: draft, style: style),
           capture: capture, proof: proof, parents: parents, intent: .init(), lineageUnavailable: lineageUnavailable, corrected: correcting,
@@ -407,7 +409,7 @@ final class StudioCodexDraft {
     message = error.localizedDescription
   }
 
-  private nonisolated static func gridGuide(_ photo: StudioCodexPhoto) async throws -> StudioArtistGuide {
+  private nonisolated static func gridGuide(_ photo: StudioPreparedPhoto) async throws -> StudioArtistGuide {
     try .init(kind: .grid, reference: .grid(photo: photo), feedback: nil)
   }
 

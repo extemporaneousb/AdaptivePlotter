@@ -36,8 +36,15 @@ package struct StudioComparison: Sendable {
     return try await population(in: library, record: record, members: members, style: style, epoch: epoch, flowFirst: false)
   }
 
-  package static func prepare(in library: DrawingLibrary, codex: DrawingRef, epoch: UUID, flowFirst: Bool) async throws -> Self {
-    try await saved(in: library, codex: codex, epoch: epoch, flowFirst: flowFirst)
+  package static func prepare(in library: DrawingLibrary, drawing: DrawingRef, epoch: UUID, flowFirst: Bool) async throws -> Self {
+    try await saved(in: library, drawings: [drawing], epoch: epoch, flowFirst: flowFirst)
+  }
+
+  /// Compare two explicit saves in the supplied order. Their producers need
+  /// never run again. A transferable Drawing alone cannot prove how it was made.
+  package static func prepare(in library: DrawingLibrary, drawings: [DrawingRef], epoch: UUID) async throws -> Self {
+    guard drawings.count == 2 else { throw mismatch }
+    return try await saved(in: library, drawings: drawings, epoch: epoch, flowFirst: false)
   }
 
   package static func replay(in library: DrawingLibrary, presentation: StudioPresentation) async throws -> Self {
@@ -48,9 +55,12 @@ package struct StudioComparison: Sendable {
     guard let first = anchors.first else { throw mismatch }
     let result: Self
     switch first.source {
-    case .saved(let reference):
-      guard anchors.count == 1 else { throw mismatch }
-      result = try await saved(in: library, codex: reference, epoch: presentation.epoch,
+    case .saved:
+      let drawings = try anchors.map { candidate in
+        guard case .saved(let ref) = candidate.source else { throw mismatch }
+        return ref
+      }
+      result = try await saved(in: library, drawings: drawings, epoch: presentation.epoch,
         flowFirst: flowFirst, replay: presentation)
     case .member(let round, _, _, _):
       let store = StudioPopulationStore(library: library)
@@ -113,20 +123,38 @@ package struct StudioComparison: Sendable {
     return try render(sides, in: library, context: context, raster: raster, epoch: epoch, replay: replay)
   }
 
-  private static func saved(in library: DrawingLibrary, codex: DrawingRef, epoch: UUID,
+  private static func saved(in library: DrawingLibrary, drawings: [DrawingRef], epoch: UUID,
     flowFirst: Bool, replay: StudioPresentation? = nil) async throws -> Self {
-    try Task.checkCancellation()
-    let saved = try await StudioCodexProof.resolve(in: library, drawing: codex)
-    if let replay, replay.context != saved.context { throw mismatch }
-    guard saved.drawing.reference == codex, saved.drawing.input == .present(saved.input.reference),
-      saved.drawing.units.nominalPenWidthMM == nil else { throw mismatch }
-    let candidate = StudioPresentation.Candidate(id: codex.revision, attempt: saved.attempt,
-      source: .saved(codex), priorPreview: true)
-    var sides = [Side(candidate: candidate, drawing: saved.drawing, input: saved.input)]
-    try await addFlow(to: &sides, context: saved.context, raster: saved.raster, input: saved.input,
-      first: flowFirst, replay: replay)
-    let pair = try render(sides, in: library, context: saved.context, raster: saved.raster, epoch: epoch, replay: replay)
-    guard pair.referencePNG == saved.png else { throw mismatch }
+    guard (1...2).contains(drawings.count), Set(drawings.map(\.revision)).count == drawings.count,
+      replay?.purpose != .privateOnly else { throw mismatch }
+    var verified = [StudioArtistProof.Verified]()
+    for reference in drawings {
+      verified.append(try await StudioArtistProof.resolve(in: library, drawing: reference))
+    }
+    let first = verified[0]
+    let context = first.context
+    if let replay, replay.context != context { throw mismatch }
+    let size = try context.requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }
+    let units = try DrawingUnits(intendedPhysicalFieldMM: size)
+    var sides = try zip(drawings, verified).map { reference, saved in
+      let drawing = saved.drawing
+      try drawing.capabilities.require(.preview)
+      // The native input verifier also proves supported contrast operations
+      // that the generic exchange reader deliberately leaves opaque.
+      guard saved.input.record.supportsSourceProjection, drawing.reference == reference,
+        drawing.input == .present(saved.input.reference), drawing.units == units,
+        saved.context == context, saved.png == first.png else { throw mismatch }
+      _ = try ArtistArtwork(drawing.program, heightMM: context.requestedSize?.height)
+      let candidate = StudioPresentation.Candidate(id: reference.revision, attempt: saved.attempt,
+        source: .saved(reference), priorPreview: true)
+      return Side(candidate: candidate, drawing: drawing, input: saved.input)
+    }
+    if sides.count == 1 {
+      try await addFlow(to: &sides, context: context, raster: first.raster, input: first.input,
+        first: flowFirst, replay: replay)
+    }
+    let pair = try render(sides, in: library, context: context, raster: first.raster, epoch: epoch, replay: replay)
+    guard pair.referencePNG == first.png else { throw mismatch }
     return pair
   }
 

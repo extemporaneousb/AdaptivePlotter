@@ -85,7 +85,7 @@ struct PopulationTraditionalTests {
     let photo = try #require(model.currentPhotoRef)
     let store = try #require(model.populationStore)
     model.population.options = .init(cropToFace: false, removeBackground: false)
-    let treatments: [PopulationArtist] = [.contour, .sketch, .parallelHatch, .crosshatch, .sketchHatch]
+    let treatments: [PopulationMarkSource] = [.contour, .sketch, .parallelHatch, .crosshatch, .sketchHatch]
     for artist in treatments {
       let panel = try await model.previewArtist(artist)
       let record = panel.record

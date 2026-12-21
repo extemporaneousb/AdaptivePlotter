@@ -32,7 +32,7 @@ struct PortraitPopulationTests {
     #expect(panel.members.count == 6)
     #expect(Set(panel.members.map(\.lines)).count == 6)
     #expect(try b.start(study: .styles).members.map(\.lines) == panel.members.map(\.lines))
-    #expect(Set(panel.members.map(\.metrics.family)).isSubset(of: Set(PopulationArtist.active)))
+    #expect(Set(panel.members.map(\.metrics.family)).isSubset(of: Set(PopulationMarkSource.active)))
     #expect(Set(panel.members.map(\.metrics.family)).count >= 3)
     #expect(throws: PopulationError.self) { try a.evolve(parents: [], incumbents: panel.members) }
     let parents = Array(panel.members.prefix(2)), slot = panel.members.count - 1

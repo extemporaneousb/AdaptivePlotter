@@ -138,7 +138,7 @@ struct StudioDrawingGallery: View {
   }
 
   private func canvas(_ member: PopulationMember, picked: Bool = false) -> some View {
-    StudioPopulationCanvas(artwork: sheet.artwork(for: member))
+    StudioArtworkCanvas(artwork: sheet.artwork(for: member))
       .clipShape(RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
       .overlay {
         RoundedRectangle(cornerRadius: 9).strokeBorder(picked ? Color.accentColor : Color.secondary.opacity(0.24),

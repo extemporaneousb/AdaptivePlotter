@@ -3,7 +3,7 @@ import Foundation
 extension PopulationMarkField {
   /// Reuse the fixed portrait kernels on the shared crop.
   /// Landmarks classify the resulting paths; they never construct a contour.
-  func portraitPaths(style: PortraitStyle, artist: PopulationArtist) throws -> [PopulationMark] {
+  func portraitPaths(style: PortraitStyle, artist: PopulationMarkSource) throws -> [PopulationMark] {
     guard let preparedPortrait else { throw PopulationError.invalidHistory }
     let paths = try PortraitVectorizer.authoredPaths(prepared: preparedPortrait, style: style, options: portraitOptions)
     return try finish(describe(paths, tonal: artist.ranksByDarkness), limit: artist.limit)
@@ -11,7 +11,7 @@ extension PopulationMarkField {
 
   /// Geometry resolution can split or join paths. Recompute metadata on its
   /// actual centerlines rather than assigning a former path's labels to a join.
-  func resolved(_ paths: [[CGPoint]], artist: PopulationArtist) throws -> [PopulationMark] {
+  func resolved(_ paths: [[CGPoint]], artist: PopulationMarkSource) throws -> [PopulationMark] {
     let offset = raster.sourceCropExtent == nil ? 0.0 : 0.5
     let w = Double(width - 1) + 2 * offset, h = Double(height - 1) + 2 * offset
     let pixels = paths.map { path in

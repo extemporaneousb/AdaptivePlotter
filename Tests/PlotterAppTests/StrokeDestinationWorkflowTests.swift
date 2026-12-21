@@ -334,9 +334,9 @@ struct StrokeDestinationWorkflowTests {
           name: "substituted-device-fact", replacement: substituted, provenanceTarget: target)
 
         #expect(savedRef != reference)
-        #expect(!browser.canCompareCodex(saved))
+        #expect(!browser.canCompareDrawing(saved))
         await #expect(throws: (any Error).self) {
-          _ = try await StudioComparison.prepare(in: studioLibrary, codex: savedRef, epoch: UUID(), flowFirst: true)
+          _ = try await StudioComparison.prepare(in: studioLibrary, drawing: savedRef, epoch: UUID(), flowFirst: true)
         }
         // The current crop question explicitly has no device target. Exercise
         // target-aware native authoring and destination delivery separately.

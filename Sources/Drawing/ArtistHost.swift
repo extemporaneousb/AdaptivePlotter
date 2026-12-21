@@ -110,7 +110,7 @@ public actor ArtistHost {
 
   public init() {
     pointCacheLimit = 500_000
-    compiler = { try StrokeCompiler.compileCancellable($0) }
+    compiler = { try Self.compileDocument($0) }
     beforeCancellationCleanup = {}
   }
 
@@ -207,6 +207,18 @@ public actor ArtistHost {
     let targetPoints = target?.budget.maximumPoints ?? DrawingExchangeLimits.maximumPoints
     return (max(0, min(budget.maximumStrokes, targetStrokes, DrawingExchangeLimits.maximumStrokes)),
       max(0, min(budget.maximumPoints, targetPoints, DrawingExchangeLimits.maximumPoints)))
+  }
+
+  /// Materialize an already composed document in a synchronous search loop.
+  /// Use the same limits and cancellable compiler as the async invocation.
+  package static func compileForReview(_ document: StrokeDocument, budget: ArtistBudget = .standard,
+    target: DrawingTarget? = nil) throws -> DrawingProgram {
+    try validateBudget(document, budget: budget, target: target)
+    return try compileDocument(document)
+  }
+
+  private static func compileDocument(_ document: StrokeDocument) throws -> DrawingProgram {
+    try StrokeCompiler.compileCancellable(document)
   }
 
   package static func validateBudget(_ candidate: StrokeDocument, budget: ArtistBudget, target: DrawingTarget?) throws {

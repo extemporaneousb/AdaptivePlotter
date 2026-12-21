@@ -20,8 +20,7 @@ package enum PopulationScorer: Sendable {
         return try index.metrics(for: artwork, member: candidate).score
       case .learned(let model):
         guard let image else { throw PopulationError.invalidHistory }
-        return try model.score(StudioRanking.features(image: image,
-          paths: artwork.program.strokes.map(\.path.points), field: artwork.program.fieldExtent))
+        return try model.score(StudioRanking.features(image: image, artwork: artwork))
       }
     }
     guard result.allSatisfy(\.isFinite) else { throw PopulationError.invalidHistory }

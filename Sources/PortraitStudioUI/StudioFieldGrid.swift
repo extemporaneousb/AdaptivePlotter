@@ -9,10 +9,10 @@ import PortraitLibrary
 extension StudioFlowGuide {
   /// The grid uses only the approved pixels. The original photo and uncropped
   /// face analysis stay local. The rulers lie outside the drawing field.
-  static func grid(photo: StudioCodexPhoto) throws -> Self {
+  static func grid(photo: StudioPreparedPhoto) throws -> Self {
     try Task.checkCancellation()
     guard let source = CGImageSourceCreateWithData(photo.png as CFData, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw StudioCodexError.cropUnavailable }
+      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw StudioCropError.cropUnavailable }
 
     // The prepared raster dimensions are rounded independently. Restore the
     // actual field aspect ratio and compute each axis from its two edges.

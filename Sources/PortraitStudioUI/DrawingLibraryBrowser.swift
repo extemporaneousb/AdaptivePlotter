@@ -500,7 +500,7 @@ package final class DrawingLibraryBrowserModel {
     codexTask = draft.prepareCrop {
       let original = try await library.photo(photo)
       try Task.checkCancellation()
-      return try await worker.codexCrop(photo: original, data: data, options: options, displayedRaster: raster)
+      return try await worker.preparedCrop(photo: original, data: data, options: options, displayedRaster: raster)
     }
     return draft
   }
@@ -617,7 +617,7 @@ package final class DrawingLibraryBrowserModel {
             // Retention has already verified the approval and loaded this
             // bound revision. Use the same gate as Compare on a saved Drawing.
             try sketches.selectLoaded(retained)
-            compareCodex(retained)
+            compareDrawing(retained)
           }
           await restore(destination, isStillCurrent: { route.wrappedValue == destination })
         }
@@ -629,14 +629,14 @@ package final class DrawingLibraryBrowserModel {
     return task
   }
 
-  func canCompareCodex(_ drawing: Drawing) -> Bool {
+  func canCompareDrawing(_ drawing: Drawing) -> Bool {
     guard let ref = drawing.reference, sketches.selected?.reference == ref, redrawProducer != nil,
       !isClosed, !sketches.isClosing, !isAuthoringStroke, !isBusy, editor == nil else { return false }
-    return StudioCodexProof.hasApprovalDigest(drawing)
+    return StudioArtistProof.canRequestComparison(drawing)
   }
 
-  func compareCodex(_ drawing: Drawing) {
-    guard canCompareCodex(drawing) else { return }
+  func compareDrawing(_ drawing: Drawing) {
+    guard canCompareDrawing(drawing) else { return }
     comparisonDrawing = drawing.reference
   }
 
@@ -828,7 +828,7 @@ package struct DrawingLibraryBrowser: View {
       }
       }
       if let ref = model.comparisonDrawing {
-        StudioComparisonView(library: sketches.library, source: .codex(ref), close: { model.dismissComparison() },
+        StudioComparisonView(library: sketches.library, source: .drawing(ref), close: { model.dismissComparison() },
           retained: {
             retainedComparison()
             if !detailOnly { Task { await sketches.load() } }
@@ -866,8 +866,8 @@ package struct DrawingLibraryBrowser: View {
         }
         ScrollView { VStack(alignment: .leading, spacing: 12) {
           if let drawing = sketches.selected, let ref = drawing.reference, !detailOnly || route.drawing == ref {
-            if model.canCompareCodex(drawing) {
-              Button("Compare") { model.compareCodex(drawing) }
+            if model.canCompareDrawing(drawing) {
+              Button("Compare") { model.compareDrawing(drawing) }
                 .accessibilityIdentifier("drawing.codex.compare")
             }
             TextField("Drawing name (optional)", text: Binding(get: { drawingName }, set: { value in
@@ -1039,14 +1039,14 @@ private struct LibraryDrawingRevisionPreview: View {
 
   var body: some View {
     if drawing.capabilities.supported.contains(.preview) {
+      StudioArtworkPreview(drawing: drawing, recipe: CorpusPreviewRecipe(drawing))
+        .frame(minWidth: 250, minHeight: 220)
       if drawing.usesComparisonPreview {
-        StudioPopulationCanvas(saved: drawing).frame(minWidth: 250, minHeight: 220)
         Text("Reference pen · Plotter checks the selected size and device in Prepare.")
           .font(.caption).foregroundStyle(.secondary)
       } else {
         let preview = PortraitPlanePreview.reference(drawing.program,
           physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height, appearance: drawing.referenceAppearance)
-        PortraitPlaneProgramPreview(preview: preview).frame(minWidth: 250, minHeight: 220)
         Text(preview.inkDescription).font(.caption).foregroundStyle(.secondary)
       }
       StudioSavedPlotEstimate(drawing: drawing).id(drawing.reference)

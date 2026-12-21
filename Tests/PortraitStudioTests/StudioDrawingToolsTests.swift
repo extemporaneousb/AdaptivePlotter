@@ -42,7 +42,7 @@ struct StudioDrawingToolsTests {
       model: DrawingToolsTransport().identity)
     draft.instruction = "Draw a triangle."
     draft.approval = true
-    await draft.prepareCrop { throw StudioCodexError.cropUnavailable }.value
+    await draft.prepareCrop { throw StudioCropError.cropUnavailable }.value
     #expect(!draft.approval && !draft.canGenerate && !draft.usePhoto)
     #expect(draft.message != nil && draft.photoReference == nil && draft.crop == nil)
     draft.approval = true
@@ -222,9 +222,9 @@ struct StudioDrawingToolsTests {
     let receipt = try #require(JSONSerialization.jsonObject(with: reopened.producer.originalJSON) as? [String: Any])
     #expect(receipt["model"] as? String == "Second" && receipt["reasoningEffort"] as? String == "medium")
     if !blank {
-      let proof = try await StudioCodexProof.resolve(in: cold, drawing: reference)
+      let proof = try await StudioArtistProof.resolve(in: cold, drawing: reference)
       #expect(proof.guideKind == .grid)
-      let restored = try await StudioCodexPhoto.load(crop.frozen.reference, photo: photo, from: cold)
+      let restored = try await StudioPreparedPhoto.load(crop.frozen.reference, photo: photo, from: cold)
       #expect(restored.png == crop.png && restored.field == crop.field)
       _ = try DrawingSourceOverlay(drawing: saved, input: restored.frozen)
     }

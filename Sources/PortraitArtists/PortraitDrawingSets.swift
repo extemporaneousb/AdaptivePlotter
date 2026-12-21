@@ -27,7 +27,7 @@ extension PortraitEvolution {
 
   /// Use the artist's existing regional admission rates as the center of
   /// the range. Derived layers without a tuned rate use the audition midpoint.
-  package func artistRange(_ artist: PopulationArtist) throws -> PopulationSearch {
+  package func artistRange(_ artist: PopulationMarkSource) throws -> PopulationSearch {
     let base = artist.family
     let tuned = base.fraction(in: .face) < 1
     var members = [PopulationMember](), seen = Set<[Int]>()
@@ -84,7 +84,7 @@ extension PortraitEvolution {
   /// those edits can be indistinguishable on a portrait with hundreds of lines.
   /// Scale the edit to the selection and vary where detail is concentrated.
   private mutating func closeVariations(of source: PopulationMember, excluding prior: Set<[Int]>,
-    count: Int, artist: PopulationArtist?) throws -> [PopulationMember] {
+    count: Int, artist: PopulationMarkSource?) throws -> [PopulationMember] {
     let support = support(for: source)
     let free = source.lines.filter { !support.protected.contains($0) }
     // Most nearby marks overlap a retained stroke. Filter these out before
@@ -149,7 +149,7 @@ extension PortraitEvolution {
 
 extension PopulationIndex {
   /// Thresholds are within-region rank cutoffs, not percentages of final ink.
-  func artistLines(_ artist: PopulationArtist, features: Double, face: Double, surround: Double,
+  func artistLines(_ artist: PopulationMarkSource, features: Double, face: Double, surround: Double,
     flowScale: Double = 1
   ) -> [Int] {
     var marks = [Int](), scaffold = [Int]()

@@ -14,11 +14,11 @@ import Testing
 enum PopulationNativeFixture {
   static func record(photo: PhotoRef, raster: PortraitRaster, paths: [[CGPoint]], id: UUID = UUID(),
     root: UUID = UUID()) throws -> PopulationRecord {
-    struct Layer: Encodable { let artist: PopulationArtist; let marks: [PopulationMark] }
+    struct Layer: Encodable { let artist: PopulationMarkSource; let marks: [PopulationMark] }
     struct Bank: Encodable {
       let raster: PortraitRaster
       let bank: [Layer]
-      let order: [PopulationArtist]
+      let order: [PopulationMarkSource]
       let fieldWidth: Double
     }
     let marks = paths.enumerated().map { i, path in
@@ -209,6 +209,52 @@ struct PopulationNativeTests {
     #expect(input.record.inputToField.values == [2.5, 0, 0, 0, -2.5, 100, 0, 0, 1])
     #expect(input.assets.contains { $0.bytes == source })
     await receiver.closeLibrary()
+  }
+
+  @Test("A frozen selection gives search and publication the same Stroke input and budget failures")
+  func selectionContract() async throws {
+    let photo = try PortraitDrawingImages.photo(data: source, issuer: UUID(), captureID: UUID(),
+      capturedAt: nil, importedAt: Date())
+    let raster = try analysis(source)
+    let record = try PopulationNativeFixture.record(photo: photo.reference, raster: raster, paths: paths)
+    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+    let member = record.search.members[0]
+    let receipt = try record.provenance(member, style: style)
+    let reviewed = try record.index.artwork(for: member, style: style, provenance: receipt)
+    let artist = try PopulationSelection(index: record.index, member: member, style: style,
+      provenance: receipt, populationSeed: record.search.seed)
+    let input = try PortraitDrawingImages.artistInput(data: source, raster: raster, fieldExtent: reviewed.program.fieldExtent)
+    let host = ArtistHost()
+    func request(_ settings: PopulationSelection.Settings, budget: ArtistBudget = .standard)
+      -> ArtistRequest<PopulationSelection.Settings> {
+      ArtistRequest(input: input, settings: settings, identity: PopulationSelection.identity,
+        seed: record.search.seed, budget: budget)
+    }
+    let result = try await host.draw(artist, request: request(artist.settings))
+    #expect(result.document == StrokeCompiler.decompile(reviewed.program))
+    #expect(result.program == reviewed.program)
+
+    let budget = ArtistBudget(maximumStrokes: 2, maximumPoints: 3, maximumFeedbackCalls: 0)
+    #expect(throws: ArtistDiagnostic.pointBudget(maximum: 3)) {
+      try ArtistHost.compileForReview(artist.document, budget: budget)
+    }
+    let refused = try await host.draw(artist, request: request(artist.settings, budget: budget))
+    #expect(refused.program == nil && refused.diagnostics == [.pointBudget(maximum: 3)])
+
+    let sibling = record.search.members[1]
+    let other = try PopulationSelection(index: record.index, member: sibling, style: style,
+      provenance: record.provenance(sibling, style: style), populationSeed: record.search.seed)
+    await #expect(throws: ArtistInvocationFailure.self) { try await host.draw(artist, request: request(other.settings)) }
+    #expect(await host.statistics().compilations == 1)
+
+    // Reusing all centerlines in a different field changes the picture.
+    let program = reviewed.program
+    let resized = try DrawingProgram(id: program.id, fieldExtent: Size2(width: 100, height: 100),
+      strokes: program.strokes, source: program.source)
+    let changed = try ArtistArtwork(resized)
+    #expect(throws: PopulationError.invalidHistory) {
+      try record.index.metrics(for: changed, member: member)
+    }
   }
 
   @Test("Refuse mismatched source pixels, stale analysis and degenerate marks")

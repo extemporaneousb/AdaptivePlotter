@@ -10,7 +10,7 @@ import Testing
 
 @Suite("Studio photo coordinate grid")
 struct StudioFieldGridTests {
-  private func crop() async throws -> StudioCodexPhoto {
+  private func crop() async throws -> StudioPreparedPhoto {
     let bytes = FlowAuthoringFixture.image(4)
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -19,7 +19,7 @@ struct StudioFieldGridTests {
     let source = try await library.photo(reference)
     await library.closeLibrary()
     // A 38 x 35 crop whose raster aspect ratio changes slightly under sampling.
-    return try await PortraitAuthoringRenderer().codexCrop(photo: source, data: bytes,
+    return try await PortraitAuthoringRenderer().preparedCrop(photo: source, data: bytes,
       options: .init(cropToFace: false, removeBackground: false,
         manualRegion: .init(x: 0, y: 0, width: 0.95, height: 0.875)), displayedRaster: nil)
   }

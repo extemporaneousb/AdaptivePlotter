@@ -153,8 +153,11 @@ package struct StudioDecisionStore: Sendable {
           guard basis.round == round, basis.pool == pool else { throw StudioDecisionError.invalidProof }
         } else { basis = try Self.basis(round, photo: photo, pool: pool, library: library) }
       case .saved(let ref):
-        do { _ = try StudioCodexProof.approval(ref, in: library) }
-        catch { throw StudioDecisionError.invalidProof }
+        do {
+          let authorization = try StudioArtistProof.approval(ref, in: library)
+          guard authorization.attempt == candidate.attempt, authorization.context == proof.context
+          else { throw StudioDecisionError.invalidProof }
+        } catch { throw StudioDecisionError.invalidProof }
       case .flow: break
       }
     }

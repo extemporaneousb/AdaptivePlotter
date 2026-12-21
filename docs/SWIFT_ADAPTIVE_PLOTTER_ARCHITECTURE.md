@@ -78,17 +78,15 @@ StudioUI supplies the typed transport request and manages explicit submission
 consent, cancellation and the active Drawing selection. The Codex artist
 parses returned Stroke through the same ArtistHost and compiler as other
 artists. Photo-backed requests send a PNG derived from the verified crop.
-`StudioCodexPhoto` verifies a retained ImageInput or a draft input made from
+[`StudioPreparedPhoto`](../Sources/PortraitArtists/StudioPreparedPhoto.swift) verifies a retained ImageInput or a draft input made from
 the active frame or displayed population raster. Only saving a photo-backed
 result admits the draft input in the same transaction as its Drawing.
 The original stays with its Library and DX custody. The transport
 and correction preflight share the limit on the UTF-8 bytes of the composed
 prompt, including JSON escaping. A matched Flow run uses the same prepared
-raster, target and request budget. Local comparison evidence records exact
-attempt IDs, anonymous side order and separate human and model outcomes.
-Studio reveals the model outcome after the human has chosen or skipped.
-Closing a comparison preserves any settled model outcome in the consented
-corpus. Missing exact attempts leave the connected group inspection-only.
+raster, target and request budget. A local comparison binds ordered
+alternatives to exact attempts and an exposure. The operator can reject both.
+Earlier private model assessments retain their original rubric and permissions.
 
 A local Prepare observation pins the prior Drawing and its exact ticket.
 The Drawing model replays the bounded source geometry and prepared options
@@ -2701,8 +2699,14 @@ physical holdout evaluation remain unfinished product work.
 
 ### Studio drawing and learning integration
 
+[Artist](../Sources/Drawing/Artist.swift) is the artwork interface. The
+type of its settings describes configuration. Its only output is a StrokeDocument.
 [StudioArtists](../Sources/PortraitArtists/StudioArtists.swift) binds the four
-artwork operations to typed handlers. Both Drawing command surfaces use
+built-in UI actions to typed handlers. New local artists use the same host
+without joining that list. [ArtistArtwork](../Sources/Drawing/ArtistArtwork.swift)
+carries the compiled program and checked estimate into reference evaluation.
+The reference renderer derives geometry and a PNG from that program. Placement
+and scheduled motion retain their own admission in PlotterRuntime. Both Drawing command surfaces use
 `StudioDraftActions`. The packaged guide enumerates the same registrations.
 Reading availability never loads an image, runs a worker or submits a request.
 
@@ -2713,10 +2717,12 @@ Reading availability never loads an image, runs a worker or submits a request.
 | Native Flow | Prepared crop for comparison, exact retained recipe and verified ancestry for redraw |
 | Generate population | Study and checked mark bank, ordered selection and stable saved stroke mapping |
 
-[PopulationArtist](../Sources/PortraitArtists/PopulationArtist.swift) provides
-the component registrations and seven study compositions. Four historical keys
-decode for replay only. [ArtistHost](../Sources/Drawing/ArtistHost.swift)
-prepares components and compiles whole documents. A Studio draft holds the
+[PopulationMarkSource](../Sources/PortraitArtists/PopulationMarkSource.swift)
+provides private proposal strategies and study configurations. Four historical
+keys decode for replay only. [PopulationSelection](../Sources/PortraitArtists/PopulationSelection.swift)
+freezes checked marks as one typed artist. Synchronous search and asynchronous
+publication use the same document construction, [host](../Sources/Drawing/ArtistHost.swift)
+budget checks and Stroke compiler. Save matches the exact reviewed program. A Studio draft holds the
 Drawing, its pending input and dependencies, bound invocation provenance and
 compiler reuse status. The ordinary writer receives only the required records.
 The procedural device catalog keeps its independent Exchange reader.
@@ -2757,7 +2763,11 @@ lineage. An existing save on a sibling branch must match the retained member,
 input and producer before reuse.
 
 [StudioComparison](../Sources/PortraitLibrary/StudioComparison.swift)
-binds both visible alternatives to an exact context. The
+binds both visible alternatives to an exact context. A saved anchor can
+face matched Flow or a second saved revision. [Local evidence](../Sources/PortraitLibrary/StudioArtistProof.swift)
+binds an attempt to its retained input, program, budget and size. The local artist’s
+portable receipt payload contains only digests. Hosted approvals keep their existing
+format and checks. The
 [decision store](../Sources/PortraitLibrary/StudioDecisionStore.swift)
 writes one ordinary Library record per admitted action. A consented private
 copy uses the same identity. The [reducer](../Sources/PortraitLibrary/StudioDecision.swift)

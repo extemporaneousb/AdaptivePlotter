@@ -55,7 +55,7 @@ extension PortraitEvolution {
   /// and anatomical region, touching its existing footprint. No vectorizer or
   /// unselected style is consulted. The lookup is bounded once per root batch.
   private func neighbors(of root: PopulationMember, occupied: Set<Int>) -> [Int] {
-    var groups = [PopulationArtist: [PopulationRegion: Set<Int>]]()
+    var groups = [PopulationMarkSource: [PopulationRegion: Set<Int>]]()
     for id in root.lines {
       let line = index.lines[id]
       groups[line.artist.sourceFamily, default: [:]][line.mark.region, default: []].insert(line.tile)

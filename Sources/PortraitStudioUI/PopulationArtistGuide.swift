@@ -33,10 +33,10 @@ extension PortraitAuthoringModel {
   /// Changing the study returns to setup. It must never relabel a stored search,
   /// cast a vote, run an external model or generate without an explicit action.
   @discardableResult
-  func setUpStudy(_ study: PopulationStudy, using artist: PopulationArtist) -> Bool {
+  func setUpStudy(_ study: PopulationStudy, using artist: PopulationMarkSource) -> Bool {
     guard acceptsChanges, !isBusy, !needsRecovery, currentPhotoRef != nil,
       StudioArtists.studies.contains(study),
-      PopulationArtist.catalog.first(where: { $0.id == artist.id })?.studies.contains(study) == true else { return false }
+      PopulationMarkSource.catalog.first(where: { $0.id == artist.id })?.studies.contains(study) == true else { return false }
     newPopulation()
     population.study = study
     population.customStudy = study == .audition ? nil : study
@@ -49,7 +49,7 @@ struct PopulationArtistGuide: View {
   let model: PortraitAuthoringModel
   let crop: PopulationCropPreview
   let choose: (UUID) -> Void
-  @State var artist: PopulationArtist = .flow
+  @State var artist: PopulationMarkSource = .flow
   @State private var localPreview: PopulationSheet?
   @State private var selection: UUID?
   @State private var issue: String?
@@ -78,7 +78,7 @@ struct PopulationArtistGuide: View {
       }
       Divider()
       HStack(alignment: .top, spacing: 16) {
-        List(PopulationArtist.catalog, id: \.self, selection: Binding<PopulationArtist?>(
+        List(PopulationMarkSource.catalog, id: \.self, selection: Binding<PopulationMarkSource?>(
           get: { artist }, set: { if let next = $0, next != artist {
             artist = next
             localPreview = nil
@@ -188,7 +188,7 @@ struct PopulationArtistGuide: View {
           let picked = selection == member.id
           Button { selection = member.id } label: {
             VStack(spacing: 6) {
-              StudioPopulationCanvas(artwork: sheet.artwork(for: member))
+              StudioArtworkCanvas(artwork: sheet.artwork(for: member))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay {
                   RoundedRectangle(cornerRadius: 8)

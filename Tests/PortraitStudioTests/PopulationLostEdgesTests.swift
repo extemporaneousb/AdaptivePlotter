@@ -122,7 +122,7 @@ struct PopulationLostEdgesTests {
     var engine = PortraitEvolution(index: matched, seed: 81)
     let pair = try engine.initialPopulation(study: .omission, rounds: 5)
     try #require(pair.members.count == 2 && pair.steps.count == 1 && pair.reserve.isEmpty)
-    for (artist, layer) in [(PopulationArtist.flow, flow), (.lostEdges, lost)] {
+    for (artist, layer) in [(PopulationMarkSource.flow, flow), (.lostEdges, lost)] {
       let member = try #require(pair.members.first { $0.metrics.family == artist })
       #expect(try matched.checkedPaths(for: member) == layer.map(\.points))
     }

@@ -498,7 +498,7 @@ struct PopulationView: View {
   }
 
   private func printView(_ sheet: PopulationSheet, member: PopulationMember) -> some View {
-    StudioPopulationCanvas(artwork: sheet.artwork(for: member))
+    StudioArtworkCanvas(artwork: sheet.artwork(for: member))
       .clipShape(RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
       .accessibilityValue(sheet.appearance.source.label)
   }

@@ -13,7 +13,7 @@ package enum PortraitDrawingPreview {
   /// The comparison is a fixed field-space view of the compiled centerlines.
   /// Unknown physical width remains unknown, even when a reference pen is shown.
   package static func referenceGeometry(_ program: DrawingProgram) -> DrawingRenderGeometry<FieldSpace> {
-    let authored = DrawingRenderGeometry.authored(program, physicalHeightMM: program.fieldExtent.height)
+    let authored = DrawingRenderGeometry.authored(program, physicalHeightMM: 100)
     return .init(paths: authored.paths.map {
       .init(id: $0.id, points: $0.points, appearance: .unknown, width: $0.width)
     })
@@ -119,7 +119,9 @@ package enum PortraitDrawingPreview {
 
 extension Drawing {
   package var usesComparisonPreview: Bool {
-    producer.id == DrawingProducerReceipt.populationID && units.intendedPhysicalFieldMM == nil
+    // A field-space comparison has no calibrated placement. Artist identity
+    // cannot select a renderer or make an unknown physical width known.
+    units.intendedPhysicalFieldMM == nil
   }
 
   package var referenceAppearance: DrawingStrokeAppearance? {

@@ -12,7 +12,7 @@ extension PortraitEvolution {
     }
     var panel = [PopulationMember]()
     let scale = random.value(0.90, 1.04)
-    for artist in index.families where PopulationArtist.active.contains(artist) {
+    for artist in index.families where PopulationMarkSource.active.contains(artist) {
       let ids = index.lines.indices.filter { i in
         let line = index.lines[i]
         return line.artist == artist && line.mark.rank < artist.fraction(in: line.mark.region) * scale
@@ -102,7 +102,7 @@ extension PortraitEvolution {
   // change which contours participate after a stroke splits into two fragments.
   private mutating func omissionPair() throws -> PopulationSearch {
     var pair = [PopulationMember]()
-    for artist in [PopulationArtist.flow, .lostEdges] {
+    for artist in [PopulationMarkSource.flow, .lostEdges] {
       let ids = index.lines.indices.filter { index.lines[$0].artist == artist }
       guard !ids.isEmpty else { throw PopulationError.noLines }
       append(ids, to: &pair, named: artist.title)

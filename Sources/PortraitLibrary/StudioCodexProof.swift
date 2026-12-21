@@ -1,89 +1,14 @@
 import DrawingLibrary
 import Foundation
-import ImageIO
 import PlotterModel
 import PortraitArtists
 import PortraitCore
 
-/// Holds the verified source locally. Only the PNG derived from the retained
-/// raster crosses the model boundary; the original is for local provenance.
-package struct StudioCodexPhoto: Sendable {
-  package let frozen: FrozenImageInputRecord
-  package let input: ArtistImageInput
-  package let raster: PortraitRaster
-  package let luminance: Data
-  package let field: Size2<FieldSpace>
-  package let png: Data
-
-  package static func load(_ reference: ImageInputRef, photo: PhotoRef?, from library: DrawingLibrary) async throws -> Self {
-    let frozen = try await library.input(reference)
-    guard frozen.record.supportsSourceProjection else { throw StudioCodexError.cropUnavailable }
-    return try await verify(frozen, photo: photo)
-  }
-
-  /// Use the same verified grayscale projection for a draft crop and for a
-  /// saved variant. A draft has no Library input link until Save succeeds.
-  package static func verify(_ frozen: FrozenImageInputRecord, photo: PhotoRef?) async throws -> Self {
-    try Task.checkCancellation()
-    let work = Task.detached(priority: .userInitiated) {
-      try Task.checkCancellation()
-      guard photo == nil || photo == frozen.photo.reference,
-        // A fresh transform comes from the native factory. Its in-memory
-        // input has no carrier admission yet. Both paths require the original
-        // Photo's carrier proof and independently reproduce both matrices.
-        frozen.photo.record.supportsSourceProjection,
-        let original = frozen.photo.assets.first(where: { $0.descriptor.asset == frozen.photo.record.original }),
-        let asset = frozen.assets.first(where: { $0.descriptor.asset == frozen.record.raster }),
-        asset.descriptor.asset.encoding == "array-float64",
-        let preparation = try ExchangeJSON.validate(frozen.record.originalJSON)["preparation"] as? [String: Any],
-        preparation["id"] as? String == "adaptiveplotter.portrait-preparation",
-        let revision = preparation["version"] as? String,
-        ["portrait-analysis-v1", "portrait-analysis-v2"].contains(revision),
-        let object = preparation["record"] as? String,
-        let evidence = frozen.assets.first(where: { $0.descriptor.asset.object.description == object }) else {
-        throw StudioCodexError.cropUnavailable
-      }
-      let raster = try JSONDecoder().decode(PortraitRaster.self, from: evidence.bytes)
-      let field = try PortraitVectorizer.fieldExtent(for: raster)
-      guard raster.analysisGeometry?.preprocessingRevision == revision,
-        case .image(let input) = try PortraitDrawingImages.artistInput(data: original.bytes,
-        raster: raster, fieldExtent: field, reference: .present(frozen.reference)) else { throw StudioCodexError.cropUnavailable }
-      guard input.geometry.encodedSourceToInput == frozen.record.sourceToInput,
-        input.geometry.inputToField == frozen.record.inputToField,
-        raster.width == frozen.record.preparedSize.width, raster.height == frozen.record.preparedSize.height,
-        raster.luminance.count * 8 == asset.bytes.count else { throw StudioCodexError.cropGeometry }
-      let matches = asset.bytes.withUnsafeBytes { bytes in
-        raster.luminance.enumerated().allSatisfy { index, value in
-          UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 8, as: UInt64.self)) == value.bitPattern
-        }
-      }
-      guard matches else { throw StudioCodexError.cropPixels }
-      // The prepared pixels alone cannot prove the mask, EXIF orientation or
-      // ordered operations. Reproduce the complete input commitment locally.
-      let identity = ExchangeIdentity(issuer: frozen.reference.issuer, revision: frozen.reference.revision)
-      guard try PortraitDrawingImages.input(raster: raster, field: field, data: original.bytes,
-        photo: frozen.photo, identity: identity)?.reference == frozen.reference else { throw StudioCodexError.cropPixels }
-      let png = try DrawingPreparedRaster.pngOrEncodedOriginal(asset)
-      guard let image = CGImageSourceCreateWithData(png as CFData, nil),
-        CGImageSourceGetType(image) as String? == "public.png" else { throw StudioCodexError.cropUnavailable }
-      try Task.checkCancellation()
-      return Self(frozen: frozen, input: input, raster: raster, luminance: asset.bytes, field: field, png: png)
-    }
-    return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
-  }
-}
-
 package enum StudioCodexError: LocalizedError {
-  case cropUnavailable, cropGeometry, cropPixels, identityMismatch, fieldMismatch
+  case identityMismatch
 
   package var errorDescription: String? {
-    switch self {
-    case .cropUnavailable: "The selected photo variant does not have a supported, verifiable prepared crop."
-    case .cropGeometry: "The crop dimensions or transforms differ from the photo preparation."
-    case .cropPixels: "The pixels differ from the prepared crop."
-    case .identityMismatch: "Codex returned an identity that differs from the configured model."
-    case .fieldMismatch: "The previously prepared field does not match this authoring field."
-    }
+    "Codex returned an identity that differs from the configured model."
   }
 }
 
@@ -91,16 +16,6 @@ package enum StudioCodexError: LocalizedError {
 /// Drawing. Only its digest crosses Drawing Exchange. Prompts, responses and
 /// correction history belong exclusively to consented corpus captures.
 package struct StudioCodexProof: Codable, Sendable {
-  package struct Verified: Sendable {
-    package let drawing: Drawing
-    package let attempt: UUID
-    package let guideKind: CodexStrokeProfile.Guide?
-    package let context: StudioComparisonContext
-    package let input: FrozenImageInputRecord
-    package let raster: PortraitRaster
-    package let png: Data
-  }
-
   private struct Receipt: Codable {
     let profile: String
     let model: String
@@ -113,16 +28,16 @@ package struct StudioCodexProof: Codable, Sendable {
   private static let kind = "studio.codex.approval.v1"
   private static let profile = CodexStrokeProfile.producer + "/" + CodexStrokeProfile.revision
   private static var invalid: DrawingExchangeError { .invalidProducer("Unverified Studio Codex comparison") }
-  private let attempt: UUID
-  private let guideKind: CodexStrokeProfile.Guide?
-  private let input: ImageInputRef
-  private let context: StudioComparisonContext
+  let attempt: UUID
+  let guideKind: CodexStrokeProfile.Guide?
+  let input: ImageInputRef
+  let context: StudioComparisonContext
   private let contextDigest: ExchangeDigest
   private let modelRevision: String
   private let reasoningEffort: String?
   private let programHash: String
 
-  package init(context: StudioComparisonContext, photo: StudioCodexPhoto, result: ArtistResult) throws {
+  package init(context: StudioComparisonContext, photo: StudioPreparedPhoto, result: ArtistResult) throws {
     try context.validate(input: photo.frozen)
     let request = result.provenance
     let settings = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: request.settingsJSON)
@@ -199,23 +114,11 @@ package struct StudioCodexProof: Codable, Sendable {
     return try library.commitRetention(prepared, records: [record])
   }
 
-  static func approval(_ reference: DrawingRef, in library: isolated DrawingLibrary) throws -> (Drawing, Self) {
-    let drawing = try library.drawing(reference)
+  static func approval(_ drawing: Drawing, reference: DrawingRef, in library: isolated DrawingLibrary) throws -> Self {
     guard drawing.reference == reference, hasApprovalDigest(drawing),
       let row = try library.record(key(reference), maximumPayloadBytes: 65_536) else { throw invalid }
     let proof = try JSONDecoder().decode(Self.self, from: row.payload)
     guard try proof.record(for: drawing, reference: reference) == row else { throw invalid }
-    return (drawing, proof)
-  }
-
-  package static func resolve(in library: DrawingLibrary, drawing reference: DrawingRef) async throws -> Verified {
-    try Task.checkCancellation()
-    let (drawing, proof) = try await approval(reference, in: library)
-    let photo = try await StudioCodexPhoto.load(proof.input, photo: proof.context.photo, from: library)
-    try proof.context.validate(input: photo.frozen)
-    guard photo.field == proof.context.field, .hash(photo.png) == proof.context.reference else { throw invalid }
-    try Task.checkCancellation()
-    return .init(drawing: drawing, attempt: proof.attempt, guideKind: proof.guideKind, context: proof.context,
-      input: photo.frozen, raster: photo.raster, png: photo.png)
+    return proof
   }
 }

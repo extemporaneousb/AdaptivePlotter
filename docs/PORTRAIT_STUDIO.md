@@ -296,8 +296,8 @@ records whether a guide was used. A Flow-guided result has already seen
 that baseline and a revision has had another pass. Keep those conditions
 separate from independent first attempts when interpreting choices.
 
-You can also choose **Compare** in **Review tools** on a drawing or a saved Codex drawing with
-verified photo context. The reference sits between drawings A and B. The
+You can also choose **Compare** in **Review tools** for a population member
+or a saved drawing with verified photo context. The reference sits between drawings A and B. The
 order varies. You may recognize work you saw before opening the pair.
 Comparing alone creates no Drawing or image variant. **Save Flow** is a
 separate local action. Close the comparison to save the original member.
@@ -312,13 +312,17 @@ preference leaves saved drawings and the breeding roster untouched.
 
 The pair shares the prepared pixels, mask, transforms, field, requested size,
 display width and reference renderer. Both sides must fit 1,500 strokes and
-20,000 points with zero artist feedback calls. The display uses field units.
+20,000 points with zero artist feedback calls. The comparison and unplaced
+previews fit the full field inside a 640 × 640 canvas with an 8 pixel inset.
+They preserve the field aspect ratio and use a 100 mm reference height.
 Physical pen width stays unknown and no device target is assumed. Results with
 a target, blank-field drafts and earlier Codex drawings lacking a verified
 context stay available for inspection outside this comparison.
 
-A new eligible Codex save commits its prompt-free context with the Drawing.
-Reopening and comparing it needs no private collection or new model request.
+An eligible save commits its prompt-free comparison evidence with the Drawing.
+Hosted work retains its original consent requirement. Reopening and comparing
+a saved work needs no private collection or new model request. An imported
+producer receipt alone does not establish a local comparison attempt.
 The older private assessment format retains its own rubric and verification.
 The comparison view no longer offers remote judging.
 
@@ -703,9 +707,46 @@ Only an explicitly requested local fit can influence the population.
 
 ### Author an artist
 
+```text
+Artist.draw(request, context) → StrokeDocument
+                                 ↓
+                      ArtistHost → StrokeCompiler
+                                        ↓
+                                 DrawingProgram
+                                 ├─ Studio review → preview and ranking
+                                 ├─ Drawing revision → Library → comparison and replay
+                                 └─ Plotter placement → plan → device checks → wire schedule
+```
+
+The compiled program owns the ordered strokes. A Drawing binds the program
+to its input, parent, units and producer receipt. A saved revision adds an
+immutable reference. The destination checks the placed program again. A valid
+reference image cannot authorize machine motion.
+
+Implement [Artist](../Sources/Drawing/Artist.swift) with typed, Codable settings.
+Each invocation returns a StrokeDocument. The host compiles it, checks the
+request and applies the reference or target pen policy before evaluation.
+The artist gets no drawing canvas, ranking callback, storage writer or controller.
+
+A new local implementation can call `StudioArtists.draw(_:request:input:host:)`
+with its own namespaced identity and revision, optional verified crop, and
+matching field. Use `StudioArtistProof.retain` only on explicit Save. A sampled
+photo invocation with `ArtistBudget.comparison` and no device target is eligible
+for the matched question. The Library verifies its invocation, preparation and
+program on replay. The ordinary **Compare** action pairs it with Flow. The
+comparison API can also pair two eligible saved revisions. Adding a menu
+entry or a technique to Explore is a separate discovery choice.
+
+[ArtistBoundaryTests](../Tests/PlotterAppTests/ArtistBoundaryTests.swift)
+defines an artist outside every production registry. Run
+`swift test --no-parallel --filter ArtistBoundaryTests` to exercise rendering,
+ranking, Library reopen, comparison, simulated camera and device preparation.
+
+### Add a mark source to Explore
+
 [StudioArtists.swift](../Sources/PortraitArtists/StudioArtists.swift) registers
-whole artwork operations. [PopulationArtist.swift](../Sources/PortraitArtists/PopulationArtist.swift)
-defines the mark sources and studies within that registry. **Explore Artists** shows
+built-in Studio actions. [PopulationMarkSource.swift](../Sources/PortraitArtists/PopulationMarkSource.swift)
+defines mark proposals used by the population artist. **Explore Artists** shows
 live components. The linked guide covers both levels. The bundler runs the newly built executable with `--artist-guide`
 before signing and includes `Contents/Resources/Artists.md`. That command
 exits before creating a window, library or camera. To inspect the same document
@@ -713,10 +754,10 @@ from a SwiftPM checkout, run `swift run PortraitStudio --artist-guide`.
 
 1. For a new mark source, add an immutable registration next to its peers. Supply a permanent archive
    key, title, method, supported studies, input scope, requirements, stroke limit,
-   initial regional fractions and renderer. Append its key to `StudioArtists.components`.
+   initial regional fractions and proposal. Append its key to `StudioArtists.components`.
    Preserve existing keys and order. Mark a discontinued entry `.archived`
    with no studies so its saved strokes still decode.
-2. Pick the renderer that describes the work. A native kernel declares its
+2. Choose the proposal that describes the work. A native kernel declares its
    shared preparation. A prediction adapter returns normalized paths
    asynchronously. A derived method names an earlier source and transforms
    that layer’s checked paths. Keep dependencies earlier in the catalog and
@@ -820,7 +861,7 @@ The gallery and Save use the same receipt, style and stroke IDs. A new save
 must match the displayed program exactly. Ranking before a round exists
 uses the same geometry without a retention receipt.
 
-Population cards, comparisons and saved population previews share a 640 × 640
+Population cards, comparisons and unplaced reference previews share a 640 × 640
 reference image with an 8 pixel inset. It uses the compiled field and pen at
 100 mm reference height. This comparison scale supplies no evidence of the
 physical pen or controller. Historical PNG recipes remain replayable.

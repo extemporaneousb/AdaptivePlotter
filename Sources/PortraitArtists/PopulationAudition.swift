@@ -46,8 +46,8 @@ extension PortraitEvolution {
       let mark = index.lines[$0].mark
       return mark.rank < (mark.region == .features ? 0.9 : 0.16)
     }
-    let opening: [PopulationArtist] = [.flow, .planes, .sweep, .smooth, .sketch, .tone]
-    var others = PopulationArtist.sources(for: .audition).filter { !opening.contains($0) }
+    let opening: [PopulationMarkSource] = [.flow, .planes, .sweep, .smooth, .sketch, .tone]
+    var others = PopulationMarkSource.sources(for: .audition).filter { !opening.contains($0) }
     random.shuffle(&others)
     let artists = (opening + others).filter { groups[$0] != nil }
     var candidates = [PopulationMember](), seen = Set<[Int]>()
@@ -63,7 +63,7 @@ extension PortraitEvolution {
           return mark.rank < threshold
         }
         let supplement: [Int]
-        if artist == .sweep || artist == .tone { supplement = skeleton }
+        if artist.usesFlowSupport { supplement = skeleton }
         else if artist.sourceFamily == .flow, artist != .flow { supplement = flow.filter { index.lines[$0].mark.rank < 0.2 } }
         else { supplement = [] }
         let ids = index.compatible(artist == .sweep || artist == .tone ? supplement + marks : marks + supplement)

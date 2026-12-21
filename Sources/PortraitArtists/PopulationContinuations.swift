@@ -35,7 +35,7 @@ extension PopulationMarkField {
     var output = [(source: Int, mark: PopulationMark)]()
     for source in ranked {
       try Task.checkCancellation()
-      guard output.count < PopulationArtist.continuation.limit else { break }
+      guard output.count < PopulationMarkSource.continuation.limit else { break }
       let mark = marks[source]
       guard (try? PopulationGeometry.validate([mark.points], aspect: aspect, width: penWidth)) != nil else { continue }
       let original = mark.points.map(pixel)

@@ -8,7 +8,7 @@ import PortraitCore
 /// Only the proof travels with a decision. The Photo and original preparation
 /// stay with their ordinary owner, and no prompt or pixel bytes are encoded.
 package struct StudioComparisonContext: Codable, Equatable, Sendable {
-  package static let limits = ArtistBudget(maximumStrokes: 1_500, maximumPoints: 20_000, maximumFeedbackCalls: 0)
+  package static let limits = ArtistBudget.comparison
   package let photo: PhotoRef
   package let original: ExchangeDigest
   package let raster: ExchangeDigest

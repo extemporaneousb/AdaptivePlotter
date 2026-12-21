@@ -29,9 +29,9 @@ import Testing
     #expect(!model.setUpStudy(.styles, using: .swiftSketch))
     #expect(!model.setUpStudy(.models, using: .stipple))
     #expect(workspace.selectedID == existing)
-    for source in PopulationArtist.catalog {
+    for source in PopulationMarkSource.catalog {
       for study in PopulationStudy.allCases {
-        let available = source.isAlternative || PopulationArtist.sources(for: study).contains(source)
+        let available = source.isAlternative || PopulationMarkSource.sources(for: study).contains(source)
         #expect(model.setUpStudy(study, using: source) == available)
         if available { #expect(workspace.study == study) }
       }

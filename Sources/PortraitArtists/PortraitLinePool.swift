@@ -6,7 +6,7 @@ import PortraitCore
 package struct PortraitLinePool: Codable, Sendable {
   package let raster: PortraitRaster
   package let bank: PopulationMarkBank
-  package let order: [PopulationArtist]
+  package let order: [PopulationMarkSource]
   package let swiftSketchReceipt: SwiftSketchInference.Receipt?
 
   // Absent in the first-generation archive. Never reinterpret its line IDs.
@@ -14,7 +14,7 @@ package struct PortraitLinePool: Codable, Sendable {
   package var isHistorical: Bool { fieldWidth == nil }
 
   package init(raster: PortraitRaster, width: Double = 0.4, study: PopulationStudy = .styles,
-    extending existing: PortraitLinePool? = nil, inferred: [PopulationArtist: [[CGPoint]]] = [:],
+    extending existing: PortraitLinePool? = nil, inferred: [PopulationMarkSource: [[CGPoint]]] = [:],
     swiftSketchReceipt: SwiftSketchInference.Receipt? = nil) throws {
     guard width.isFinite, width > 0 else { throw PopulationError.invalidHistory }
     fieldWidth = width
@@ -22,7 +22,7 @@ package struct PortraitLinePool: Codable, Sendable {
     bank = try PopulationMarkBank(raster: raster, width: width, study: study, extending: existing,
       inferred: inferred, includeContinuations: true)
     let available = bank.layers.keys
-    order = PopulationArtist.allCases.filter { available.contains($0) }
+    order = PopulationMarkSource.allCases.filter { available.contains($0) }
     self.swiftSketchReceipt = available.contains(.swiftSketch) ? swiftSketchReceipt ?? existing?.swiftSketchReceipt : nil
   }
 
@@ -55,7 +55,7 @@ package enum PopulationError: LocalizedError {
 /// A genome is a sorted set of indices, never a replacement rendering recipe.
 package struct PopulationIndex: Sendable {
   struct Line: Sendable {
-    let artist: PopulationArtist
+    let artist: PopulationMarkSource
     let mark: PopulationMark
     // Immutable Stroke input. All programs that reuse this gene can share
     // its field coordinates, including large historical reserve rosters.
@@ -71,7 +71,7 @@ package struct PopulationIndex: Sendable {
   let lines: [Line]
   let occupied: Int
   let featureCells: Int
-  let families: [PopulationArtist]
+  let families: [PopulationMarkSource]
   let raster: PortraitRaster
   let aspect: Double
   let penWidth: Double
@@ -90,7 +90,7 @@ package struct PopulationIndex: Sendable {
     }
     let field = try PopulationNativeProducer.fieldExtent(for: pool.raster)
     var all = [Line]()
-    var offsets = [PopulationArtist: Int]()
+    var offsets = [PopulationMarkSource: Int]()
     for artist in pool.order {
       offsets[artist] = all.count
       for mark in pool.bank.layers[artist] ?? [] {
@@ -218,9 +218,11 @@ package struct PopulationIndex: Sendable {
 
   /// Reuse the crop's per-line coverage only for an exact compiled match.
   /// A serialized member's claimed fitness is never a score input.
-  package func metrics(for artwork: PopulationArtwork, member: PopulationMember) throws -> PopulationMetrics {
+  package func metrics(for artwork: ArtistArtwork, member: PopulationMember) throws -> PopulationMetrics {
     let program = artwork.program
     guard member.valid(in: self), program.id.rawValue == member.id,
+      program.fieldExtent == (try PopulationNativeProducer.fieldExtent(for: raster)),
+      program.strokes.first?.style.nominalLineWidth == penWidth,
       program.strokes.count == member.lines.count else { throw PopulationError.invalidHistory }
     for (stroke, id) in zip(program.strokes, member.lines) {
       guard stroke.path.points == lines[id].fieldPoints else { throw PopulationError.invalidHistory }
@@ -234,7 +236,7 @@ package struct PopulationIndex: Sendable {
     var cells = [Double](repeating: 0, count: 144)
     var featureTiles = Set<Int>()
     var salience = 0.0, ink = 0.0, face = 0.0
-    var weights: [PopulationArtist: Double] = [:]
+    var weights: [PopulationMarkSource: Double] = [:]
     var parts = [String: Double]()
     var straight = 0.0, vertical = 0.0
     var local = [Double](repeating: 0, count: 36)
@@ -274,7 +276,7 @@ package struct PopulationIndex: Sendable {
 }
 
 package struct PopulationMetrics: Codable, Equatable, Sendable {
-  package let family: PopulationArtist
+  package let family: PopulationMarkSource
   package let salience, coverage, featureCoverage, faceInk, crowding, ink: Double
   package let lifts: Int
   let shares: [String: Double]
@@ -335,7 +337,7 @@ package struct PopulationSearch: Codable, Sendable {
   }
   package var lineage: PopulationLineage? = nil
   /// Only explicit artist picks constrain subsequent single-parent variations.
-  package var selectedArtist: PopulationArtist?
+  package var selectedArtist: PopulationMarkSource?
   package var additionalFounders: [PopulationMember]? = nil
   package var members: [PopulationMember] { steps.last ?? [] }
   package var reserve: [PopulationMember] { lineage?.reserve ?? additionalFounders ?? [] }

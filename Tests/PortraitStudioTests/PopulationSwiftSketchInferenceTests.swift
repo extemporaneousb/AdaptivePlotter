@@ -444,7 +444,7 @@ struct PopulationSwiftSketchInferenceTests {
 
 private extension PortraitAuthoringRenderer {
   func exerciseClosestModelBank() {
-    let sources = PopulationArtist.sources(for: .models)
+    let sources = PopulationMarkSource.sources(for: .models)
     guard let entry = populationCache?.entries.removeValue(forKey: sources) else { return }
     // Model studies currently has one source-set key. Preserve its bank under
     // a neighbouring key to exercise the closest-bank admission route.

@@ -107,13 +107,13 @@ struct PopulationHistoryRegressionTests {
   @Test("Mixed retained geometry reopens for review, blocks Step and Play, and regenerates only on request")
   @MainActor func retainedGeometryAfterPolicyChange() async throws {
     struct ArchivedLayer: Encodable {
-      let artist: PopulationArtist
+      let artist: PopulationMarkSource
       let marks: [PopulationMark]
     }
     struct ArchivedPool: Encodable {
       let raster: PortraitRaster
       let bank: [ArchivedLayer]
-      let order: [PopulationArtist]
+      let order: [PopulationMarkSource]
       let fieldWidth: Double?
     }
     let directory = DrawingEditFixture.root()

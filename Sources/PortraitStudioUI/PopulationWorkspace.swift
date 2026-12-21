@@ -16,7 +16,7 @@ struct PopulationSheet: Sendable {
   let nominalPenWidthMM: Double?
   private struct Entry: Sendable {
     let member: PopulationMember
-    let artwork: PopulationArtwork
+    let artwork: ArtistArtwork
     let fixedScore: Double
   }
   private let admitted: [UUID: Entry]
@@ -31,7 +31,7 @@ struct PopulationSheet: Sendable {
     return "Reference · 100 mm high · \(width.formatted()) mm pen. Plot size and device unchecked."
   }
 
-  func artwork(for member: PopulationMember) -> PopulationArtwork? {
+  func artwork(for member: PopulationMember) -> ArtistArtwork? {
     guard let entry = admitted[member.id], entry.member == member else { return nil }
     return entry.artwork
   }
@@ -321,7 +321,7 @@ extension PortraitAuthoringModel {
     return run.photo
   }
 
-  func previewArtist(_ artist: PopulationArtist) async throws -> PopulationSheet {
+  func previewArtist(_ artist: PopulationMarkSource) async throws -> PopulationSheet {
     guard artist != .swiftSketch, acceptsChanges, !isBusy, !needsRecovery, let photo = currentPhotoRef,
       let data = sourceData, let store = populationStore else { throw CancellationError() }
     let options = population.options

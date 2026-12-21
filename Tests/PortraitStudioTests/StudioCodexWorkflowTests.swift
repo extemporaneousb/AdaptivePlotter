@@ -89,7 +89,7 @@ struct StudioCodexWorkflowTests {
     await browser.saveCodex(draft, route: navigation).value
     try #require(sketches.selected?.program.contentHash == revised.value.drawing.program.contentHash)
     let ref = try #require(sketches.selected?.reference)
-    let verified = try await StudioCodexProof.resolve(in: library, drawing: ref)
+    let verified = try await StudioArtistProof.resolve(in: library, drawing: ref)
     #expect(verified.guideKind == .revision)
     let revisit = try #require(browser.beginCodexAuthoring(route: route))
     #expect(revisit.usePhoto && revisit.canUsePrevious && !revisit.approval)
@@ -169,9 +169,9 @@ struct StudioCodexWorkflowTests {
     let drawing = try #require(sketches.selected)
     #expect(drawing.reference == pending && drawing.program == compiled.value.drawing.program)
     #expect(drawing.input == .none && drawing.units.intendedPhysicalFieldMM?.height == 43)
-    #expect(!browser.canCompareCodex(drawing))
+    #expect(!browser.canCompareDrawing(drawing))
     await #expect(throws: (any Error).self) {
-      _ = try await StudioCodexProof.resolve(in: library, drawing: pending)
+      _ = try await StudioArtistProof.resolve(in: library, drawing: pending)
     }
     let records = try await library.corpusHistory()
     let attempts = records.compactMap { record -> CorpusAttempt? in
@@ -399,10 +399,10 @@ struct StudioCodexWorkflowTests {
     await library.closeLibrary()
     let cold = DrawingLibrary(directoryURL: libraryURL)
     #expect(try await cold.drawing(savedRef).program == saved.program)
-    let approved = try await StudioCodexProof.resolve(in: cold, drawing: savedRef)
+    let approved = try await StudioArtistProof.resolve(in: cold, drawing: savedRef)
     #expect(approved.input.reference == input.reference && approved.png == request.images.first)
     #expect(approved.attempt == candidate.value.attempt && approved.context.requestedSize == nil)
-    let pair = try await StudioComparison.prepare(in: cold, codex: savedRef, epoch: UUID(), flowFirst: false)
+    let pair = try await StudioComparison.prepare(in: cold, drawing: savedRef, epoch: UUID(), flowFirst: false)
     #expect(pair.referencePNG == approved.png && pair.programs.first == saved.program)
     let reopened = try await StudioComparison.replay(in: cold, presentation: pair.presentation)
     #expect(reopened.images == pair.images && reopened.referencePNG == approved.png)
@@ -413,7 +413,7 @@ struct StudioCodexWorkflowTests {
     let received = try await fromCarrier.drawing(savedRef)
     // Import conveys the Drawing and digest, never another Library's local approval.
     await #expect(throws: (any Error).self) {
-      _ = try await StudioComparison.prepare(in: fromCarrier, codex: savedRef, epoch: UUID(), flowFirst: true)
+      _ = try await StudioComparison.prepare(in: fromCarrier, drawing: savedRef, epoch: UUID(), flowFirst: true)
     }
     let importedCrop = try await fromCarrier.input(input.reference)
     #expect(received.program == saved.program && received.input == .present(input.reference))
@@ -663,12 +663,12 @@ struct StudioCodexWorkflowTests {
       $0["provenance"] = provenance
     }
 
-    #expect(browser.canCompareCodex(saved))
-    browser.compareCodex(saved)
+    #expect(browser.canCompareDrawing(saved))
+    browser.compareDrawing(saved)
     #expect(browser.comparisonDrawing == agentReference)
-    let approved = try await StudioCodexProof.resolve(in: library, drawing: agentReference)
+    let approved = try await StudioArtistProof.resolve(in: library, drawing: agentReference)
     let epoch = UUID()
-    let pair = try await StudioComparison.prepare(in: library, codex: agentReference, epoch: epoch, flowFirst: true)
+    let pair = try await StudioComparison.prepare(in: library, drawing: agentReference, epoch: epoch, flowFirst: true)
     #expect(pair.referencePNG == approved.png && pair.presentation.context == approved.context)
     #expect(pair.presentation.candidates[1].priorPreview && pair.presentation.candidates[1].attempt == loneAttempt.id)
     #expect(pair.presentation.context.requestedSize?.height == 48 && pair.presentation.context.target == nil)
@@ -790,7 +790,7 @@ struct StudioCodexWorkflowTests {
     #expect(rows.count == 1 && row.drawings == [savedRef] && row.inputs == [input.reference])
     #expect(!String(decoding: row.payload, as: UTF8.self).contains(draft.instruction))
     #expect(!String(decoding: row.payload, as: UTF8.self).contains("STROKE"))
-    let approved = try await StudioCodexProof.resolve(in: library, drawing: savedRef)
+    let approved = try await StudioArtistProof.resolve(in: library, drawing: savedRef)
     #expect(approved.attempt == generated.value.attempt)
     var forged = try #require(try JSONSerialization.jsonObject(with: row.payload) as? [String: Any])
     forged["attempt"] = UUID().uuidString
@@ -798,7 +798,7 @@ struct StudioCodexWorkflowTests {
       payload: JSONSerialization.data(withJSONObject: forged, options: [.sortedKeys, .withoutEscapingSlashes]),
       drawings: row.drawings, photos: row.photos, inputs: row.inputs)])
     await #expect(throws: (any Error).self) {
-      _ = try await StudioComparison.prepare(in: library, codex: savedRef, epoch: UUID(), flowFirst: true)
+      _ = try await StudioComparison.prepare(in: library, drawing: savedRef, epoch: UUID(), flowFirst: true)
     }
     try await library.commitRecords([row])
     #expect(try await library.corpusHistory().isEmpty)
@@ -834,7 +834,7 @@ struct StudioCodexWorkflowTests {
     let legacy = try await library.retain(old, reason: "pre-approval fixture").reference
     #expect(!StudioCodexProof.hasApprovalDigest(old))
     await #expect(throws: (any Error).self) {
-      _ = try await StudioCodexProof.resolve(in: library, drawing: legacy)
+      _ = try await StudioArtistProof.resolve(in: library, drawing: legacy)
     }
 
     // A durable commit can lose its reply. Dismissing the failed save must
@@ -853,7 +853,7 @@ struct StudioCodexWorkflowTests {
     await browser.stopCodexWork()
     #expect(await library.pendingEditResources().count == 0)
     #expect(route.drawing == savedRef && admitted != savedRef)
-    let proof = try await StudioCodexProof.resolve(in: library, drawing: admitted)
+    let proof = try await StudioArtistProof.resolve(in: library, drawing: admitted)
     #expect(proof.attempt == next.value.attempt && proof.attempt != approved.attempt)
     guard case .attempt(let captured)? = try await library.corpusRecord(proof.attempt) else {
       throw CorpusError.invalid("Missing admitted Codex capture.")

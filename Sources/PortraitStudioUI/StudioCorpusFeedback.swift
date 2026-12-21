@@ -162,39 +162,6 @@ struct StudioPopulationPresentation: Sendable {
   }
 }
 
-/// The same raster supplies the resizable card, retained PNG and A/B review.
-/// Render mounted cards only. A reused view must never show its prior member.
-struct StudioPopulationCanvas: View {
-  private let program: DrawingProgram?
-
-  init(artwork: PopulationArtwork?) { program = artwork?.program }
-  init(saved: Drawing) { program = saved.usesComparisonPreview ? saved.program : nil }
-
-  @State private var rendered: (hash: Digest, image: CGImage?)?
-
-  var body: some View {
-    ZStack {
-      Color.white
-      if let program, rendered?.hash != program.contentHash {
-        ProgressView().controlSize(.small)
-      } else if program != nil, let image = rendered?.image {
-        Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
-      } else {
-        Label("Preview unavailable", systemImage: "exclamationmark.triangle")
-          .font(.caption).foregroundStyle(.black)
-      }
-    }
-    .task(id: program?.contentHash) {
-      guard let program else { return }
-      let image = await Task.detached(priority: .userInitiated) {
-        try? PortraitDrawingPreview.referenceImage(program)
-      }.value
-      guard !Task.isCancelled else { return }
-      rendered = (program.contentHash, image)
-    }
-  }
-}
-
 @MainActor
 final class StudioPopulationExposure {
   let targets: [UUID]

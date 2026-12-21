@@ -27,7 +27,7 @@ struct StudioFlowGuideTests {
   func matchedCrop() async throws {
     let bytes = FlowAuthoringFixture.image(4)
     let source = try await admittedPhoto(bytes)
-    let photo = try await PortraitAuthoringRenderer().codexCrop(photo: source, data: bytes,
+    let photo = try await PortraitAuthoringRenderer().preparedCrop(photo: source, data: bytes,
       options: .init(cropToFace: false, removeBackground: false,
         manualRegion: .init(x: 0.1, y: 0.1, width: 0.8, height: 0.75)), displayedRaster: nil)
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
@@ -41,12 +41,21 @@ struct StudioFlowGuideTests {
     #expect(guide.pointCount == program.strokes.reduce(0) { $0 + $1.path.points.count })
     #expect(guide.png != photo.png)
     let image = try decode(guide.png)
-    #expect(image.width == 640)
-    #expect(image.height == Int(ceil(640 * (photo.field.height / photo.field.width))))
+    // The full comparison canvas is square. The nonsquare field must
+    // fit inside it without stretching or painting the top and bottom margins.
+    #expect(image.width == PortraitDrawingPreview.comparisonSide && image.height == image.width)
+    let context = try StudioComparisonContext(input: photo.frozen, field: photo.field, style: style, requestedSize: nil)
     let displayed = try CorpusPreviewRecipe(flow.drawing).render(program)
+    #expect(try StudioPresentation.geometry(program, context: context).render() == displayed)
     let preview = try decode(displayed)
     let pixels = try luminance(image), displayedPixels = try luminance(preview)
     #expect(pixels == displayedPixels)
+    let fieldHeight = (Double(image.width) - 2 * PortraitDrawingPreview.comparisonInset)
+      * photo.field.height / photo.field.width
+    let margin = Int((Double(image.height) - fieldHeight) / 2) * image.width
+    #expect(pixels.prefix(margin).allSatisfy { $0 == 255 })
+    #expect(pixels.suffix(margin).allSatisfy { $0 == 255 })
+    #expect(pixels.contains { $0 < 200 })
     let repeated = try StudioFlowGuide.make(drawing: flow.drawing)
     #expect(repeated.png == guide.png && repeated.geometry == guide.geometry)
     let canonical = try StrokeText.writeCanonical(program).data
@@ -61,7 +70,7 @@ struct StudioFlowGuideTests {
     let source = try await admittedPhoto(bytes)
     let options = PortraitAnalysisOptions(cropToFace: false, removeBackground: false)
     let raster = try PortraitImageAnalyzer.analyze(data: bytes, options: options, maximumDimension: 160)
-    let photo = try await PortraitAuthoringRenderer().codexCrop(photo: source, data: bytes,
+    let photo = try await PortraitAuthoringRenderer().preparedCrop(photo: source, data: bytes,
       options: options, displayedRaster: raster)
     let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
     await #expect(throws: DrawingExchangeError.self) {

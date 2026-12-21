@@ -44,9 +44,9 @@ struct PopulationCropCache {
   let key: Key
   let raster: PortraitRaster
   let width: Double
-  var entries: [[PopulationArtist]: Entry] = [:]
+  var entries: [[PopulationMarkSource]: Entry] = [:]
 
-  func closest(to sources: [PopulationArtist]) -> PortraitLinePool? {
+  func closest(to sources: [PopulationMarkSource]) -> PortraitLinePool? {
     let requested = Set(sources)
     return entries.max {
       requested.intersection($0.key).count < requested.intersection($1.key).count
@@ -55,7 +55,7 @@ struct PopulationCropCache {
 }
 
 enum StudioDrawingSet: Sendable {
-  case artist(PopulationArtist)
+  case artist(PopulationMarkSource)
   case styles(count: Int, avoiding: [[Int]])
   case variations(count: Int, source: UUID)
 }
@@ -156,7 +156,7 @@ extension PortraitAuthoringRenderer {
       let key = PopulationCropCache.Key(source: .init(data: data, sourcePixelExtent: nil), options: options)
       let crop = retainedCrop == nil && populationCache?.key == key ? populationCache : nil
       let cache = crop?.width == width ? crop : nil
-      let sources = PopulationArtist.sources(for: study)
+      let sources = PopulationMarkSource.sources(for: study)
       if let cached = cache?.entries[sources],
         cached.pool.matches(study: study, runtime: try await study.modelRuntime(using: inference)) {
         pool = cached.pool
@@ -222,7 +222,7 @@ extension PortraitAuthoringRenderer {
       if populationCache?.key != poolKey || populationCache?.width != width {
         populationCache = PopulationCropCache(key: poolKey, raster: pool.raster, width: width)
       }
-      populationCache?.entries[PopulationArtist.sources(for: study)] = .init(pool: pool, index: index,
+      populationCache?.entries[PopulationMarkSource.sources(for: study)] = .init(pool: pool, index: index,
         digest: digest, unpublished: newPool)
     }
     if case .artist = request { return result }
@@ -246,7 +246,7 @@ extension PortraitAuthoringRenderer {
 
   func publishArtist(_ sheet: PopulationSheet, store: StudioPopulationStore) async throws -> PopulationSheet {
     let record = sheet.record
-    let cached = populationCache?.entries[PopulationArtist.sources(for: record.search.study)]
+    let cached = populationCache?.entries[PopulationMarkSource.sources(for: record.search.study)]
     let asset = try cached?.digest == record.poolDigest ? cached?.unpublished : StudioPopulationStore.populationAsset(record.pool)
     try Task.checkCancellation()
     try await publish(sheet, newPool: asset, store: store)
@@ -266,7 +266,7 @@ extension PortraitAuthoringRenderer {
       throw PendingPopulationPublication(failure: error, sheet: sheet, asset: newPool, store: store,
         corpus: corpus, ranking: ranking, parent: ranking == nil ? nil : parent)
     }
-    let sources = PopulationArtist.sources(for: record.search.study)
+    let sources = PopulationMarkSource.sources(for: record.search.study)
     if newPool != nil, populationCache?.entries[sources]?.digest == record.poolDigest {
       populationCache?.entries[sources]?.unpublished = nil
     }

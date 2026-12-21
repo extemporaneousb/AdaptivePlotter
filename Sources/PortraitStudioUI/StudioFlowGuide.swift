@@ -15,20 +15,21 @@ package struct StudioFlowGuide: Sendable {
   package let strokeCount: Int
   package let pointCount: Int
 
-  package static func make(photo: StudioCodexPhoto, style: StrokeStyle, requestedSize: Size2<MachineSpace>? = nil,
+  package static func make(photo: StudioPreparedPhoto, style: StrokeStyle, requestedSize: Size2<MachineSpace>? = nil,
     target: DrawingTarget? = nil, budget: ArtistBudget = StudioComparisonContext.limits) async throws -> Self {
     let flow = try await StudioArtists.flow.make().matchedFlow(retainedInput: photo.frozen, raster: photo.raster,
       style: style, size: requestedSize, target: target, budget: budget)
     try Task.checkCancellation()
     let drawing = flow.drawing, program = drawing.program
     guard drawing.input == .present(photo.frozen.reference), program.fieldExtent == photo.field else {
-      throw StudioCodexError.cropGeometry
+      throw StudioCropError.cropGeometry
     }
     let appearance = target.map {
       DrawingStrokeAppearance.placed(style, targetMaterial: $0.material, unknownAuthoredWidth: true)
     } ?? .unknown
-    let recipe = CorpusPreviewRecipe(physicalHeightMM: requestedSize?.height ?? CorpusPreviewRecipe(drawing).physicalHeightMM,
-      appearance: appearance)
+    let recipe = target == nil && requestedSize == nil ? CorpusPreviewRecipe(drawing)
+      : CorpusPreviewRecipe(physicalHeightMM: requestedSize?.height ?? CorpusPreviewRecipe(drawing).physicalHeightMM,
+        appearance: appearance)
     return try make(drawing: drawing, preview: recipe)
   }
 

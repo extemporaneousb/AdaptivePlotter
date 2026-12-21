@@ -75,7 +75,7 @@ struct CodexLivePortraitTests {
         Stroke version and field. Do not draw a complete portrait for this minimal check.
         """
     }
-    let approvedCrop = try await StudioCodexPhoto.load(input.reference, photo: photo.reference, from: library)
+    let approvedCrop = try await StudioPreparedPhoto.load(input.reference, photo: photo.reference, from: library)
     try approvedCrop.png.write(to: output.appendingPathComponent("prepared-crop.png"), options: .withoutOverwriting)
     draft.approval = true
     await browser.generateCodex(draft, correcting: false, route: navigation).value
@@ -98,7 +98,7 @@ struct CodexLivePortraitTests {
 
     let cold = DrawingLibrary(directoryURL: root)
     let reopened = try await cold.drawing(reference)
-    let reloadedCrop = try await StudioCodexPhoto.load(input.reference, photo: photo.reference, from: cold)
+    let reloadedCrop = try await StudioPreparedPhoto.load(input.reference, photo: photo.reference, from: cold)
     let evidence = try #require(try await cold.corpusRecord(candidate.value.attempt))
     await cold.closeLibrary()
     guard case .attempt(let attempt) = evidence else {

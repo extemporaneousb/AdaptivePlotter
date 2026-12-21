@@ -26,10 +26,10 @@ package struct PopulationMark: Equatable, Codable, Sendable {
 }
 
 package struct PopulationMarkBank: Codable, Sendable {
-  package let layers: [PopulationArtist: [PopulationMark]]
+  package let layers: [PopulationMarkSource: [PopulationMark]]
 
   package init(raster: PortraitRaster, width: Double = 0.4, study: PopulationStudy = .styles,
-    extending existing: PortraitLinePool? = nil, inferred: [PopulationArtist: [[CGPoint]]] = [:],
+    extending existing: PortraitLinePool? = nil, inferred: [PopulationMarkSource: [[CGPoint]]] = [:],
     includeContinuations: Bool = false) throws {
     try Task.checkCancellation()
     try raster.validateAnalysisEvidence()
@@ -37,7 +37,7 @@ package struct PopulationMarkBank: Codable, Sendable {
       existing.map({ $0.raster == raster && $0.fieldWidth == width }) ?? true
     else { throw PopulationError.invalidHistory }
 
-    let sources = PopulationArtist.sources(for: study)
+    let sources = PopulationMarkSource.sources(for: study)
     let requested = Set(sources + (includeContinuations ? [.continuation] : []))
     var result = existing?.bank.layers.filter { requested.contains($0.key) && inferred[$0.key] == nil } ?? [:]
     let needed = sources.filter { result[$0] == nil }
@@ -47,26 +47,11 @@ package struct PopulationMarkBank: Codable, Sendable {
     }
     let field = try PopulationMarkField(raster, preparing: needed)
     let aspect = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
-    for artist in needed {
+    for source in needed {
       try Task.checkCancellation()
-      guard artist.input != .face || raster.faceBounds != nil else { throw PopulationError.noFace }
-      let raw: [[CGPoint]]
-      switch artist.renderer {
-      case .native(_, let kernel):
-        raw = try kernel(field, artist).map(\.points)
-      case .prediction:
-        guard let curves = inferred[artist] else { throw PopulationError.noLines }
-        raw = curves
-      case .derived(let source, let transform):
-        guard let basis = result[source] else { throw PopulationError.invalidHistory }
-        raw = try transform(field, basis, aspect, width)
-      case .alternative, .archived:
-        throw PopulationError.invalidHistory
-      }
-      let paths = try PopulationGeometry.resolve(raw, aspect: aspect, width: width)
-      let marks = try field.resolved(paths, artist: artist)
-      if case .prediction = artist.renderer, marks.isEmpty { throw PopulationError.noLines }
-      result[artist] = marks
+      guard source.input != .face || raster.faceBounds != nil else { throw PopulationError.noFace }
+      result[source] = try source.marks(in: field, layers: result, inferred: inferred[source],
+        aspect: aspect, width: width)
     }
     if includeContinuations, result[.continuation] == nil, let base = result[.flow] {
       let variants = try field.continuations(of: base, aspect: aspect, width: width)
@@ -79,22 +64,22 @@ package struct PopulationMarkBank: Codable, Sendable {
     layers = result
   }
 
-  // Enum-keyed Swift dictionaries otherwise encode in arbitrary traversal order.
+  // Preserve the original "artist" layer key and deterministic archive order.
   private struct Layer: Codable {
-    let artist: PopulationArtist
+    let artist: PopulationMarkSource
     let marks: [PopulationMark]
   }
 
   package func encode(to encoder: Encoder) throws {
     var container = encoder.unkeyedContainer()
-    for artist in PopulationArtist.allCases {
+    for artist in PopulationMarkSource.allCases {
       if let marks = layers[artist] { try container.encode(Layer(artist: artist, marks: marks)) }
     }
   }
 
   package init(from decoder: Decoder) throws {
     var container = try decoder.unkeyedContainer()
-    var decoded: [PopulationArtist: [PopulationMark]] = [:]
+    var decoded: [PopulationMarkSource: [PopulationMark]] = [:]
     while !container.isAtEnd {
       let layer = try container.decode(Layer.self)
       let artist = layer.artist
@@ -123,7 +108,7 @@ package struct PopulationMarkBank: Codable, Sendable {
   }
 }
 
-/// Artists work in analysis pixels and rank complete observed paths before
+/// Sources work in analysis pixels and rank complete observed paths before
 /// the shared physical geometry pass.
 struct PopulationMarkDraft {
   let path: [CGPoint]
@@ -142,7 +127,7 @@ struct PopulationMarkField {
   let portraitOptions: PortraitVectorOptions
   private let regions: [PopulationRegion]
 
-  init(_ raster: PortraitRaster, preparing artists: [PopulationArtist] = []) throws {
+  init(_ raster: PortraitRaster, preparing artists: [PopulationMarkSource] = []) throws {
     self.raster = raster
     let w = raster.width, h = raster.height
     width = w

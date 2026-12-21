@@ -89,8 +89,7 @@ struct StudioCodexAuthoringView: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
         if draft.guideKind == .revision, let previous = draft.previous {
-          PortraitPlaneProgramPreview(preview: .reference(previous.drawing.program,
-            physicalHeightMM: previous.preview.physicalHeightMM, appearance: previous.preview.appearance))
+          StudioArtworkPreview(drawing: previous.drawing, recipe: previous.preview)
             .frame(width: 148, height: 148).accessibilityLabel("Drawing to revise")
         } else if let ref = draft.photoReference, draft.usePhoto {
           Group {
@@ -152,8 +151,6 @@ struct StudioCodexAuthoringView: View {
   private func candidatePreview(_ candidate: StudioCodexDraft.Candidate) -> some View {
     let value = candidate.value
     let drawing = value.drawing
-    let preview = PortraitPlanePreview.reference(drawing.program,
-      physicalHeightMM: value.requestedSize?.height, appearance: value.appearance)
     return VStack(alignment: .leading) {
       StudioPlotEstimateView(estimate: candidate.estimate)
       if let index = candidate.estimate.firstViolation {
@@ -175,7 +172,7 @@ struct StudioCodexAuthoringView: View {
             Text(guide.kind.rawValue).font(.caption)
           }
         }
-        PortraitPlaneProgramPreview(preview: preview).frame(height: 286)
+        StudioArtworkPreview(drawing: drawing, recipe: value.preview).frame(height: 286)
       }
       if let revise, draft.message == nil {
         HStack {

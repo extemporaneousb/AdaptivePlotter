@@ -132,6 +132,8 @@ public enum ArtistAttempt: Codable, Hashable, Sendable {
 }
 
 public struct ArtistBudget: Codable, Hashable, Sendable {
+  /// All artists in the matched Studio question receive the same envelope.
+  package static let comparison = Self(maximumStrokes: 1_500, maximumPoints: 20_000, maximumFeedbackCalls: 0)
   public static let standard = Self(maximumStrokes: DrawingExchangeLimits.maximumStrokes,
     maximumPoints: DrawingExchangeLimits.maximumPoints, maximumFeedbackCalls: 4)
 

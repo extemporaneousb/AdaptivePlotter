@@ -45,7 +45,7 @@ struct PopulationAuditionTests {
 
   @Test("A new artist key alone cannot make the same ink distribution look novel")
   func visualDistance() {
-    func drawing(_ artist: PopulationArtist, mark: Int, cell: Int) -> PopulationMember {
+    func drawing(_ artist: PopulationMarkSource, mark: Int, cell: Int) -> PopulationMember {
       .init(id: UUID(), name: artist.title, lines: [mark], parents: [],
         metrics: .init(family: artist, salience: 0.5, coverage: 0.5, featureCoverage: 0.5, faceInk: 0.5,
           crowding: 0, ink: 1, lifts: 1, shares: ["ink.\(cell)": 1]))

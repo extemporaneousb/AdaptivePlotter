@@ -104,7 +104,7 @@ struct PopulationRightAngleFlowTests {
     #expect(range.selectedArtist == .rightAngleFlow)
     #expect(range.members.count >= 2)
     let audition = try engine.initialPopulation(study: .audition, rounds: 0)
-    let cards = audition.population.filter { $0.name.hasPrefix(PopulationArtist.rightAngleFlow.title) }
+    let cards = audition.population.filter { $0.name.hasPrefix(PopulationMarkSource.rightAngleFlow.title) }
     #expect(!cards.isEmpty)
     for member in range.members + cards {
       #expect(member.lines.allSatisfy { index.lines[$0].artist == .rightAngleFlow })

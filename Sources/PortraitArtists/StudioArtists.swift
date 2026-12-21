@@ -16,16 +16,26 @@ package struct StudioArtistDraft<Evidence: Sendable>: Sendable {
   package init(drawing: Drawing, artifacts: Evidence, provenance: ArtistProvenance,
     pendingInput: FrozenImageInputRecord? = nil, dependencies: [DrawingRef] = [],
     use: ArtistCapture.Use = .executed) throws {
+    guard let route = StudioArtists.artwork.first(where: { $0.id == provenance.identity.artist }) else {
+      throw DrawingExchangeError.invalidProducer(drawing.producer.id)
+    }
+    try self.init(drawing: drawing, artifacts: artifacts, provenance: provenance, route: route,
+      pendingInput: pendingInput, dependencies: dependencies, use: use)
+  }
+
+  fileprivate init(drawing: Drawing, artifacts: Evidence, provenance: ArtistProvenance,
+    route: StudioArtists.Descriptor?, pendingInput: FrozenImageInputRecord?, dependencies: [DrawingRef],
+    use: ArtistCapture.Use) throws {
     let fail = DrawingExchangeError.invalidProducer(drawing.producer.id)
     let program = drawing.program
-    guard let route = StudioArtists.artwork.first(where: { $0.id == provenance.identity.artist }),
-      drawing.producer.id == route.id, drawing.producer.version == route.revision,
+    guard drawing.producer.id == provenance.identity.artist,
+      drawing.producer.version == (route?.revision ?? provenance.identity.revision),
       drawing.reference == nil, !program.strokes.isEmpty, Set(dependencies).count == dependencies.count else { throw fail }
     if route == StudioArtists.flow.descriptor {
       guard drawing.capabilities.producerVerified,
         [PortraitFlowRenderer.legacyRevision, PortraitFlowRenderer.markRevision].contains(provenance.identity.revision)
         else { throw fail }
-    } else if route.revision != provenance.identity.revision { throw fail }
+    } else if drawing.producer.version != provenance.identity.revision { throw fail }
     switch drawing.parent {
     case .present(let parent): guard dependencies.first == parent else { throw fail }
     case .none: guard dependencies.isEmpty else { throw fail }
@@ -33,17 +43,15 @@ package struct StudioArtistDraft<Evidence: Sendable>: Sendable {
     }
     let budget = provenance.budget
     let target = provenance.target
-    guard program.strokes.count <= min(budget.maximumStrokes, target?.budget.maximumStrokes ?? Int.max),
-      program.strokes.reduce(0, { $0 + $1.path.points.count }) <= min(budget.maximumPoints, target?.budget.maximumPoints ?? Int.max)
-      else { throw fail }
+    try ArtistHost.validateBudget(StrokeCompiler.decompile(program), budget: budget, target: target)
     if let target {
       guard target.field == program.fieldExtent, provenance.requestedSize == target.intendedSize else { throw fail }
     }
     switch provenance.input {
     case .blank:
-      guard route.availability(.blank).ready, drawing.input == .none, pendingInput == nil else { throw fail }
+      guard route?.availability(.blank).ready != false, drawing.input == .none, pendingInput == nil else { throw fail }
     case .image(let digest, let geometry, let reference):
-      guard route.availability(.photo).ready, drawing.input == reference else { throw fail }
+      guard route?.availability(.photo).ready != false, drawing.input == reference else { throw fail }
       if case .present = reference {} else {
         guard route == StudioArtists.flow.descriptor, case .unavailable(_, nil) = reference else { throw fail }
       }
@@ -127,6 +135,95 @@ package enum StudioArtists {
     }
   }
 
+  /// New local artists need only the Artist contract. Catalog entries advertise
+  /// built-in UI actions and carry special provenance for existing producers.
+  /// Only the host may issue a draft. The portable receipt contains no source
+  /// pixels, instructions, settings, target readback or application credentials.
+  package static func draw<A: Artist>(_ artist: A, request: ArtistRequest<A.Settings>,
+    input: StudioPreparedPhoto? = nil, host: ArtistHost = .shared) async throws -> StudioArtistDraft<ArtistArtwork> {
+    let identity = request.identity
+    guard isIndependent(identity) else { throw DrawingExchangeError.invalidProducer(identity.artist) }
+    let link: SourceLink<ImageInputRef>
+    switch (request.input, input) {
+    case (.blank, nil): link = .none
+    case (.image(let image), .some(let photo)):
+      guard image.reference == .present(photo.frozen.reference), image.digest == photo.input.digest,
+        image.geometry == photo.input.geometry else { throw DrawingExchangeError.mismatchedParent }
+      link = image.reference
+    default: throw DrawingExchangeError.mismatchedParent
+    }
+    let result = try await host.draw(artist, request: request)
+    let program = try result.requireProgram()
+    if let input, program.fieldExtent != input.field { throw DrawingExchangeError.mismatchedParent }
+    if let size = request.requestedSize {
+      guard abs(size.width - size.height * program.fieldExtent.width / program.fieldExtent.height) <= 1e-8
+        else { throw ArtistArtwork.Refusal.scale }
+    }
+    let artwork = try ArtistArtwork(program, heightMM: request.requestedSize?.height, target: request.target)
+    let units = try DrawingUnits(intendedPhysicalFieldMM: request.requestedSize.map {
+      try Size2<FieldSpace>(width: $0.width, height: $0.height)
+    })
+    let receipt = try artistReceipt(result.provenance, program: program)
+    let drawing = try Drawing(program: program, input: link, parent: .none, producer: receipt, units: units)
+    return try StudioArtistDraft(drawing: drawing, artifacts: artwork, provenance: result.provenance,
+      route: nil, pendingInput: input?.frozen, dependencies: [], use: result.use)
+  }
+
+  private static func isIndependent(_ identity: ArtistIdentity) -> Bool {
+    // Menu changes must not invalidate a previously saved local artist.
+    !identity.artist.isEmpty && !identity.artist.hasPrefix("adaptiveplotter.") && !identity.revision.isEmpty
+  }
+
+  /// A saved comparison must be able to recheck its original conditions
+  /// without access to the private instructions or the artist implementation.
+  private struct Invocation: Codable {
+    let input: ImageInputRef
+    let attempt: UUID
+    let budget: ArtistBudget
+    let size: Size2<MachineSpace>?
+
+    var digest: ExchangeDigest {
+      get throws { .hash(try DrawingArtifactCoding.encoder().encode(self)) }
+    }
+  }
+
+  private struct Receipt: Codable {
+    let request: ExchangeDigest
+    let program: ExchangeDigest
+    let invocation: ExchangeDigest?
+  }
+
+  /// Discovery hint only. No decision is accepted without a matching Library record.
+  package static func carriesInvocation(_ drawing: Drawing) -> Bool {
+    guard case .present = drawing.input, drawing.parent == .none,
+      let receipt = try? JSONDecoder().decode(Receipt.self, from: drawing.producer.originalJSON) else { return false }
+    return receipt.invocation != nil && receipt.program == ExchangeDigest(drawing.programDigest)
+  }
+
+  package static func validateInvocation(_ drawing: Drawing, input: ImageInputRef, attempt: UUID,
+    budget: ArtistBudget, size: Size2<MachineSpace>?) throws {
+    let producer = drawing.producer
+    let receipt = try JSONDecoder().decode(Receipt.self, from: producer.originalJSON)
+    let invocation = Invocation(input: input, attempt: attempt, budget: budget, size: size)
+    guard isIndependent(.init(artist: producer.id, revision: producer.version)),
+      receipt.program == ExchangeDigest(drawing.programDigest), receipt.invocation == (try invocation.digest)
+    else { throw DrawingExchangeError.invalidProducer(producer.id) }
+  }
+
+  package static func artistReceipt(_ provenance: ArtistProvenance, program: DrawingProgram) throws -> DrawingProducerReceipt {
+    guard isIndependent(provenance.identity) else { throw DrawingExchangeError.invalidProducer(provenance.identity.artist) }
+    let encoder = DrawingArtifactCoding.encoder()
+    var invocation: ExchangeDigest?
+    if case .sample(let attempt) = provenance.attempt, case .image(_, _, .present(let input)) = provenance.input,
+      provenance.target == nil, provenance.budget == .comparison {
+      invocation = try Invocation(input: input, attempt: attempt, budget: provenance.budget, size: provenance.requestedSize).digest
+    }
+    let record = try Receipt(request: .hash(encoder.encode(provenance)), program: ExchangeDigest(program.contentHash),
+      invocation: invocation)
+    return try DrawingProducerReceipt(id: provenance.identity.artist, version: provenance.identity.revision,
+      recordJSON: encoder.encode(record))
+  }
+
   private static func document<Settings>(_ descriptor: Descriptor) -> Route<Document<Settings>> {
     .init(descriptor: descriptor) { Document(descriptor: descriptor, host: $0) }
   }
@@ -161,7 +258,7 @@ package enum StudioArtists {
   package static func guide() throws -> String {
     try validate(artwork)
     let rows = artwork.map { "**\($0.title)** · \($0.help)" }
-    return (["# Portrait Studio artist guide"] + rows + ["# Population mark sources", try PopulationArtist.guide()])
+    return (["# Portrait Studio artist guide"] + rows + ["# Population mark sources", try PopulationMarkSource.guide()])
       .joined(separator: "\n\n")
   }
 }
