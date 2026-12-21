@@ -92,6 +92,8 @@ struct StudioCodexWorkflowTests {
     let verified = try await StudioCodexProof.resolve(in: library, drawing: ref)
     #expect(verified.guideKind == .revision)
     let revisit = try #require(browser.beginCodexAuthoring(route: route))
+    #expect(revisit.usePhoto && revisit.canUsePrevious && !revisit.approval)
+    revisit.usePhoto = false
     #expect(!revisit.canUsePrevious && revisit.guideKind == nil)
     revisit.usePhoto = true
     #expect(revisit.canUsePrevious && revisit.guideKind == nil)
@@ -354,8 +356,8 @@ struct StudioCodexWorkflowTests {
     await browser.restore(route)
     let draft = try #require(browser.beginCodexAuthoring(route: route))
     #expect(sketches.selected == nil && route.drawing == nil && draft.photoReference == input.reference)
-    #expect(!draft.usePhoto)
-    draft.usePhoto = true
+    #expect(draft.usePhoto && !draft.approval && draft.instruction.contains("this crop"))
+    #expect(!draft.canGenerate && draft.guideKind == nil)
     draft.selectPrompt(.movieStar)
     try await mount(StudioCodexAuthoringView(draft: draft, library: library,
       generate: { _ in }, save: {}, close: {}).padding(20), name: "StudioPhotoPrompt",
@@ -372,6 +374,9 @@ struct StudioCodexWorkflowTests {
     #expect(candidate.value.drawing.input == .present(input.reference))
     #expect(candidate.value.drawing.program.fieldExtent == field)
     #expect((try requestJSON(request))["cropAttached"] as? Bool == true)
+    #expect(request.prompt.contains("VERSION 1\nFIELD \(field.width) \(field.height)\n"))
+    #expect(request.prompt.contains("Y = \(field.height), \(field.height / 2), 0"))
+    #expect(!request.prompt.contains("Invent a face"))
     await browser.saveCodex(draft, route: navigation).value
     let saved = try #require(sketches.selected)
     #expect(route.photo == photo.reference && route.drawing == saved.reference)

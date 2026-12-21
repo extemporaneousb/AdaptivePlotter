@@ -6,6 +6,7 @@ extension PortraitEvolution {
   package mutating func start(study: PopulationStudy, rounds: Int = 0) throws -> PopulationSearch {
     guard !index.historical else { throw PopulationError.archived }
     if study == .audition { return try audition() }
+    if study == .omission { return try omissionPair() }
     if !study.supportingStudies.isEmpty {
       return try scoreFounders(index.studyFounders(study), study: study, rounds: rounds)
     }
@@ -95,6 +96,22 @@ extension PortraitEvolution {
     }
     guard panel.count >= 2 else { throw PopulationError.noLines }
     return try scoreFounders(panel, study: .styles, rounds: rounds)
+  }
+
+  // Compare both complete layers. Independently thresholding their ranks would
+  // change which contours participate after a stroke splits into two fragments.
+  private mutating func omissionPair() throws -> PopulationSearch {
+    var pair = [PopulationMember]()
+    for artist in [PopulationArtist.flow, .lostEdges] {
+      let ids = index.lines.indices.filter { index.lines[$0].artist == artist }
+      guard !ids.isEmpty else { throw PopulationError.noLines }
+      append(ids, to: &pair, named: artist.title)
+    }
+    // Avoid asking for a judgment when no detectable ink was removed.
+    guard pair[0].metrics.ink - pair[1].metrics.ink > 1e-8 else { throw PopulationError.noOmission }
+    for member in pair { _ = try index.checkedPaths(for: member) }
+    if random.pick(2) == 0 { pair.reverse() }
+    return .init(seed: seed, study: .omission, steps: [pair])
   }
 
   private mutating func pairs(_ study: PopulationStudy, from bases: [PopulationMember]) throws -> [PopulationMember] {

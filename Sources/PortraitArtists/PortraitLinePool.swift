@@ -36,9 +36,10 @@ package struct PortraitLinePool: Codable, Sendable {
 }
 
 package enum PopulationError: LocalizedError {
-  case noLines, invalidHistory, noParent, noFace, noVariation, archived
+  case noLines, invalidHistory, noParent, noFace, noVariation, noOmission, archived
   package var errorDescription: String? {
     switch self {
+    case .noOmission: "No contour could be opened on this crop. Try a different crop or compare other artists."
     case .noVariation: "No further variations passed the stroke checks. Choose another drawing or try a different crop."
     case .archived: "This earlier study is available for review. Draw again from its crop to use checked strokes."
     case .noLines: "Too few distinct marks to draw. Try a larger crop or include the background."

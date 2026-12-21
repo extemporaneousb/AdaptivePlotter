@@ -161,21 +161,24 @@ struct PopulationPairReview: View {
   }
 
   private func choice(_ member: PopulationMember, side: String, ticket: UUID, vote: PopulationVote) -> some View {
-    Button { answer(vote, ticket: ticket) } label: {
+    let masked = session.shown?.hidesTreatment == true
+    return Button { answer(vote, ticket: ticket) } label: {
       VStack(spacing: 8) {
         Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
         HStack {
           Text(side).font(.title3.weight(.semibold))
-          Text(PopulationPairSession.Question.label(member)).lineLimit(1)
-          Spacer()
-          Text("\(member.lines.count) strokes").monospacedDigit().foregroundStyle(.secondary)
+          if !masked {
+            Text(PopulationPairSession.Question.label(member)).lineLimit(1)
+            Spacer()
+            Text("\(member.lines.count) strokes").monospacedDigit().foregroundStyle(.secondary)
+          }
         }
       }.contentShape(Rectangle())
     }.buttonStyle(.plain)
       .keyboardShortcut(vote == .preferFirst ? "a" : "b", modifiers: [])
       .accessibilityIdentifier("population.prefer" + side)
       .accessibilityLabel("Prefer " + side)
-      .accessibilityValue("\(member.lines.count) strokes")
+      .accessibilityValue(masked ? "" : "\(member.lines.count) strokes")
   }
 
   private func answer(_ vote: PopulationVote, ticket: UUID) {

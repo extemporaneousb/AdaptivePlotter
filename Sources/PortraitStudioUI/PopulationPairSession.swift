@@ -15,6 +15,7 @@ final class PopulationPairSession {
     let round: UUID
     let a, b: PopulationMember
     let controlled: Bool
+    let hidesTreatment: Bool
     let admission: CorpusAdmission
     var choice: PopulationVote? = nil
     var effectiveDecision: UUID? = nil
@@ -164,7 +165,8 @@ final class PopulationPairSession {
     guard valid() else { return }
     let killed = current.review.killed
     let survivors = current.search.population.filter { !killed.contains($0.id) }
-    let audition = current.search.study == .audition && current.summary.previous == nil
+    let needsOptIn = (current.search.study == .audition && current.summary.previous == nil)
+      || current.search.study == .omission
     let controls = current.search.study.paired ? current.search.members : []
     let skipped = deferred
     let last = previous.map { Set($0.targets) }
@@ -199,7 +201,7 @@ final class PopulationPairSession {
       shown = nil
       // Only a fully judged roster can request a birth by itself. A failed
       // birth, a time limit or an explicit Hold always takes precedence.
-      if action == .submission, !audition || evolve, !held, state.runStep < state.runLimit,
+      if action == .submission, !needsOptIn || evolve, !held, state.runStep < state.runLimit,
         survivors.count >= 2, reviewed, !model.isBusy {
         await breed(model)
       }
@@ -228,6 +230,8 @@ final class PopulationPairSession {
       guard current() else { return }
       remaining = seconds
       shown = Question(display: display, round: record.summary.id, a: a, b: b, controlled: controlled,
+        // Descendants keep this pool even when a first birth changes the study.
+        hidesTreatment: old?.hidesTreatment ?? (fixed == nil && record.pool.matches(study: .omission, runtime: nil)),
         admission: admission, choice: old?.choice, effectiveDecision: prior, recalledFrom: old?.id)
     } catch {
       guard current() else { return }
@@ -321,10 +325,6 @@ final class PopulationPairSession {
     var conditions = [
       "surface": "Population A/B",
       "sides": "A, B",
-      "A.artistLabel": Question.label(pair.a),
-      "A.strokeCount": String(pair.a.lines.count),
-      "B.artistLabel": Question.label(pair.b),
-      "B.strokeCount": String(pair.b.lines.count),
       "questionHelp": fixed == nil ? pair.explanation(study: sheet.record.search.study) : "Source and variant",
       "controlled": String(pair.controlled),
       "matched": String(PopulationComparison.matched(pair.a, pair.b)),
@@ -332,6 +332,14 @@ final class PopulationPairSession {
       "heldAtExposure": String(held),
       "evolveOnTimeout": String(evolve)
     ]
+    if pair.hidesTreatment {
+      conditions["treatmentLabels"] = "hidden"
+    } else {
+      conditions["A.artistLabel"] = Question.label(pair.a)
+      conditions["A.strokeCount"] = String(pair.a.lines.count)
+      conditions["B.artistLabel"] = Question.label(pair.b)
+      conditions["B.strokeCount"] = String(pair.b.lines.count)
+    }
     conditions["birthPolicy"] = sheet.record.summary.policy?.description
     conditions["birthTask"] = sheet.record.summary.task?.description
     if fixed == nil { conditions["timeLimitSeconds"] = String(seconds) }

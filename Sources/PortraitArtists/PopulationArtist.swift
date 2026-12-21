@@ -41,7 +41,7 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
   }
   private let fractions: (Double, Double, Double)
 
-  init(_ id: String, _ title: String, _ method: String, studies: [PopulationStudy] = PopulationStudy.allCases,
+  init(_ id: String, _ title: String, _ method: String, studies: [PopulationStudy] = PopulationStudy.allCases.filter { $0 != .omission },
     input: Input = .crop, requirements: String = "Built in", limit: Int = 900,
     fractions: (Double, Double, Double) = (1, 1, 1), renderer: Renderer) {
     rawValue = id
@@ -57,7 +57,7 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
 
   package static let flow = Self("flow", "Flow structure",
     "Traces ridges and edges. Favors continuous outlines and preserves small marks near the eyes and mouth.",
-    fractions: (0.97, 0.31, 0.42), renderer: .native(.flow) { field, artist in
+    studies: PopulationStudy.allCases, fractions: (0.97, 0.31, 0.42), renderer: .native(.flow) { field, artist in
       try field.selectiveFlow(limit: artist.limit)
     })
   package static let tone = Self("tone", "Flow tone",
@@ -101,7 +101,7 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
     })
   package static let continuation = Self("continuation", "Flow extension",
     "Extends a stroke at one end when the image supports it. The original path remains available.",
-    limit: 32, renderer: .alternative)
+    studies: PopulationStudy.allCases, limit: 32, renderer: .alternative)
 
   private static func variation(_ id: String, _ name: String, _ method: String,
     _ operation: PopulationMarkField.Variation) -> Self {
@@ -135,6 +135,34 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
       }
     })
 
+  // The original "hatch" archive key describes the retired Engraving artist.
+  // These run the fixed portrait kernels on the same crop as Contour and Sketch.
+  private static func traditional(_ id: String, _ name: String, _ method: String, _ style: PortraitStyle) -> Self {
+    Self(id, name, method, studies: [.audition], limit: 1_200, fractions: (0.95, 0.70, 0.75),
+      renderer: .native(.portrait) { field, artist in
+        try field.portraitPaths(style: style, artist: artist)
+      })
+  }
+
+  package static let parallelHatch = traditional("parallelHatch", "Hatch",
+    "Builds shadows with parallel horizontal lines. The lightest planes stay bare.", .hatch)
+  package static let crosshatch = traditional("crosshatch", "Crosshatch",
+    "Adds a second direction of hatching only in the darkest shadows.", .crosshatch)
+  package static let sketchHatch = traditional("sketchHatch", "Sketch + Hatch",
+    "Combines fine Sketch centerlines with horizontal bands of tone.", .sketchHatch)
+
+  package static let rightAngleFlow = Self("rightAngleFlow", "Right-angle Flow",
+    "Follows Flow contours in horizontal and vertical steps, with finer turns near facial features.",
+    studies: [.audition], fractions: (0.97, 0.45, 0.55), renderer: .derived(.flow) { field, marks, aspect, width in
+      try field.rightAngleFlow(marks, aspect: aspect, width: width)
+    })
+  package static let lostEdges = Self("lostEdges", "Lost Edges",
+    "Lets contours disappear in weak light-side transitions. Keeps turns and facial accents to suggest the missing line.",
+    studies: [.audition, .omission], limit: 1_800, fractions: (0.97, 0.31, 0.42),
+    renderer: .derived(.flow) { field, marks, aspect, width in
+      try field.lostEdges(marks, aspect: aspect, width: width)
+    })
+
   package static let stipple = Self("stipple", "Stipple", "", studies: [], limit: 5_100, renderer: .archived)
   package static let hatch = Self("hatch", "Engraving", "", studies: [], limit: 1_150, renderer: .archived)
   package static let ribbon = Self("ribbon", "Wave print", "", studies: [], limit: 760, renderer: .archived)
@@ -150,9 +178,13 @@ package struct PopulationArtist: Hashable, CaseIterable, Codable, Sendable, Iden
     catalog.filter { !$0.isAlternative && $0.studies.contains(study) }
   }
 
+  var ranksByDarkness: Bool { self == .tone || self == .sweep || self == .parallelHatch || self == .crosshatch }
+
   // Shape variants share a source vocabulary for mutation, while the ranker
   // sees independent features for each treatment.
   var sourceFamily: Self {
+    // Mixing original lines back in would draw diagonals or close the intended gaps.
+    if self == .rightAngleFlow || self == .lostEdges { return self }
     if case .derived(let source, _) = renderer { return source }
     return family
   }
@@ -188,10 +220,10 @@ extension StudioArtists {
   package static let components: [PopulationArtist] = [
     .flow, .stipple, .hatch, .ribbon, .facets, .tone, .contour, .sketch,
     .fineFlow, .broadFlow, .swiftSketch, .continuation, .smooth, .angular, .shifted, .joined,
-    .sweep, .planes
+    .sweep, .planes, .parallelHatch, .crosshatch, .sketchHatch, .rightAngleFlow, .lostEdges
   ]
   package static let studies: [PopulationStudy] = [
-    .styles, .audition, .flowVariants, .linework, .models, .restraint, .accents
+    .styles, .audition, .flowVariants, .linework, .models, .restraint, .accents, .omission
   ]
 
   package static func validateComponents() throws {

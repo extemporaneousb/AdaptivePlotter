@@ -123,6 +123,7 @@ final class StudioCodexDraft {
     model: DrawingModelIdentity, catalog: (any DrawingModelCatalog)? = nil, savedDrawing: Drawing? = nil) {
     self.catalog = catalog
     self.photoReference = photoReference
+    self.usePhoto = photoReference != nil
     self.photoOwner = photoOwner
     self.observation = observation
     self.model = model
@@ -226,7 +227,7 @@ final class StudioCodexDraft {
     return phase == .ready && modelReady && approval && bytes > 0 && bytes <= 4_096 && (useTarget || validHeight)
       && !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && (!usePhoto || photoReference != nil) && (!useTarget || observation != nil)
-      && (guideKind != .flow || usePhoto) && (guideKind != .revision || canUsePrevious) && plotPolicy != nil
+      && (guideKind?.requiresPhoto != true || usePhoto) && (guideKind != .revision || canUsePrevious) && plotPolicy != nil
   }
 
   func run(correcting: Bool, transport: any DrawingModelProvider, library: DrawingLibrary,
@@ -287,6 +288,9 @@ final class StudioCodexDraft {
           guide = submittedGuide
         } else {
           switch change.guideKind {
+          case .grid:
+            guard let photo else { throw StudioCodexError.cropUnavailable }
+            guide = try await Self.gridGuide(photo)
           case .flow:
             guard let photo else { throw StudioCodexError.cropUnavailable }
             let reference = try await StudioFlowGuide.make(photo: photo, style: style,
@@ -401,6 +405,10 @@ final class StudioCodexDraft {
     guard current() else { return }
     phase = .failed
     message = error.localizedDescription
+  }
+
+  private nonisolated static func gridGuide(_ photo: StudioCodexPhoto) async throws -> StudioArtistGuide {
+    try .init(kind: .grid, reference: .grid(photo: photo), feedback: nil)
   }
 
   private nonisolated static func revisionGuide(_ candidate: Reference) async throws -> StudioArtistGuide {

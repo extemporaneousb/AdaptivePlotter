@@ -70,7 +70,10 @@ struct StudioCodexAuthoringView: View {
           if draft.usePhoto || draft.canUsePrevious {
             Picker("Starting point", selection: $draft.guideKind) {
               Text("Free drawing").tag(nil as StudioArtistGuide.Kind?)
-              if draft.usePhoto { Text("Correct Flow Edge").tag(Optional(StudioArtistGuide.Kind.flow)) }
+              if draft.usePhoto {
+                Text("Measure on field grid").tag(Optional(StudioArtistGuide.Kind.grid))
+                Text("Correct Flow Edge").tag(Optional(StudioArtistGuide.Kind.flow))
+              }
               if draft.canUsePrevious { Text("Revise previous drawing").tag(Optional(StudioArtistGuide.Kind.revision)) }
             }.accessibilityIdentifier("drawing.agent.guide")
           }
@@ -128,7 +131,10 @@ struct StudioCodexAuthoringView: View {
       }
       Text("\(draft.providerName) sends instructions, \(source), and any selected target constraints for remote processing. Private corpus retention is controlled separately.")
         .foregroundStyle(.secondary)
-      if let kind = draft.guideKind {
+      if draft.guideKind == .grid {
+        Text("Also sends a copy of this crop with field coordinates so the artist can check proportions.")
+          .foregroundStyle(.secondary)
+      } else if let kind = draft.guideKind {
         Text("\(kind.rawValue) includes a rendered image and path coordinates." +
           (kind == .revision ? " The prior time and mark checks are included." : ""))
           .foregroundStyle(.secondary)

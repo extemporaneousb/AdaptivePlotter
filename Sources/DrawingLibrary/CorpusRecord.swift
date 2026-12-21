@@ -418,7 +418,7 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
     let settings = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: provenance.settingsJSON)
     guard (settings.guideKind == nil) == (settings.guidePNG == nil),
       (settings.guideKind == nil) == (settings.guideGeometry == nil),
-      settings.guideKind != .flow || settings.preparedPNG != nil else {
+      settings.guideKind?.requiresPhoto != true || settings.preparedPNG != nil else {
       throw CorpusError.invalid("Codex guide lacks its declared inputs.")
     }
     if let corrected = settings.correctionOf {

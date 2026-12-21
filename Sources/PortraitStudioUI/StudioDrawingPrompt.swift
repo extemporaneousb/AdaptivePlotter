@@ -2,6 +2,7 @@
 /// or just the prompt. The visible text is the full instruction sent to Studio.
 enum StudioDrawingPrompt: String, CaseIterable {
   case portrait = "Ink portrait"
+  case lostEdges = "Lost edges"
   case movieStar = "Movie star"
   case woodcut = "Woodcut"
   case continuous = "One flowing line"
@@ -25,6 +26,8 @@ enum StudioDrawingPrompt: String, CaseIterable {
     switch self {
     case .portrait:
       "Make an ink portrait worth looking at twice. Let the observed light and the expression guide your choice of edges, shadows and untouched paper. Keep the small differences between the two sides of the face."
+    case .lostEdges:
+      "Let the eye finish the form. Keep the observed expression and the strongest changes of direction. Lose the lit side of a contour into the white paper where the adjacent marks already explain the shape. Avoid outlining every feature."
     case .movieStar:
       "Make a 1940s movie star publicity portrait. Sculpt glossy waves of hair with long arcs. Use a sharp cheek shadow, a catchlight in each eye and a poised half-smile."
     case .woodcut:

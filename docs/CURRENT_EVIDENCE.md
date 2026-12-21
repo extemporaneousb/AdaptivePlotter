@@ -8,6 +8,35 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Explore Artists and the Prompt Agent crop, 2026-12-20
+
+Both the active SwiftSketch Navigation Release and the Desktop copy contained
+the older `studio-stroke-existing-cli-1` marker at diagnosis. The newer
+system prompt and visual revision path were absent from those executables.
+This does not establish which build produced a given historical drawing.
+
+An offline check used the five existing study crops at 320 pixels on the long
+side with no automatic reframing or background removal. The optimized Studio
+artist code produced five choices per photo for Flow structure, Contour, Sketch,
+Hatch, Crosshatch, Sketch + Hatch, Right-angle Flow and Lost Edges. Every
+checked Right-angle Flow segment was axis aligned across 25 cards. The
+21,381 segment visits include repeated geometry at different densities.
+Cold and reused Implied contours pools agreed. A JSON round trip preserved
+the exact paths from both complete layers.
+
+| Study crop | Flow strokes | Lost Edges strokes | Reduction in pen-down length |
+| --- | ---: | ---: | ---: |
+| A | 178 | 177 | 7.3% |
+| B | 300 | 303 | 8.3% |
+| p104 | 307 | 312 | 10.7% |
+| p106 | 183 | 184 | 5.9% |
+| p201 | 238 | 236 | 4.7% |
+
+Opening a gap can add a pen lift. These figures measure geometry, with no
+inference about plot time, preference, likeness or learning. No hosted
+portrait was requested for this check. The grid and photo submission tests
+use fixture responses and disposable Libraries.
+
 ## SwiftSketch preview lifetime, 2026-12-20
 
 An offscreen native Studio window used the installed local CPU worker and

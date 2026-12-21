@@ -148,6 +148,15 @@ struct StudioDrawingToolsTests {
     if !blank { _ = try await library.setCorpusRetentionEnabled(true) }
     draft.selectPrompt(.robot)
     draft.usePhoto = !blank
+    if !blank {
+      draft.approval = true
+      draft.guideKind = .grid
+      #expect(!draft.approval && !draft.canGenerate)
+      draft.usePhoto = false
+      #expect(draft.guideKind == nil)
+      draft.usePhoto = true
+      draft.guideKind = .grid
+    }
     let approvedText = StudioDrawingPrompt.robot.instructions(usePhoto: !blank)
     #expect(draft.instruction == approvedText && draft.prompt == .robot)
     draft.approval = true
@@ -183,7 +192,12 @@ struct StudioDrawingToolsTests {
     }
     let candidate = try #require(draft.candidate, Comment(rawValue: draft.message ?? "No candidate"))
     let requests = await transport.requests
-    #expect(requests.count == (blank ? 1 : 2) && requests.allSatisfy { $0.images == (blank ? [] : [crop.png]) })
+    let expectedImages = try blank ? [] : [crop.png, StudioFlowGuide.grid(photo: crop).png]
+    #expect(requests.count == (blank ? 1 : 2) && requests.allSatisfy { $0.images == expectedImages })
+    if !blank {
+      #expect(requests.allSatisfy { $0.prompt.contains("Never draw grid lines") })
+      #expect(draft.submittedGuide?.kind == .grid)
+    }
     #expect(requests.allSatisfy { $0.selection == choice && $0.prompt.contains(approvedText) })
     #expect(candidate.value.drawing.input == (blank ? .none : .present(crop.frozen.reference)))
     #expect(try await library.inputs(for: photo).entries.isEmpty)
@@ -208,6 +222,8 @@ struct StudioDrawingToolsTests {
     let receipt = try #require(JSONSerialization.jsonObject(with: reopened.producer.originalJSON) as? [String: Any])
     #expect(receipt["model"] as? String == "Second" && receipt["reasoningEffort"] as? String == "medium")
     if !blank {
+      let proof = try await StudioCodexProof.resolve(in: cold, drawing: reference)
+      #expect(proof.guideKind == .grid)
       let restored = try await StudioCodexPhoto.load(crop.frozen.reference, photo: photo, from: cold)
       #expect(restored.png == crop.png && restored.field == crop.field)
       _ = try DrawingSourceOverlay(drawing: saved, input: restored.frozen)

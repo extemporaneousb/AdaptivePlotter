@@ -296,9 +296,9 @@ struct StrokeDestinationWorkflowTests {
       #expect(acknowledged.authoringTarget == observation && acknowledged.reply == genuine.reply)
       if let prepared {
         let targeted = try #require(browser.beginCodexAuthoring(route: route, observation: observation))
-        #expect(targeted.observation == observation && !targeted.useTarget && !targeted.usePhoto)
+        #expect(targeted.observation == observation && !targeted.useTarget && targeted.usePhoto)
+        #expect(targeted.photoReference == prepared.reference && !targeted.approval && !targeted.canGenerate)
         targeted.instruction = "Draw the synthetic photo using the captured target constraints."
-        targeted.usePhoto = true
         targeted.useTarget = true
         targeted.approval = true
         await browser.generateCodex(targeted, correcting: false, route: navigation).value
@@ -421,11 +421,14 @@ struct StrokeDestinationWorkflowTests {
         route.showDrawing(reference, forPhoto: prepared.photo.reference)
         await browser.restore(route)
         let blank = try #require(browser.beginCodexAuthoring(route: route, observation: observation))
+        blank.usePhoto = false
         blank.instruction = "Draw a blank study with the selected physical constraints."
         blank.useTarget = true
         blank.approval = true
         await browser.generateCodex(blank, correcting: false, route: navigation).value
-        let blankID = try #require(blank.candidate?.value.attempt)
+        let blankStudy = try #require(blank.candidate?.value)
+        #expect(blankStudy.drawing.input == .none)
+        let blankID = blankStudy.attempt
         await browser.saveCodex(blank, route: navigation).value
         try await studioLibrary.reserveCorpusSplit(for: blankID, split: .training)
         let bridged = try await studioLibrary.freezeCorpus(includedAsOf: Date().addingTimeInterval(1))
@@ -442,6 +445,7 @@ struct StrokeDestinationWorkflowTests {
         route.showDrawing(reference, forPhoto: prepared.photo.reference)
         await browser.restore(route)
         let cancelled = try #require(browser.beginCodexAuthoring(route: route, observation: observation))
+        cancelled.usePhoto = false
         cancelled.instruction = "Draw a synthetic cancellation control."
         cancelled.useTarget = true
         cancelled.approval = true

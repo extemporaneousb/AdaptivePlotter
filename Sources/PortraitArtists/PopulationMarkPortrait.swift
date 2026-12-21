@@ -1,12 +1,12 @@
 import Foundation
 
 extension PopulationMarkField {
-  /// Reuse the frozen Contour and DoG centerline kernels on the shared crop.
+  /// Reuse the fixed portrait kernels on the shared crop.
   /// Landmarks classify the resulting paths; they never construct a contour.
   func portraitPaths(style: PortraitStyle, artist: PopulationArtist) throws -> [PopulationMark] {
     guard let preparedPortrait else { throw PopulationError.invalidHistory }
     let paths = try PortraitVectorizer.authoredPaths(prepared: preparedPortrait, style: style, options: portraitOptions)
-    return try finish(describe(paths), limit: artist.limit)
+    return try finish(describe(paths, tonal: artist.ranksByDarkness), limit: artist.limit)
   }
 
   /// Geometry resolution can split or join paths. Recompute metadata on its
@@ -17,7 +17,7 @@ extension PopulationMarkField {
     let pixels = paths.map { path in
       path.map { CGPoint(x: $0.x * w - offset, y: $0.y * h - offset) }
     }
-    return try finish(describe(pixels, tonal: artist == .tone || artist == .sweep), limit: artist.limit)
+    return try finish(describe(pixels, tonal: artist.ranksByDarkness), limit: artist.limit)
   }
 
   /// Sample the whole path at bounded spacing, independently of vertex density.

@@ -109,8 +109,16 @@ struct PopulationArtistGuide: View {
           }.frame(maxWidth: .infinity, maxHeight: .infinity)
           Divider()
           HStack {
-            Text("Choose a drawing, then use More like this to refine it.")
-              .foregroundStyle(.secondary)
+            if artist == .lostEdges {
+              Button("Set up comparison with Flow") {
+                if model.setUpStudy(.omission, using: artist) { dismiss() }
+              }
+              .help("Draw one matched pair, then choose Review tools and Compare A/B.")
+              .accessibilityIdentifier("population.artist.omission")
+            } else {
+              Text("Choose a drawing, then use More like this to refine it.")
+                .foregroundStyle(.secondary)
+            }
             Spacer()
             if committing { ProgressView().controlSize(.small) }
             Button("Use drawing", action: useSelection)

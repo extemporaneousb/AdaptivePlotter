@@ -78,7 +78,7 @@ Drawing for the same editor, export and plotter handoff.
 | **Prompt Agent** | Instructions and a blank field or prepared crop | Review the compiled result before saving. A compatible saved photo result can be compared with native Flow. Each remote request needs consent. |
 | **File → New Drawing from Stroke Text…** | Text or a local .stroke file | Check and save a source-free Drawing. Diagnostics identify invalid input. |
 
-**Explore Artists** lists fourteen live entries. Seven trace pixels and five
+**Explore Artists** lists nineteen live entries. Ten trace pixels and seven
 transform another source's strokes. SwiftSketch predicts curves locally after
 you click **Run local SwiftSketch**. Flow extension substitutes longer ends
 where the pixels support them. Flow tone and Swept ink use Flow outlines to
@@ -140,13 +140,22 @@ crop evidence. This does not add a variant to **Photos**.
 Choose **Blank field** instead to draw without sending a photo.
 
 For an existing variant, select it under **Photos → Photo variants**, open
-**Prompt Agent** and select that variant as the input. A selected photo-backed
-Drawing can also supply its exact variant. Studio uses the crop’s field. Blank
+**Prompt Agent** and check the selected crop. A selected photo-backed
+Drawing also starts with its exact variant. Switching to **Blank field**
+removes the photo and clears the guide. Each submission still needs approval.
+Studio uses the crop’s field. Blank
 starts at 100 × 100 field units unless you choose a target from Prepare. The
 original photo stays in the Library. Studio sends the approved grayscale crop.
 
-**Starting point** offers **Free drawing** and **Correct Flow Edge** for a crop.
-Free drawing uses only the photograph as visual input. Correct Flow Edge runs
+**Starting point** defaults to **Free drawing**, which uses only the prepared
+photo as visual input. **Measure on field grid** adds a second view of the
+same pixels with numbered rulers. The bottom left is the field origin.
+Studio gives the artist the exact field dimensions and maps the photograph
+to those coordinates, accounting for rounding in the prepared raster. The
+grid is a reference and supplies no strokes. The agent has no pixel sampling
+tools and cannot render a draft during a single request.
+
+**Correct Flow Edge** runs
 the local artist on the exact crop, then asks the agent to preserve the line
 rhythm and omissions while fixing likeness and fragments. This requires a
 Flow-compatible prepared variant. If an older variant is incompatible, start
@@ -164,7 +173,7 @@ A neutral expression is valid. You can use any preset without typing.
 
 | Direction | Choices |
 | --- | --- |
-| Portrait styles | Ink portrait, Movie star, Woodcut, One flowing line |
+| Portrait styles | Ink portrait, Lost edges, Movie star, Woodcut, One flowing line |
 | Transformations | Robot, Fish, Owl, Constellation |
 | Expressions | Sad, Melancholy, Laughing, Curious |
 
@@ -479,6 +488,27 @@ in the features, face and surrounding area. The Flow outline supporting a
 shadow treatment varies with the amount of detail. These are samples of the
 available strokes. A crop with few marks can give fewer distinct choices.
 
+**Contour** follows brightness boundaries. **Sketch** traces fine centerlines.
+**Hatch** draws horizontal bands of shade and **Crosshatch** adds vertical
+marks in deeper shadows. **Sketch + Hatch** combines centerlines and shading.
+The new Hatch entry has its own key, separate from archived Engraving drawings.
+
+**Right-angle Flow** fits horizontal and vertical runs to each observed
+contour. **Lost Edges** looks for a weak stretch between stronger sections
+or an end fading into light. It can also drop a faint secondary mark.
+These two artists keep their own strokes when making variations. The
+original Flow layer would reintroduce diagonals or fill the gaps.
+
+To judge the effect of omission, choose **Lost Edges → Set up comparison with
+Flow**, then **Draw**. Under **Review tools → Compare A/B**, choose the
+drawing that better captures the sitter or skip. This view hides the names
+and counts. You may recognize drawings from the gallery. The pair uses
+both complete layers so a split contour cannot change which other marks
+qualify through ranking. Studio declines the comparison if neither side loses
+ink or if either exceeds 1,500 strokes or 20,000 points.
+A choice records a preference. The current rule for placing gaps is fixed.
+The separate **Lost edges** prompt asks the agent to make its own decisions.
+
 **Run local SwiftSketch** starts one local preview for the current crop.
 You can switch artists, close the panel or work on a different photo.
 **Show** in the SwiftSketch status row returns to that exact crop and opens
@@ -499,7 +529,8 @@ returns to a mix of artists. Explicit **Save drawing** retains a revision.
 different line styles. **Mark styles** compares mark sources, **Flow variants**
 changes tracing and **Line variations** changes stroke geometry. **Model studies**
 uses the installed SwiftSketch CPU worker. **Facial detail** and **Feature lines**
-need usable face regions. Choose **Use mixed styles** to return to the default.
+need usable face regions. **Implied contours** compares Flow and Lost Edges
+on any crop that supports an omission. Choose **Use mixed styles** to return to the default.
 
 **Review tools** opens comparisons and playback. **Back to drawings** pauses playback.
 
@@ -523,7 +554,7 @@ need usable face regions. Choose **Use mixed styles** to return to the default.
    **Draw on timeout** adds one drawing per timeout up to the run limit.
    Entering review during playback enables this option. Answering or skipping
    the last distinct pair can request a birth to continue. In the initial
-   style set this requires enabling timed drawing. Reopening a fully reviewed
+   style set and Implied contours this requires enabling timed drawing. Reopening a fully reviewed
    generation alone never triggers a birth.
    **Compare source** lets you judge a scored drawing against its fixed original.
 4. **Rounds** runs zero to five optional optimization passes. Zero starts
@@ -708,7 +739,7 @@ The renderer caches one oriented source and crop at a maximum analysis dimension
 of 320 pixels. Matching studies share a bank and index. A new vocabulary can
 reuse existing layers. Only the requested layers and dormant alternatives
 enter the stored pool. The native structure and tone kernels share one
-orientation field. Contour and Sketch share their smoothed raster. Inference
+orientation field. Contour, Sketch and the hatching artists share their smoothed raster. Inference
 and shape transforms consume the same crop without a second detection pass.
 
 [Line variations](../Sources/PortraitArtists/PopulationLineVariants.swift)
@@ -809,8 +840,9 @@ The initial gallery contains up to six distinct specimens. Flow variants,
 Line variations and Model studies keep additional founders from the available native studies outside
 the grid, accessible through More drawings and eligible for mating and A/B review.
 Controlled studies present up to three seeded pairs. Facial detail varies
-face-classified marks. Feature lines substitutes observed Flow feature strokes. Whole strokes can cross
-region boundaries. These are within-photo contrasts, not established quality gains.
+face-classified marks. Feature lines substitutes observed Flow feature strokes.
+Implied contours randomizes the order of one unscored pair. Whole strokes can
+cross region boundaries. These are within-photo contrasts, not established quality gains.
 Optional sources share the same bank, geometry admission and founder treatment.
 Scored starting panels optimize each founder separately, preserving their distinct
 roots instead of choosing every position from one winning family.

@@ -7,7 +7,7 @@ import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 
-/// The visual reference and its coordinates always come from one program.
+/// The visual reference and its coordinates share one program or one verified crop.
 /// Neither the source asset nor a Library ID is exported.
 package struct StudioFlowGuide: Sendable {
   package let png: Data

@@ -106,14 +106,16 @@ struct PopulationMarkTests {
     try StudioArtists.validateComponents()
     #expect(StudioArtists.components.map(\.id) == [
       "flow", "stipple", "hatch", "ribbon", "facets", "tone", "contour", "sketch", "fineFlow",
-      "broadFlow", "swiftSketch", "continuation", "smooth", "angular", "shifted", "joined", "sweep", "planes"
+      "broadFlow", "swiftSketch", "continuation", "smooth", "angular", "shifted", "joined", "sweep", "planes",
+      "parallelHatch", "crosshatch", "sketchHatch", "rightAngleFlow", "lostEdges"
     ])
     let base = ["flow", "tone", "contour", "sketch"]
     let flow = ["fineFlow", "broadFlow"], lines = ["smooth", "angular", "shifted", "joined"]
+    let fixed = ["parallelHatch", "crosshatch", "sketchHatch", "rightAngleFlow", "lostEdges"]
     let studies: [(PopulationStudy, [String])] = [
-      (.styles, base), (.audition, base + flow + lines + ["sweep", "planes"]),
+      (.styles, base), (.audition, base + flow + lines + ["sweep", "planes"] + fixed),
       (.flowVariants, base + flow), (.linework, base + lines), (.models, base + flow + ["swiftSketch"]),
-      (.restraint, base), (.accents, base)
+      (.restraint, base), (.accents, base), (.omission, ["flow", "lostEdges"])
     ]
     #expect(StudioArtists.studies == studies.map { $0.0 })
     for (study, sources) in studies {

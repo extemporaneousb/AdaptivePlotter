@@ -8,8 +8,11 @@ package enum CodexStrokeProfile {
   package static let source = try! DrawingSourceProvenance(kind: producer, sourceIdentifier: "portrait-studio-codex-v1")
 
   package enum Guide: String, Codable, Sendable {
+    case grid = "Field grid"
     case flow = "Flow Edge"
     case revision = "Previous drawing"
+
+    package var requiresPhoto: Bool { self != .revision }
   }
 
   package struct Settings: Codable, Sendable {

@@ -59,6 +59,12 @@ enum StudioDrawingSet: Sendable {
   case variations(count: Int, source: UUID)
 }
 
+private struct OmissionComparisonLimit: LocalizedError {
+  var errorDescription: String? {
+    "This pair is too dense for Compare A/B. Crop closer or turn off Draw background."
+  }
+}
+
 extension PortraitAuthoringRenderer {
   func preparedSource(data: Data) async throws -> PortraitSourcePreparation {
     try await preparationCache.preparedSource(data: data)
@@ -180,6 +186,16 @@ extension PortraitAuthoringRenderer {
         search = try engine.explore(count: count, avoiding: previous)
       } else {
         search = try engine.initialPopulation(study: study, rounds: rounds)
+      }
+    }
+    // Both sides have to fit the presentation budget intact. Trimming either
+    // one after the fact would change the treatment under review.
+    if search.study == .omission {
+      let limits = StudioComparisonContext.limits
+      for member in search.members {
+        let paths = try index.paths(for: member)
+        guard paths.count <= limits.maximumStrokes,
+          paths.reduce(0, { $0 + $1.count }) <= limits.maximumPoints else { throw OmissionComparisonLimit() }
       }
     }
     let focused = search.lineage?.variationSource != nil

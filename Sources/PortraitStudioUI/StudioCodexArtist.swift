@@ -29,6 +29,8 @@ extension PortraitAuthoringRenderer {
 extension CodexStrokeProfile.Guide {
   var direction: String {
     switch self {
+    case .grid:
+      "Use the grid only to locate observed shapes. Check the spacing of landmarks and negative spaces against image 1. Never draw grid lines, numbers or ticks."
     case .flow:
       "Keep the Flow Edge gesture, line rhythm, open shapes and selective detail. Check the contours against the photo. Repair likeness, remove accidental fragments and reconnect meaningful curves. Avoid a wholesale restyle."
     case .revision:
@@ -171,21 +173,33 @@ struct StudioCodexArtist: Artist {
     }
     let mmPerY = policy.heightMM / request.settings.field.height
     let mmPerX = request.requestedSize.map { $0.width / request.settings.field.width } ?? mmPerY
-    var images = photo ? "Image 1 is the prepared photograph. Use it as the authority for the sitter." : "No photograph is attached."
+    let field = request.settings.field
+    var images = photo ? """
+      Image 1 is the prepared photograph. Use its entire frame as the drawing field. Left, middle and right
+      are X = 0, \(field.width / 2), \(field.width). Top, middle and bottom are Y = \(field.height), \(field.height / 2), 0.
+      Before drawing, locate the silhouette turns, eye line, mouth corners and chin in these coordinates.
+      Check spacing and the shapes of the white gaps. Keep the sitter's actual asymmetries and expression
+      unless the brief asks for a change. Leave a contour open where light or neighboring marks explain it.
+      """ : "No photograph is attached."
     if let guide {
       images += " Image \(photo ? 2 : 1) is the \(guide.kind.rawValue) in the same field. \(guide.kind.direction)"
     }
     return """
+      Make a finished single-pen drawing on white paper following the submission's instructions.
       \(images)
+      Plan the whole composition. Each pair of successive points draws a straight segment. Use enough
+      points to follow a curve through its changes of direction. Lift the pen across intentional gaps.
       \(policy.prompt)
-      Plan the entire composition first. Connect marks only where the connecting ink belongs.
       Omit or redesign details below the physical limits. Avoid retracing, tiny disconnected flecks
       and needless travel across the field. Visit neighboring marks together instead of jumping across the
       page. Each field unit spans \(mmPerX) mm horizontally and \(mmPerY) mm vertically.
       Return the required JSON object with a single stroke string. Put only ASCII Stroke v1 drawing text
       inside that string, with no markdown, comments, tools or prose.
-      Write VERSION 1, then FIELD width height matching the exact supplied field, then one or more lines
-      STROKE x1 y1 x2 y2 ... in drawing order. Each stroke is one ordered pen-down polyline with at least
+      Begin that string with these exact two lines:
+      VERSION 1
+      FIELD \(field.width) \(field.height)
+      Then write one or more lines of STROKE x1 y1 x2 y2 ... in drawing order.
+      Each stroke is one ordered pen-down polyline with at least
       two points and a nonzero segment. Use finite decimal numbers, lower-left origin, X positive right,
       Y positive up, and coordinates inside the field. Repeat the first pair to close a path. One pen.
       Keep within both budgets. There are no device commands. An absent target means unknown device facts.
