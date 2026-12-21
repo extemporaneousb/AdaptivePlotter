@@ -196,6 +196,117 @@ struct PopulationSwiftSketchInferenceTests {
       workerVersions: [:], elapsedSeconds: 1, peakRSSBytes: 0, stageSeconds: [:]))
   }
 
+  private func fixtureCurves(_ value: UInt8) throws -> Data {
+    let curves = (0..<32).map { n in
+      let y = 40.0 + 4 * Double(n)
+      let x = 45.0 + Double(value)
+      return [[x, y], [x + 40, y], [x + 80, y], [x + 120, y]]
+    }
+    return try JSONSerialization.data(withJSONObject: ["schema_version": 1, "canvas_width": 224,
+      "canvas_height": 224, "coordinate_space": "image-pixels-y-down", "curve_kind": "ordered-open-cubic",
+      "refined": curves, "refined_normalized": curves, "diffusion_normalized": curves], options: [.sortedKeys])
+  }
+
+  @MainActor
+  @Test("SwiftSketch stays with its original crop through artist changes, photo navigation and review")
+  func backgroundPreview() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runtime = root.appendingPathComponent("runtime")
+    _ = try fixtureRuntime(at: runtime)
+    let control = InferenceCleanupGate()
+    let service = SwiftSketchInference(runtime: runtime) { input, _ in
+      await control.hold()
+      return try fixture(input, raw: fixtureCurves(3))
+    }
+    let model = PortraitAuthoringModel(directory: root.appendingPathComponent("studio"))
+    await model.open()
+    // The cropped single-rectangle fixture has too few Flow marks for a
+    // second artist. Use a multilevel image with interior edges in this crop.
+    await model.addPhoto(data: try PopulationAuditionTests.source(), title: "Original")
+    let photo = try #require(model.currentPhotoRef)
+    let workspace = model.population
+    let crop = PortraitAnalysisOptions(cropToFace: false, removeBackground: false,
+      manualRegion: .init(x: 0.1, y: 0.1, width: 0.8, height: 0.8))
+    workspace.options = crop
+    model.startSwiftSketch(inference: service)
+    let run = try #require(model.currentSwiftSketch)
+    let task = try #require(workspace.swiftSketchTask)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+    while !(await control.entered), workspace.swiftSketchTask != nil, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(await control.entered)
+    model.startSwiftSketch(inference: service)
+    #expect(!model.isBusy && model.currentSwiftSketch?.id == run.id)
+    _ = try await model.previewArtist(.flow)
+    workspace.options.manualRegion = nil
+    #expect(model.currentSwiftSketch == nil)
+    await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Other")
+    let other = try #require(model.currentPhotoRef)
+    #expect(other != photo && model.currentSwiftSketch == nil)
+    model.startSwiftSketch(inference: service)
+    await control.release()
+    await task.value
+    #expect(await service.statistics.starts == 1)
+    #expect(await service.statistics.cancellations == 0)
+    #expect(model.currentPhotoRef == other && workspace.selectedID == nil && workspace.rounds.isEmpty)
+    let sheet = try #require(workspace.swiftSketch?.sheet)
+    let picked = try #require(sheet.record.search.members.first)
+    #expect(await !model.useArtist(sheet, selection: picked.id))
+    #expect(await model.returnToSwiftSketch(run.id, isStillCurrent: { false }) == nil)
+    #expect(model.currentPhotoRef == other)
+    #expect(await model.returnToSwiftSketch(run.id, isStillCurrent: { true }) == photo)
+    #expect(workspace.options == crop && workspace.revealSwiftSketch == run.id)
+    #expect(model.currentSwiftSketch?.sheet?.record.summary.id == run.id)
+    #expect(workspace.rounds.isEmpty && workspace.selectedID == nil)
+    try #require(await model.useArtist(sheet, selection: picked.id))
+    #expect(workspace.selectedID == run.id && workspace.swiftSketch == nil)
+    #expect(workspace.members == sheet.record.search.members)
+    #expect(try await model.drawingLibrary?.drawings(in: .photo(photo)).entries.isEmpty == true)
+    #expect(await model.shutdown())
+  }
+
+  @MainActor
+  @Test("SwiftSketch cancellation and shutdown drain the local worker and discard late results", arguments: [false, true])
+  func cancelPreview(quit: Bool) async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let runtime = root.appendingPathComponent("runtime")
+    _ = try fixtureRuntime(at: runtime)
+    let control = InferenceCleanupGate()
+    let service = SwiftSketchInference(runtime: runtime) { input, _ in
+      await control.hold()
+      return try fixture(input, raw: fixtureCurves(3))
+    }
+    let model = PortraitAuthoringModel(directory: root.appendingPathComponent("studio"))
+    await model.open()
+    await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "Original")
+    model.startSwiftSketch(inference: service)
+    let task = try #require(model.population.swiftSketchTask)
+    let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+    while !(await control.entered), model.population.swiftSketchTask != nil, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(await control.entered)
+    let shutdown = Task {
+      if quit { return await model.shutdown() }
+      model.population.discardSwiftSketch()
+      return true
+    }
+    while await service.statistics.cancellations == 0 && ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(model.population.swiftSketch == nil && model.population.swiftSketchTask != nil)
+    await control.release()
+    await task.value
+    #expect(await shutdown.value)
+    #expect(await service.statistics.cancellations == 1)
+    #expect(model.population.swiftSketch == nil && model.population.swiftSketchTask == nil)
+    #expect(model.population.rounds.isEmpty)
+    if !quit { #expect(await model.shutdown()) }
+  }
+
   @Test("Exact and closest Model banks reject changed runtime, while frozen births and review survive its removal")
   func modelBankRuntime() async throws {
     let manager = FileManager.default
@@ -206,14 +317,7 @@ struct PopulationSwiftSketchInferenceTests {
     let module = try fixtureRuntime(at: runtime)
     let inference = SwiftSketchInference(runtime: runtime) { input, _ in
       guard let value = try Data(contentsOf: module).first else { throw SwiftSketchError.invalid("Empty fixture package") }
-      let curves = (0..<32).map { n in
-        let y = 40.0 + 4 * Double(n)
-        let x = 45.0 + Double(value)
-        return [[x, y], [x + 40, y], [x + 80, y], [x + 120, y]]
-      }
-      let raw = try JSONSerialization.data(withJSONObject: ["schema_version": 1, "canvas_width": 224,
-        "canvas_height": 224, "coordinate_space": "image-pixels-y-down", "curve_kind": "ordered-open-cubic",
-        "refined": curves, "refined_normalized": curves, "diffusion_normalized": curves], options: [.sortedKeys])
+      let raw = try fixtureCurves(value)
       return fixture(input, raw: raw)
     }
     let source = FlowAuthoringFixture.image(3)

@@ -428,6 +428,14 @@ in the features, face and surrounding area. The Flow outline supporting a
 shadow treatment varies with the amount of detail. These are samples of the
 available strokes. A crop with few marks can give fewer distinct choices.
 
+**Run local SwiftSketch** starts one local preview for the current crop.
+You can switch artists, close the panel or work on a different photo.
+**Show** in the SwiftSketch status row returns to that exact crop and opens
+the pending or finished preview. A completed run leaves the current view
+alone. **Cancel** stops a run, **Discard** clears a result and **Retry
+SwiftSketch** retries a failed preview. Use or discard the result before
+starting another crop. The preview lasts until you quit Studio.
+
 Browsing or cancelling leaves history alone. Select a card and click **Use
 drawing** to open the exact set in History with that card selected. **More
 like this** uses the selected drawing as the sole parent and recruits new

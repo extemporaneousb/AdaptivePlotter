@@ -275,6 +275,14 @@ struct PortraitStudioAuthoringWindow: View {
         showSend: showsRetainedDrawing && route.wrappedValue.drawing != nil, send: { Task { await sendToPlotter() } })
       Divider()
       drawingTools.agentStatus(reviewing: $reviewingAgent)
+      drawingTools.swiftSketchStatus { id in
+        let epoch = routeEpoch
+        Task {
+          guard let photo = await authoring.returnToSwiftSketch(id, isStillCurrent: { routeEpoch == epoch }) else { return }
+          route.wrappedValue.focusPhoto(photo)
+          destinationBinding.wrappedValue = .drawing
+        }
+      }
       if destination == .booth {
         PortraitStudioBooth(model: authoring, camera: acquisition,
           showsSource: route.wrappedValue.photo.map(authoring.hasLoadedPhoto) == true,

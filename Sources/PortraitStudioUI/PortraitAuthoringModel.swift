@@ -142,6 +142,7 @@ package final class PortraitAuthoringModel {
     if closed { return true }
     closeMutationAdmission()
     cancel()
+    await population.stopSwiftSketch()
     for fit in population.rankingJobs.values { _ = await fit.result }
     await work?.value
     if hasPendingWrites { closing = false; return false }

@@ -177,6 +177,13 @@ package actor SwiftSketchInference {
     cancelled.continuation.resume(throwing: CancellationError())
   }
 
+  /// The last cancelled waiter is released before the local process has
+  /// exited. Drain only that worker, never a request with a live consumer.
+  package func waitForCancelledWorker() async {
+    guard let active, active.task.isCancelled else { return }
+    await active.task.value
+  }
+
   private func finish(_ result: Result<Output, any Error>, key: Key) {
     guard let active else { return }
     self.active = nil

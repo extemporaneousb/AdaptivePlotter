@@ -1849,7 +1849,10 @@ counts saved Drawing revisions under the exact photo. Day disclosure is
 independent of photo selection. **History** lists resumable sessions.
 The default action explores varied styles on the selected crop. **Explore Artists**
 previews up to five distinct examples for a registered artist without writing
-history. **Use drawing** publishes the displayed panel to history and keeps the
+history. A requested SwiftSketch preview remains bound to its original photo,
+crop and stroke width across artist, panel and destination changes. Only an
+explicit return can restore that crop. Quitting cancels the pending preview.
+**Use drawing** publishes the displayed panel to history and keeps the
 chosen card selected. Its focused variations retain the artist across reopening.
 **More like this**
 uses only the chosen drawing as the parent and structural baseline for a new

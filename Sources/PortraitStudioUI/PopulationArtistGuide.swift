@@ -16,8 +16,15 @@ struct PopulationArtistGuideButton: View {
     .help("Compare drawings by one artist on this crop.")
     .accessibilityIdentifier("population.artists")
     .onDisappear { if presented { model.population.guidePresented = false } }
+    .onChange(of: model.population.revealSwiftSketch, initial: true) { _, id in
+      guard let id, model.currentSwiftSketch?.id == id else { return }
+      model.population.revealSwiftSketch = nil
+      model.population.guidePresented = true
+      presented = true
+    }
     .sheet(isPresented: $presented, onDismiss: { model.population.guidePresented = false }) {
-      PopulationArtistGuide(model: model, crop: crop, choose: choose)
+      PopulationArtistGuide(model: model, crop: crop, choose: choose,
+        artist: model.currentSwiftSketch == nil ? .flow : .swiftSketch)
     }
   }
 }
@@ -42,15 +49,14 @@ struct PopulationArtistGuide: View {
   let model: PortraitAuthoringModel
   let crop: PopulationCropPreview
   let choose: (UUID) -> Void
-  @State private var artist: PopulationArtist = .flow
-  @State private var preview: PopulationSheet?
+  @State var artist: PopulationArtist = .flow
+  @State private var localPreview: PopulationSheet?
   @State private var selection: UUID?
   @State private var issue: String?
-  @State private var loadModel = false
   @State private var committing = false
 
-  private var requested: PopulationArtist? {
-    artist == .swiftSketch && !loadModel ? nil : artist
+  private var preview: PopulationSheet? {
+    artist == .swiftSketch ? model.currentSwiftSketch?.sheet : localPreview
   }
 
   var body: some View {
@@ -67,7 +73,7 @@ struct PopulationArtistGuide: View {
             .accessibilityIdentifier("population.artist.study.\(study.rawValue)")
           }
         }.fixedSize()
-        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(model.population.swiftSketch == nil ? "Cancel" : "Close") { dismiss() }.keyboardShortcut(.cancelAction)
           .accessibilityIdentifier("population.artist.cancel")
       }
       Divider()
@@ -75,8 +81,7 @@ struct PopulationArtistGuide: View {
         List(PopulationArtist.catalog, id: \.self, selection: Binding<PopulationArtist?>(
           get: { artist }, set: { if let next = $0, next != artist {
             artist = next
-            loadModel = false
-            preview = nil
+            localPreview = nil
             selection = nil
             issue = nil
           } })) { item in
@@ -94,9 +99,8 @@ struct PopulationArtistGuide: View {
           Group {
             if let preview, preview.record.search.selectedArtist == artist {
               examples(preview)
-            } else if requested == nil {
-              Button("Run local SwiftSketch") { loadModel = true }
-                .help(artist.requirements)
+            } else if artist == .swiftSketch {
+              swiftSketchControls
             } else if let issue {
               Text(issue).foregroundStyle(.secondary)
             } else {
@@ -120,13 +124,41 @@ struct PopulationArtistGuide: View {
     .interactiveDismissDisabled(committing)
     .accessibilityElement(children: .contain)
     .accessibilityIdentifier("population.artistGuide")
-    .task(id: requested) {
-      guard let requested else { return }
+    .task(id: artist) { [requested = artist] in
+      guard requested != .swiftSketch else { return }
       do {
         let result = try await model.previewArtist(requested)
-        if !Task.isCancelled, requested == artist { preview = result }
+        if !Task.isCancelled, requested == artist { localPreview = result }
       } catch {
         if !Task.isCancelled, requested == artist { issue = error.localizedDescription }
+      }
+    }
+  }
+
+  @ViewBuilder private var swiftSketchControls: some View {
+    VStack(spacing: 12) {
+      if let run = model.currentSwiftSketch {
+        if case .failure(let error) = run.result {
+          Text(error.localizedDescription).foregroundStyle(.secondary)
+          Button("Retry SwiftSketch") {
+            model.population.discardSwiftSketch()
+            model.startSwiftSketch()
+          }.accessibilityIdentifier("population.swiftSketch.retry")
+        } else {
+          ProgressView("SwiftSketch is drawing…")
+          Text("You can switch artists or close this panel. SwiftSketch will keep drawing.")
+            .foregroundStyle(.secondary)
+          Button("Cancel SwiftSketch") { model.population.discardSwiftSketch() }
+            .accessibilityIdentifier("population.swiftSketch.stop")
+        }
+      } else if model.population.swiftSketch != nil {
+        Text("SwiftSketch has a request for another crop. Close this panel to return to it or discard it.")
+          .foregroundStyle(.secondary)
+      } else if model.population.swiftSketchTask != nil {
+        ProgressView("Stopping SwiftSketch…")
+      } else {
+        Button("Run local SwiftSketch") { model.startSwiftSketch() }
+          .help(artist.requirements).accessibilityIdentifier("population.swiftSketch.run")
       }
     }
   }
@@ -176,6 +208,35 @@ struct PopulationArtistGuide: View {
       }
       committing = false
       dismiss()
+    }
+  }
+}
+
+extension StudioDrawingTools {
+  /// Available from every destination, including when the guide has gone away.
+  @ViewBuilder package func swiftSketchStatus(show: @escaping (UUID) -> Void) -> some View {
+    if let run = authoring.population.swiftSketch {
+      HStack(spacing: 12) {
+        switch run.result {
+        case nil:
+          ProgressView().controlSize(.small)
+          Text("SwiftSketch is drawing…")
+        case .success:
+          Label("SwiftSketch drawings ready", systemImage: "pencil.and.outline")
+        case .failure:
+          Label("SwiftSketch needs attention", systemImage: "exclamationmark.circle")
+        }
+        if let title = run.title { Text(title).lineLimit(1).foregroundStyle(.secondary) }
+        Spacer()
+        Button("Show") { show(run.id) }
+          .help("Return to the original crop in Explore Artists.")
+          .disabled(model.isBusy || authoring.isBusy || model.isAuthoringStroke || model.editor != nil)
+          .accessibilityIdentifier("population.swiftSketch.show")
+        Button(run.result == nil ? "Cancel" : "Discard") { authoring.population.discardSwiftSketch() }
+          .accessibilityIdentifier("population.swiftSketch.discard")
+      }
+      .padding(.horizontal, 20).padding(.vertical, 8).background(.bar)
+      Divider()
     }
   }
 }

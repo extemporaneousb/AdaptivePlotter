@@ -8,6 +8,21 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## SwiftSketch preview lifetime, 2026-12-20
+
+An offscreen native Studio window used the installed local CPU worker and
+a disposable Library with the NASA Eileen Collins portrait. After starting
+SwiftSketch in Explore Artists, the test selected Flow, closed the panel and
+switched to Photos. **Show** reopened the running request. After returning to
+Photos again, the same request completed with one worker start, zero joins
+and zero cancellations. **Show** exposed five choices. **Use drawing** opened
+the original preview ID. The saved Drawing count remained zero.
+
+The [inference tests](../Tests/PortraitStudioTests/PopulationSwiftSketchInferenceTests.swift)
+also cover stale return requests, switching the source photo, restoring the
+original crop, explicit cancellation and shutdown with a controlled worker.
+The background preview is window state and does not resume across app launches.
+
 ## Artist ranges and background drawing, 2026-12-20
 
 The [drawing set checks](../Tests/PortraitStudioTests/StudioDrawingSetTests.swift)

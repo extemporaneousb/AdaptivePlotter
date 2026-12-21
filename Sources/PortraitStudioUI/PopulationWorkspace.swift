@@ -126,6 +126,36 @@ package final class PopulationWorkspace {
   func remember(_ summary: PopulationSummary) {
     if !rounds.contains(where: { $0.id == summary.id }) { rounds.insert(summary, at: 0) }
   }
+  // One explicitly requested preview belongs to the window. Its identity is
+  // independent of the visible gallery, the transient guide and navigation.
+  struct SwiftSketchPreview {
+    let id = UUID()
+    let photo: PhotoRef
+    let title: String?
+    let options: PortraitAnalysisOptions
+    let width: Double
+    var result: Result<PopulationSheet, Error>?
+
+    var sheet: PopulationSheet? {
+      if case .success(let sheet) = result { return sheet }
+      return nil
+    }
+  }
+  fileprivate(set) var swiftSketch: SwiftSketchPreview?
+  fileprivate(set) var swiftSketchTask: Task<Void, Never>?
+  var revealSwiftSketch: UUID?
+
+  func discardSwiftSketch() {
+    swiftSketchTask?.cancel()
+    swiftSketch = nil
+    revealSwiftSketch = nil
+  }
+
+  func stopSwiftSketch() async {
+    discardSwiftSketch()
+    await swiftSketchTask?.value
+  }
+
   var guidePresented = false
   var openRevision: UInt64 = 0
   package var retentionRevision: UInt64 = 0
@@ -183,6 +213,7 @@ package final class PopulationWorkspace {
     } else if continuing, previousRanking != nil, next.fallback == nil {
       endRanking("Policy expired. Fit again before using local ranking.")
     }
+    if swiftSketch?.id == next.record.summary.id { discardSwiftSketch() }
     editingCrop = false
     customStudy = nil
     sheet = next
@@ -218,12 +249,65 @@ extension PortraitAuthoringModel {
     await generatePopulation(evolving: false, seed: seed, clockID: nil, automatic: false, retained: sheet.record)
   }
 
+  var currentSwiftSketch: PopulationWorkspace.SwiftSketchPreview? {
+    guard let run = population.swiftSketch, hasLoadedPhoto(run.photo),
+      population.options == run.options, strokeStyle.nominalLineWidth == run.width else { return nil }
+    return run
+  }
+
+  func startSwiftSketch(inference: SwiftSketchInference = .shared) {
+    guard acceptsChanges, !isBusy, !needsRecovery, population.swiftSketchTask == nil,
+      population.swiftSketch == nil, let photo = loadedPhoto, hasLoadedPhoto(photo.reference),
+      let store = populationStore else { return }
+    let run = PopulationWorkspace.SwiftSketchPreview(photo: photo.reference, title: photo.metadata.title,
+      options: population.options, width: strokeStyle.nominalLineWidth)
+    population.swiftSketch = run
+    let worker = population.worker
+    population.swiftSketchTask = Task { [weak population] in
+      defer { population?.swiftSketchTask = nil }
+      let result: Result<PopulationSheet, Error>
+      do {
+        let sheet = try await worker.population(photo: run.photo, data: photo.data, options: run.options,
+          study: .models, rounds: 0, parent: nil, store: store, seed: 0, width: run.width,
+          inference: inference, id: run.id, request: .artist(.swiftSketch))
+        result = .success(sheet)
+      } catch { result = .failure(error) }
+      if Task.isCancelled {
+        await inference.waitForCancelledWorker()
+        return
+      }
+      guard population?.swiftSketch?.id == run.id else { return }
+      population?.swiftSketch?.result = result
+    }
+  }
+
+  /// Restore the exact input only on explicit Show. Completion never takes
+  /// over a newer photo, edited frame, or another artist's preview.
+  package func returnToSwiftSketch(_ id: UUID, isStillCurrent: @escaping @MainActor () -> Bool) async -> PhotoRef? {
+    guard let run = population.swiftSketch, run.id == id, acceptsChanges, !isBusy, !needsRecovery,
+      strokeStyle.nominalLineWidth == run.width, isStillCurrent() else { return nil }
+    population.pause()
+    if !hasLoadedPhoto(run.photo) {
+      guard await selectPhoto(run.photo, preservingPreviousPhotoOnFailure: true, isStillCurrent: { [weak self] in
+        isStillCurrent() && self?.population.swiftSketch?.id == id
+      }) == nil else { return nil }
+    }
+    guard isStillCurrent(), population.swiftSketch?.id == id, acceptsChanges, hasLoadedPhoto(run.photo),
+      !Task.isCancelled, strokeStyle.nominalLineWidth == run.width else { return nil }
+    if population.options != run.options {
+      population.editCrop()
+      population.options = run.options
+    }
+    population.revealSwiftSketch = id
+    return run.photo
+  }
+
   func previewArtist(_ artist: PopulationArtist) async throws -> PopulationSheet {
-    guard acceptsChanges, !isBusy, !needsRecovery, let photo = currentPhotoRef,
+    guard artist != .swiftSketch, acceptsChanges, !isBusy, !needsRecovery, let photo = currentPhotoRef,
       let data = sourceData, let store = populationStore else { throw CancellationError() }
     let options = population.options
     let result = try await population.worker.population(photo: photo, data: data, options: options,
-      study: artist == .swiftSketch ? .models : .audition, rounds: 0, parent: nil, store: store,
+      study: .audition, rounds: 0, parent: nil, store: store,
       seed: 0, width: strokeStyle.nominalLineWidth, request: .artist(artist))
     try Task.checkCancellation()
     guard currentPhotoRef == photo, population.options == options else { throw CancellationError() }
@@ -235,6 +319,7 @@ extension PortraitAuthoringModel {
     guard acceptsChanges, !isBusy, !needsRecovery, let store = populationStore,
       record.summary.photo == currentPhotoRef, record.summary.options == population.options,
       record.pool.fieldWidth == strokeStyle.nominalLineWidth, record.search.selectedArtist != nil,
+      record.search.selectedArtist != .swiftSketch || currentSwiftSketch?.id == record.summary.id,
       record.summary.previous == nil, record.search.members.contains(where: { $0.id == selection })
     else { return false }
     let worker = population.worker
