@@ -143,11 +143,24 @@ For an existing variant, select it under **Photos → Photo variants**, open
 **Prompt Agent** and select that variant as the input. A selected photo-backed
 Drawing can also supply its exact variant. Studio uses the crop’s field. Blank
 starts at 100 × 100 field units unless you choose a target from Prepare. The
-original photo stays in the Library. Only the approved prepared raster is
-attached to a photo request.
+original photo stays in the Library. Studio sends the approved grayscale crop.
+
+**Starting point** offers **Free drawing** and **Correct Flow Edge** for a crop.
+Free drawing uses only the photograph as visual input. Correct Flow Edge runs
+the local artist on the exact crop, then asks the agent to preserve the line
+rhythm and omissions while fixing likeness and fragments. This requires a
+Flow-compatible prepared variant. If an older variant is incompatible, start
+from the current crop in Drawing. When a saved drawing has that exact input,
+**Revise previous drawing** also lets you use it as the guide. Studio sends
+the guide as an additional full-field grayscale rendering with coordinates
+limited to 16 KiB. For dense guides the image is complete and the coordinates
+are labeled samples. Changing the input or guide clears approval.
 
 **Prompt** starts on **Ink portrait**. Choose another direction to replace the
-instructions. You can use any of these without typing.
+instructions. The artist’s separate system prompt asks it to check proportions,
+asymmetry, apparent age, light and gaze against this sitter, consider alternative
+mark choices and preserve the observed expression unless directed otherwise.
+A neutral expression is valid. You can use any preset without typing.
 
 | Direction | Choices |
 | --- | --- |
@@ -163,8 +176,8 @@ Type in the box to switch to **Custom**. You can choose another preset and
 return to **Custom** to recover your edits within the draft. Custom text
 stays as written when you switch inputs. A new draft starts fresh.
 
-Choose **Model** and **Reasoning**. The initial choice is GPT-6.2-Astra
-with High reasoning when available. The model menu includes only visible
+Choose **Model** and **Reasoning**. The initial choice is GPT-6.2-Sol
+with Medium reasoning when available. The model menu includes only visible
 Codex models that accept both instructions and images. Reasoning shows the
 levels the selected model supports. Switching models keeps the current level
 when possible and otherwise selects the new model’s default.
@@ -217,7 +230,38 @@ submission limit. If they exceed the limit, the draft shows the diagnostics
 and the size limit. Private retention can preserve the exact refused response
 when it was enabled for the attempt.
 
-A compiled result uses the Studio renderer. **Save Drawing** opens it in
+A compiled result uses the Studio renderer. Check the crop, any guide and
+the new drawing side by side. **Revise…** replaces the unsaved candidate with
+an editable request. It uses the drawing you just saw as the guide, along
+with its prior timing and mark checks. Revise the instructions and approve
+a fresh drawing. No request runs automatically. Each draft has its own
+compiler correction. Save the original first if it needs a permanent revision.
+
+#### Plot time and mark checks
+
+Review shows an estimate at the requested or target height. Without one,
+Studio labels its 100 mm reference height. The estimate sums the ink and
+pen-up travel distances in authored order, divides by the application feed
+of 500 mm/min and adds settling for every lowering and lift. The default
+is 0.3 s per transition. A Prepare target supplies its own settle time.
+Setup, approach, final return, acceleration and controller overhead are
+excluded. Timing is optimistic. **Timing assumptions and mark limits**
+shows the calculation inputs. Saved drawings use their retained dimensions
+or the reference scale. To inspect an external study without saving anything,
+use **Author Stroke → Open .stroke File… → Preview…**.
+
+By default a 0.4 mm reference pen requires a 0.4 mm path length and at
+least 0.2 mm span on one axis. The half-width span is a Studio heuristic.
+Width, minimum useful length, wire increments and per-axis steps from a
+selected target can tighten the checks. They measure a whole pen-down path,
+so closely sampled curves remain possible. The first failing path blocks
+an agent save until revision. Studio leaves the authored points intact.
+The default 0.6 mm parallel centerline spacing is prompt guidance. Check
+actual placement, clearance and machine resolution in AdaptivePlotter
+before plotting. Local file previews and saved drawings remain inspectable
+independently of these agent checks.
+
+**Save Drawing** opens the result in
 the same editing, source overlay, and export workflow as other retained
 Drawings. **Retry Save** uses the same compiled drawing and retention intent.
 Enabled private corpus capture can hold the attempt, exact output, and
@@ -236,14 +280,21 @@ source dependencies.
 
 ### Compare two drawings
 
-Choose **Compare** in **Review tools** on a drawing or a saved Codex drawing with
+Choose **Save & Compare** on an eligible photo result to retain the drawing
+and open the local comparison against matched Flow. The saved approval
+records whether a guide was used. A Flow-guided result has already seen
+that baseline and a revision has had another pass. Keep those conditions
+separate from independent first attempts when interpreting choices.
+
+You can also choose **Compare** in **Review tools** on a drawing or a saved Codex drawing with
 verified photo context. The reference sits between drawings A and B. The
 order varies. You may recognize work you saw before opening the pair.
 Comparing alone creates no Drawing or image variant. **Save Flow** is a
 separate local action. Close the comparison to save the original member.
 
-Once both drawings and the photo appear, **Prefer A**, **Prefer B** and
-**Skip** record local responses even with private capture off. Opening the
+Once both drawings and the photo appear, **Prefer A**, **Prefer B**,
+**Reject both** and **Skip** record local responses even with private capture
+off. Reject both records that neither drawing was acceptable. Opening the
 same comparison again recalls your current choice and its exact alternatives.
 Choose again to correct it or **Clear** to retract it. Skip leaves the prior
 answer intact. Identical previews are for inspection only. Changing a

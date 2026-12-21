@@ -54,6 +54,44 @@ Flow lines reduced median overlap among the ten Flow tone pairs from 97.4%
 to 79.4%. This is an occupancy proxy on one sitter. It establishes neither
 perceptual equivalence, preference, likeness nor physical ink behavior.
 
+## Portrait drawing time and agent review, 2026-12-20
+
+The [agent workflow test](../Tests/PortraitStudioTests/StudioCodexWorkflowTests.swift)
+used a local fixture to take a retained photo through Flow guidance, a
+refusal, a correction with the same two validated images, a blocked short
+stroke, a separately approved visual revision, Save and corpus verification.
+The [guide tests](../Tests/PortraitStudioTests/StudioFlowGuideTests.swift)
+matched the native Flow render on a non-square crop and rejected an
+incompatible smaller raster. The [review tests](../Tests/PortraitStudioTests/StudioComparisonSessionTests.swift)
+reopened a saved comparison in a disposable library and distinguished
+rejection from skipping and clearing. An offscreen AppKit window checked
+that the presentation had to paint before voting.
+
+Review of the protected Codex files covered the drawing base instructions,
+Sol medium default, managed profile revision and optional guide. The guide
+uses the same PNG checks, 2 MiB individual and 4 MiB total limits. The
+launcher, credentials, host isolation and tool restrictions remained
+unchanged. The reviewed digests and guard mutation tests were updated.
+These checks used no hosted drawing or physical plot.
+
+A local retrospective compiled the 94 Stroke documents in the five-photo
+review with the native Stroke compiler. All stroke and point counts matched
+the study manifest. Ten raster-only originals had no path timing. The
+[Studio estimate](../Sources/Drawing/PortraitPlotEstimate.swift) used a
+100 mm field height, the authored path order, 500 mm/min and 0.3 s each
+for lowering and raising the pen. Across 106,057 strokes and 1,262,875 points,
+the median estimate was 39 minutes 14 seconds. Travel without ink exceeded
+ink distance on 69 drawings. Of the 34 estimates above an hour, three still
+passed both mark checks. With a 0.4 mm reference pen, 41 drawings had a
+path shorter than 0.4 mm and 29 of those also had a path spanning less
+than 0.2 mm on both axes. The ten translations in the newest condition all
+missed at least one minimum and had a median estimate of about 182 minutes.
+
+These estimates exclude acceleration, setup, initial approach, return
+and communication. They establish neither elapsed machine time nor
+artistic quality. The local study inputs, votes and generated files remain
+outside the repository.
+
 ## Portrait prompts and Codex drawing waits, 2026-12-19
 
 [Prompt tests](../Tests/PortraitStudioTests/StudioDrawingToolsTests.swift)

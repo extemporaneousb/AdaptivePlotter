@@ -104,7 +104,7 @@ struct StudioComparisonWindowTests {
     let surviving = try #require(child.search.population.first { $0.id == member.id })
     let descendant = StudioComparisonSession.Source.member(child, surviving, reopened.strokeStyle)
     var expected = first
-    for vote in [PopulationVote.skip, .preferFirst, .clear] {
+    for vote in [PopulationVote.skip, .neither, .preferFirst, .clear] {
       await session.prepare(in: cold, source: vote == .preferFirst ? descendant : source, flowFirst: false)
       let recalled = try #require(session.display, Comment(rawValue: session.issue ?? "Missing recall"))
       #expect(recalled.pair.images == display.pair.images)
@@ -128,13 +128,16 @@ struct StudioComparisonWindowTests {
         #expect(latest.predecessor == nil && history.eligible == [expected])
       } else {
         #expect(latest.predecessor == expected.id)
-        #expect(history.eligible == (vote == .clear ? [] : [latest]))
+        #expect(history.eligible == (vote == .preferFirst ? [latest] : []))
+        if vote == .neither {
+          #expect(history.effective.contains(latest) && latest.winner == nil)
+        }
         expected = latest
       }
       session.dismiss()
       await session.vote(.preferSecond, in: cold, ticket: newTicket.id)
     }
-    #expect(try await store.history(for: photo).events.count == 5)
+    #expect(try await store.history(for: photo).events.count == 6)
     let refs = try await cold.drawings().entries.map(\.reference)
     #expect(Set(refs) == [saved, linked] && refs.count == 2)
     #expect(await reopened.shutdown())

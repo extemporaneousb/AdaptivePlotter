@@ -62,6 +62,9 @@ package struct StudioDrawingTools: View {
               .monospacedDigit().foregroundStyle(.secondary)
           }
         }
+        if let estimate = draft.candidate?.estimate {
+          Text("≈ \(estimate.durationText)").monospacedDigit().help(estimate.details)
+        }
         Text([draft.prompt?.rawValue ?? "Custom", draft.selectedOption?.title ?? draft.model.model,
           draft.model.effort.map { "\($0.title) reasoning" }].compactMap { $0 }.joined(separator: " · "))
           .foregroundStyle(.secondary).lineLimit(1)
@@ -173,7 +176,11 @@ struct StudioDraftEditor: View {
           model.generateCodex(draft, correcting: correcting, route: $route)
         }, save: {
           model.saveCodex(draft, route: $route)
-        }, close: { model.dismissCodexAuthoring() }, hide: hideAgent)
+        }, close: { model.dismissCodexAuthoring() }, hide: hideAgent, revise: {
+          model.reviseCodex(draft)
+        }, compare: {
+          model.saveCodexAndCompare(draft, route: $route)
+        })
       } else if let draft = model.strokeDraft {
         StrokeAuthoringView(draft: draft, openFile: {
           model.openStrokeFile(draft, route: $route, choose: chooseStrokeFile)

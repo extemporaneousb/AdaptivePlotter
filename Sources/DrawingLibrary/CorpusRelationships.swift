@@ -119,6 +119,8 @@ private extension CorpusAttempt {
     let original = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: prior.settingsJSON)
     guard original.correctionOf == nil, original.field == settings.field, original.style == settings.style,
       original.reasoningEffort == settings.reasoningEffort,
+      original.guideKind == settings.guideKind, original.guidePNG == settings.guidePNG,
+      original.guideGeometry == settings.guideGeometry,
       original.preparedPNG == settings.preparedPNG, original.targetObservation == settings.targetObservation else {
       throw CorpusError.invalid("Codex correction altered its pinned input, field or context.")
     }

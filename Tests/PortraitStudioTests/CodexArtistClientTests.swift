@@ -20,6 +20,16 @@ struct CodexArtistClientTests {
 
   @Test func preservesPreparedRasterAndRejectsUnboundedOrUndeclaredInput() throws {
     let checked = try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape", images: [Self.fixturePNG]))
+    #expect(throws: CodexModelError.inputLimit) {
+      try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape", images: [Self.fixturePNG, Self.fixturePNG]))
+    }
+    #expect(throws: CodexModelError.inputLimit) {
+      try CodexArtistProtocol.Input(.init(purpose: .correction, prompt: "Shape",
+        images: [Self.fixturePNG, Self.fixturePNG], guidePNG: Self.fixturePNG))
+    }
+    #expect(throws: CodexModelError.invalidImage) {
+      try CodexArtistProtocol.Input(.init(purpose: .drawing, prompt: "Shape", images: [Self.fixturePNG], guidePNG: Data()))
+    }
     #expect(checked.images == [Self.fixturePNG])
     let appended = Self.fixturePNG + Data([1])
     #expect(throws: CodexModelError.invalidImage) {
@@ -179,6 +189,7 @@ struct CodexArtistClientTests {
     #expect(try run(input, script: success) == Self.stroke)
     #expect(success.sent.compactMap { $0["method"] as? String } == ["initialize", "initialized", "config/read", "thread/start", "turn/start"])
     let thread = try #require(success.sent[3]["params"] as? CodexArtistProtocol.Packet)
+    #expect((thread["baseInstructions"] as? String)?.contains("Preserve identity, apparent age") == true)
     #expect(thread["allowProviderModelFallback"] as? Bool == false)
     #expect((thread["environments"] as? [String]) == [])
     #expect((thread["dynamicTools"] as? [String]) == [])
@@ -265,9 +276,9 @@ struct CodexArtistClientTests {
   @Test func productionAndSyntheticRoutesKeepDistinctProvenance() {
     let managed = CodexArtistClient().identity
     let synthetic = CodexArtistClient(loopbackPort: 43123).identity
-    #expect(managed.model == "gpt-6.2-astra" && synthetic.model == managed.model)
-    #expect(managed.effort == .high && synthetic.effort == managed.effort)
-    #expect(managed.revision == "studio-stroke-existing-cli-1")
+    #expect(managed.model == "gpt-6.2-sol" && synthetic.model == managed.model)
+    #expect(managed.effort == .medium && synthetic.effort == managed.effort)
+    #expect(managed.revision == "studio-stroke-existing-cli-2")
     #expect(synthetic.revision == "synthetic-loopback")
   }
 

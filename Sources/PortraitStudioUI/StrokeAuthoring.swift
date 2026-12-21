@@ -181,6 +181,7 @@ struct StrokeAuthoringView: View {
   let openFile: () -> Void
   let save: () -> Void
   let cancel: () -> Void
+  @State private var previewing = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -202,6 +203,12 @@ struct StrokeAuthoringView: View {
         Button("Open .stroke File…", action: openFile)
           .disabled(draft.isBusy || draft.submitted != nil)
           .accessibilityIdentifier("drawing.library.stroke.open")
+        Button("Preview…") { previewing = true }
+          .disabled(draft.isBusy || draft.submitted != nil)
+          .accessibilityIdentifier("drawing.library.stroke.preview")
+          .sheet(isPresented: $previewing) {
+            StrokeFilePreview(text: draft.text, exactBytes: draft.exactBytes)
+          }
         Spacer()
         if draft.isBusy {
           ProgressView().controlSize(.small)
@@ -212,6 +219,43 @@ struct StrokeAuthoringView: View {
         Button(draft.submitted == nil ? "Check and Save" : "Retry Save", action: save)
           .disabled(draft.isBusy)
           .accessibilityIdentifier("drawing.library.stroke.save")
+      }
+    }
+  }
+}
+
+/// Run the same compiler used by Save, without committing an edit or a capture.
+private struct StrokeFilePreview: View {
+  let text: String
+  let exactBytes: Data?
+  @Environment(\.dismiss) private var dismiss
+  @State private var drawing: Drawing?
+  @State private var error: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text("Stroke preview").font(.title2)
+      if let drawing {
+        StudioSavedPlotEstimate(drawing: drawing)
+        PortraitPlaneProgramPreview(preview: .reference(drawing.program, physicalHeightMM: nil, appearance: .unknown))
+      } else if let error {
+        Text(error).foregroundStyle(.red).textSelection(.enabled)
+      } else {
+        ProgressView("Checking strokes…")
+      }
+      Spacer(minLength: 0)
+      HStack {
+        Spacer()
+        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+      }
+    }
+    .padding(20).frame(width: 600, height: 540)
+    .task {
+      do {
+        let result = try await StrokeAuthoring.compile(text: text, exactBytes: exactBytes, id: ProgramID())
+        if !Task.isCancelled { drawing = result.drawing }
+      } catch {
+        if !Task.isCancelled { self.error = StrokeAuthoring.message(for: error) }
       }
     }
   }

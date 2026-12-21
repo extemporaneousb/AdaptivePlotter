@@ -42,7 +42,7 @@ package final class DrawingLibraryBrowserModel {
   package var isAuthoringStroke: Bool {
     strokeDraft != nil || (codexDraft != nil && !codexInBackground) || comparisonDrawing != nil
   }
-  private(set) var comparisonDrawing: DrawingRef?
+  package private(set) var comparisonDrawing: DrawingRef?
   let codexTransport: (any DrawingModelProvider)?
   package private(set) var isBusy = false
   package private(set) var redrawPhase: RedrawPhase?
@@ -105,9 +105,18 @@ package final class DrawingLibraryBrowserModel {
     cancelRedraw()
     let selected = route.drawing
     requestRevision &+= 1; let revision = requestRevision
-    selectionTask?.cancel(); dismissEditor(); dismissStrokeAuthoring(); sketches.clearSelection(); sketches.invalidateBrowse()
+    selectionTask?.cancel(); dismissEditor()
+    // Save & Compare and the newly mounted browser can both restore the
+    // same route. A different selection always retires the comparison.
+    dismissStrokeAuthoring(preservingComparisonFor: selected)
+    sketches.clearSelection(); sketches.invalidateBrowse()
     isBusy = true
-    defer { if current(revision) { isBusy = false } }
+    defer {
+      if current(revision) {
+        isBusy = false
+        if let comparisonDrawing, sketches.selected?.reference != comparisonDrawing { dismissComparison() }
+      }
+    }
     do {
       if loadBrowseEntries {
         let scope = try await route.validatedScope(in: sketches.library)
@@ -443,6 +452,10 @@ package final class DrawingLibraryBrowserModel {
   }
 
   package func dismissStrokeAuthoring() {
+    dismissStrokeAuthoring(preservingComparisonFor: nil)
+  }
+
+  private func dismissStrokeAuthoring(preservingComparisonFor reference: DrawingRef?) {
     let task = strokeTask
     task?.cancel()
     if let draft = strokeDraft, draft.submitted != nil {
@@ -451,7 +464,7 @@ package final class DrawingLibraryBrowserModel {
     strokeTask = nil
     strokeDraft = nil
     if isClosed || !codexInBackground { dismissCodexAuthoring() }
-    dismissComparison()
+    if let comparisonDrawing, comparisonDrawing != reference { dismissComparison() }
   }
 
   @discardableResult func beginCodexAuthoring(route: DrawingLibraryRoute,
@@ -465,7 +478,7 @@ package final class DrawingLibraryBrowserModel {
     else { input = nil }
     let target = observation.flatMap { $0.drawing == selected?.reference ? $0 : nil }
     let draft = StudioCodexDraft(photoReference: input, photoOwner: route.photo,
-      observation: target, model: codexTransport.identity, catalog: codexTransport.catalog)
+      observation: target, model: codexTransport.identity, catalog: codexTransport.catalog, savedDrawing: selected)
     codexDraft = draft
     error = nil
     return draft
@@ -490,6 +503,18 @@ package final class DrawingLibraryBrowserModel {
       return try await worker.codexCrop(photo: original, data: data, options: options, displayedRaster: raster)
     }
     return draft
+  }
+
+  func reviseCodex(_ draft: StudioCodexDraft) {
+    guard codexDraft === draft, !isClosed, !sketches.isClosing, let old = draft.beginRevision() else { return }
+    let running = codexTask
+    let settlement = Task {
+      await running?.value
+      await old.capture?.settleAbandonedSave(old.intent, drawing: old.value.drawing,
+        preview: old.value.preview, parents: old.parents, lineageUnavailable: old.lineageUnavailable)
+    }
+    trackCodexSettlement(sketches.discardRetentionPreparations([old.intent.id], after: settlement))
+    codexTask = nil
   }
 
   func dismissCodexAuthoring() {
@@ -554,7 +579,19 @@ package final class DrawingLibraryBrowserModel {
     return task
   }
 
+  @discardableResult func saveCodexAndCompare(_ draft: StudioCodexDraft,
+    route: Binding<DrawingLibraryRoute>) -> Task<Void, Never> {
+    guard draft.canSaveAndCompare, redrawProducer != nil, !isBusy, editor == nil,
+      comparisonDrawing == nil, strokeDraft == nil else { return Task {} }
+    return saveCodex(draft, route: route, compare: true)
+  }
+
   @discardableResult func saveCodex(_ draft: StudioCodexDraft, route: Binding<DrawingLibraryRoute>) -> Task<Void, Never> {
+    saveCodex(draft, route: route, compare: false)
+  }
+
+  private func saveCodex(_ draft: StudioCodexDraft, route: Binding<DrawingLibraryRoute>,
+    compare: Bool) -> Task<Void, Never> {
     let current = codexRequest(draft, route: route)
     guard current(), let candidate = draft.beginSave() else { return Task {} }
     let task = Task {
@@ -576,6 +613,12 @@ package final class DrawingLibraryBrowserModel {
           var destination = route.wrappedValue
           destination.showDrawing(reference, forPhoto: candidate.value.photo?.frozen.photo.reference)
           route.wrappedValue = destination
+          if compare, route.wrappedValue == destination {
+            // Retention has already verified the approval and loaded this
+            // bound revision. Use the same gate as Compare on a saved Drawing.
+            try sketches.selectLoaded(retained)
+            compareCodex(retained)
+          }
           await restore(destination, isStillCurrent: { route.wrappedValue == destination })
         }
       } catch {
@@ -1001,6 +1044,7 @@ private struct LibraryDrawingRevisionPreview: View {
         appearance: drawing.units.nominalPenWidthMM == nil ? .unknown : nil)
       PortraitPlaneProgramPreview(preview: preview).frame(minWidth: 250, minHeight: 220)
       Text(preview.inkDescription).font(.caption).foregroundStyle(.secondary)
+      StudioSavedPlotEstimate(drawing: drawing).id(drawing.reference)
       if PortraitLineEditModel.canShowSource(drawing) {
         DisclosureGroup("Source Photo Alignment", isExpanded: $showsSource) {
           if showsSource { DrawingSourceOverlayView(drawing: drawing, library: library).frame(minHeight: 220) }

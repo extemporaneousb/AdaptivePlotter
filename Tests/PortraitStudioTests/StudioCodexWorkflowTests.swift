@@ -14,6 +14,93 @@ import Vision
 @Suite("Codex authoring uses the Studio drawing workflow", .serialized)
 @MainActor
 struct StudioCodexWorkflowTests {
+  @Test("Flow, correction and visual revision preserve crop, approval boundaries, plot checks and exact guide bytes")
+  func guidedRevision() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root.appendingPathComponent("Studio"))
+    let original = FlowAuthoringFixture.image(1)
+    let photo = try PortraitDrawingImages.photo(data: original, issuer: UUID(), captureID: UUID(),
+      capturedAt: nil, importedAt: .now)
+    let native = try await StudioArtists.flow.make().draw(input: .init(data: original, photo: photo),
+      settings: .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false),
+        strokeStyle: PortraitAuthoringModel.defaultStrokeStyle))
+    let input = try #require(native.pendingInput)
+    _ = try await library.retain(native.drawing, reason: "synthetic", closure: .init(input: input))
+    let field = native.drawing.program.fieldExtent
+    let header = "FIELD \(field.width) \(field.height)\n"
+    let transport = CodexWorkflowTransport(["STROKE 0 0 5000 0\n", "STROKE 1 1 1.01 1\n",
+      "STROKE 1 1 20 55 40 1\n"].map { Data((header + $0).utf8) })
+    let sketches = PortraitSketchCollection(library: library)
+    let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches, codexTransport: transport)
+    var route = DrawingLibraryRoute()
+    route.focusPhoto(photo.reference)
+    route.input = input.reference
+    let navigation = Binding(get: { route }, set: { route = $0 })
+    await browser.restore(route)
+    _ = try await library.setCorpusRetentionEnabled(true)
+    let draft = try #require(browser.beginCodexAuthoring(route: route))
+    draft.usePhoto = true
+    draft.approval = true
+    draft.guideKind = .flow
+    #expect(!draft.approval && !draft.canGenerate)
+    draft.approval = true
+    draft.requestedHeight = "60"
+    #expect(!draft.approval)
+    draft.approval = true
+    await browser.generateCodex(draft, correcting: false, route: navigation).value
+    try #require(draft.canCorrect && !draft.approval, Comment(rawValue: draft.message ?? "Expected refusal"))
+    let initial = try #require(await transport.requests.first)
+    let checked = try CodexArtistProtocol.Input(initial)
+    try #require(checked.images.count == 2)
+    #expect(checked.images.last == draft.submittedGuide?.reference.png)
+    #expect(initial.prompt.contains("Flow Edge gesture") && initial.prompt.contains("60 mm intended height"))
+    #expect(try requestJSON(initial)["guideGeometry"] as? String == draft.submittedGuide?.reference.geometry)
+    draft.approval = true
+    await browser.generateCodex(draft, correcting: true, route: navigation).value
+    let small = try #require(draft.candidate)
+    #expect(small.estimate.firstViolation == 1 && small.estimate.shortStrokeCount == 1)
+    #expect(!draft.canSave && !draft.canSaveAndCompare && draft.beginSave() == nil)
+    let repair = try #require(await transport.requests.last)
+    #expect(repair.purpose == .correction && repair.images == initial.images)
+    browser.reviseCodex(draft)
+    #expect(draft.previous?.drawing.program == small.value.drawing.program && draft.guideKind == .revision)
+    #expect(draft.phase == .ready && !draft.approval && !draft.canGenerate)
+    #expect(await transport.requests.count == 2)
+    draft.instruction = "Keep the curve. Remove fragments."
+    draft.approval = true
+    await browser.generateCodex(draft, correcting: false, route: navigation).value
+    let revised = try #require(draft.candidate, Comment(rawValue: draft.message ?? "Expected revision"))
+    let request = try #require(await transport.requests.last)
+    let validated = try CodexArtistProtocol.Input(request)
+    #expect(validated.images.first == checked.images.first)
+    #expect(validated.images.last != checked.images.last)
+    #expect(request.prompt.contains("First failing stroke 1") && request.prompt.contains("Remove fragments"))
+    #expect(request.prompt.contains("Start (1.0, 1.0)") && request.prompt.contains("end (1.01, 1.0)"))
+    #expect(draft.canSave && draft.canSaveAndCompare && revised.estimate.meetsMinimums)
+    try await mount(StudioCodexAuthoringView(draft: draft, library: library,
+      generate: { _ in }, save: {}, close: {}, hide: {}, revise: {}, compare: {}).padding(20),
+      name: "StudioRevisionCandidate", labels: ["Timing assumptions", "Save Drawing", "Compare"],
+      size: CGSize(width: 640, height: 570))
+    let settings = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: revised.value.draft.provenance.settingsJSON)
+    #expect(settings.guideKind == .revision)
+    #expect(settings.guidePNG == validated.images.last.map { .hash($0) })
+    #expect(settings.correctionOf == nil)
+    await browser.saveCodex(draft, route: navigation).value
+    try #require(sketches.selected?.program.contentHash == revised.value.drawing.program.contentHash)
+    let ref = try #require(sketches.selected?.reference)
+    let verified = try await StudioCodexProof.resolve(in: library, drawing: ref)
+    #expect(verified.guideKind == .revision)
+    let revisit = try #require(browser.beginCodexAuthoring(route: route))
+    #expect(!revisit.canUsePrevious && revisit.guideKind == nil)
+    revisit.usePhoto = true
+    #expect(revisit.canUsePrevious && revisit.guideKind == nil)
+    await browser.stopCodexWork()
+    #expect(try await library.drawings().entries.count == 2)
+    let snapshot = try await library.freezeCorpus(includedAsOf: Date())
+    _ = try CorpusSnapshot.verify(directory: snapshot.directory, expected: snapshot.digest)
+  }
+
   @Test("Blank submission, exact compiler correction, retry, edit, exchange and pinned corpus replay")
   func blankCorrectionAndSave() async throws {
     let root = DrawingEditFixture.root()
@@ -66,6 +153,7 @@ struct StudioCodexWorkflowTests {
     let packet = try requestJSON(requests[1])
     #expect(packet["refusedStroke"] as? String == String(decoding: invalid, as: UTF8.self))
     #expect((packet["observations"] as? [[String: Any]])?.first?["code"] as? String == diagnosis.code)
+    #expect((packet["observations"] as? [[String: Any]])?.first?["strokeID"] == nil)
     #expect(packet["target"] == nil && packet["requestedHeightMM"] as? Double == 43)
 
     try await library.editFault(.beforeSQLCommit)

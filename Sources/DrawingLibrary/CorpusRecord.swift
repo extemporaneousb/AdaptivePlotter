@@ -416,6 +416,11 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
       let modelRevision = provenance.identity.modelRevision, case .sample(let sample) = provenance.attempt,
       sample == id else { throw CorpusError.invalid("Codex attempt identity or profile differs.") }
     let settings = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: provenance.settingsJSON)
+    guard (settings.guideKind == nil) == (settings.guidePNG == nil),
+      (settings.guideKind == nil) == (settings.guideGeometry == nil),
+      settings.guideKind != .flow || settings.preparedPNG != nil else {
+      throw CorpusError.invalid("Codex guide lacks its declared inputs.")
+    }
     if let corrected = settings.correctionOf {
       guard corrected != id, settings.refusedRaw != nil, settings.refusedDiagnostics != nil,
         parents == [corrected] || (parents.isEmpty && missing.contains { $0.fact == .lineage }) else {

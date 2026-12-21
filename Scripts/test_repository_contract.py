@@ -83,6 +83,10 @@ class RepositoryContractTests(unittest.TestCase):
             (CODEX_PROTOCOL, b'"allowProviderModelFallback": false', b'"allowProviderModelFallback": true'),
             (CODEX_PROTOCOL, b'"effort": effort.rawValue', b'"effort": "high"'),
             (CODEX_PROTOCOL, b'"shell_type":"disabled"', b'"shell_type":"unified_exec"'),
+            (CODEX_PROTOCOL, b"request.includesGuide ? (1...2)", b"request.includesGuide ? (1...3)"),
+            (CODEX_PROTOCOL, b"try validatePreparedPNG(image)", b"// missing image validation"),
+            (CODEX_PROTOCOL, b"imageBytes + image.count <= maximumTotalImageBytes", b"true"),
+            (CODEX_TRANSPORT, b"self.includesGuide = guidePNG != nil", b"self.includesGuide = true"),
             (CODEX_TRANSPORT, b"maximumPromptBytes = 384 * 1024", b"maximumPromptBytes = 385 * 1024"),
             (CODEX_TRANSPORT, b"prompt.utf8.count <= maximumPromptBytes", b"prompt.count <= maximumPromptBytes"),
         )

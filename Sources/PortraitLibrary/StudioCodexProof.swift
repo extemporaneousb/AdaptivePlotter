@@ -94,6 +94,7 @@ package struct StudioCodexProof: Codable, Sendable {
   package struct Verified: Sendable {
     package let drawing: Drawing
     package let attempt: UUID
+    package let guideKind: CodexStrokeProfile.Guide?
     package let context: StudioComparisonContext
     package let input: FrozenImageInputRecord
     package let raster: PortraitRaster
@@ -113,6 +114,7 @@ package struct StudioCodexProof: Codable, Sendable {
   private static let profile = CodexStrokeProfile.producer + "/" + CodexStrokeProfile.revision
   private static var invalid: DrawingExchangeError { .invalidProducer("Unverified Studio Codex comparison") }
   private let attempt: UUID
+  private let guideKind: CodexStrokeProfile.Guide?
   private let input: ImageInputRef
   private let context: StudioComparisonContext
   private let contextDigest: ExchangeDigest
@@ -134,6 +136,7 @@ package struct StudioCodexProof: Codable, Sendable {
       context.field == photo.field, settings.field == context.field, settings.style == context.style, settings.programID == program.id
     else { throw Self.invalid }
     self.attempt = attempt
+    self.guideKind = settings.guideKind
     self.input = reference
     self.context = context
     self.contextDigest = try context.digest
@@ -212,7 +215,7 @@ package struct StudioCodexProof: Codable, Sendable {
     try proof.context.validate(input: photo.frozen)
     guard photo.field == proof.context.field, .hash(photo.png) == proof.context.reference else { throw invalid }
     try Task.checkCancellation()
-    return .init(drawing: drawing, attempt: proof.attempt, context: proof.context,
+    return .init(drawing: drawing, attempt: proof.attempt, guideKind: proof.guideKind, context: proof.context,
       input: photo.frozen, raster: photo.raster, png: photo.png)
   }
 }

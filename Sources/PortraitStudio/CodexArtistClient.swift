@@ -14,7 +14,7 @@ actor CodexArtistClient: DrawingModelProvider, DrawingModelCatalog {
   private var discovered: (hash: String, models: [DrawingModelOption])?
   nonisolated let identity: CodexModelIdentity
   private static let managedIdentity = CodexModelIdentity(model: CodexArtistProtocol.defaultModel,
-    revision: "studio-stroke-existing-cli-1", effort: CodexArtistProtocol.defaultEffort)
+    revision: "studio-stroke-existing-cli-2", effort: CodexArtistProtocol.defaultEffort)
   private let route: Route
   private let responseTimeout: Duration
   private let report: @Sendable (String) -> Void

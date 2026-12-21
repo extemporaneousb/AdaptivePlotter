@@ -49,9 +49,11 @@ fi
 if [ -f "$approved_codex_client" ]; then
     # Standalone installer or bundled CLI. Both require verified paths,
     # OpenAI signatures, reviewed refresh behavior and live PID attestation.
-    reviewed_codex_sha256='7f50b4ded40606583463185a1e0992eda45ce17044d218140edc96fd6542c3c2'
-    reviewed_codex_protocol_sha256='de98eb4d08115348126a72ff33a6c7d1dd03edc73a50ac7660c464d6dc646865'
-    reviewed_codex_transport_sha256='4931b1d9ee2d744d0a18ce47fc4d913177d121d804ef0c277625c2d5a19b691c'
+    # Drawing profile 2 adds a declared guide PNG, subject to the same
+    # pixel validation, per-image cap and aggregate input budget as the crop.
+    reviewed_codex_sha256='44a12eb2420da904b174c11ce05675be33055f707c1f98df5294898ec7f5a228'
+    reviewed_codex_protocol_sha256='798fc457eb4fa617c3ba672ac9fd3817dfdaae8a9c105154442faa5d0b0e2148'
+    reviewed_codex_transport_sha256='3fe6c2512bfe89b9126718bd3991d1b46862b686e576a49a49e0aa8a920e4257'
     actual_codex_sha256=$(shasum -a 256 "$approved_codex_client" | awk '{print $1}')
     actual_codex_protocol_sha256=''
     if [ -f "$approved_codex_protocol" ]; then
@@ -74,6 +76,10 @@ if [ -f "$approved_codex_client" ]; then
         ! rg -Fq 'started["reasoningEffort"] as? String == effort.rawValue' "$approved_codex_protocol" ||
         ! rg -Fq 'deadline = min(now.advanced(by: silence), hardStop)' "$approved_codex_protocol" ||
         ! rg -Fq 'try CodexModelRequest.validatePrompt(request.prompt)' "$approved_codex_protocol" ||
+        ! rg -Fq 'request.includesGuide ? (1...2).contains(request.images.count) : request.images.count <= 1' "$approved_codex_protocol" ||
+        ! rg -Fq 'try validatePreparedPNG(image)' "$approved_codex_protocol" ||
+        ! rg -Fq 'imageBytes + image.count <= maximumTotalImageBytes' "$approved_codex_protocol" ||
+        ! rg -Fq 'self.includesGuide = guidePNG != nil' "$approved_codex_transport" ||
         ! rg -Fq 'public static let maximumPromptBytes = 384 * 1024' "$approved_codex_transport" ||
         ! rg -Fq 'let argv = [sandboxExecutable, "-p", profile, cliExecutable, "app-server", "--listen", "stdio://"]' "$approved_codex_client" ||
         ! rg -Fq 'posix_spawn(&spawned, argv[0], &actions, &attributes, arguments, environment)' "$approved_codex_client" ||

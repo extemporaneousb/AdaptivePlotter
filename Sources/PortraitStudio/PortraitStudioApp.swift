@@ -298,6 +298,13 @@ struct PortraitStudioAuthoringWindow: View {
       else { drawingWorkspace }
     }
     .disabled(!authoring.acceptsChanges || authoring.needsRecovery)
+    .onChange(of: browserModel.comparisonDrawing) { _, reference in
+      // An agent can finish while the Booth is open. Only a requested
+      // comparison of the newly selected revision needs the drawing browser.
+      if let reference, destination == .booth, route.wrappedValue.drawing == reference {
+        destinationBinding.wrappedValue = .drawing
+      }
+    }
     .sheet(isPresented: $showsCorpusReview) { StudioCorpusReview(model: corpusReview) }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       let needsRecoveryAction = authoring.needsRecovery

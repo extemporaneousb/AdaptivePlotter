@@ -54,15 +54,18 @@ public struct DrawingModelRequest: Sendable {
   public let purpose: Purpose
   public let prompt: String
   public let images: [Data]
+  public let includesGuide: Bool
 
   public let selection: DrawingModelIdentity?
   public let progress = DrawingModelProgress()
 
-  public init(purpose: Purpose, prompt: String, images: [Data] = [], selection: DrawingModelIdentity? = nil) {
+  public init(purpose: Purpose, prompt: String, images: [Data] = [], guidePNG: Data? = nil,
+    selection: DrawingModelIdentity? = nil) {
     self.selection = selection
     self.purpose = purpose
     self.prompt = prompt
-    self.images = images
+    self.includesGuide = guidePNG != nil
+    self.images = images + (guidePNG.map { [$0] } ?? [])
   }
 
   /// Check the final composed prompt, including any embedded JSON escaping.

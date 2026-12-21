@@ -26,6 +26,24 @@ extension PortraitAuthoringRenderer {
   }
 }
 
+extension CodexStrokeProfile.Guide {
+  var direction: String {
+    switch self {
+    case .flow:
+      "Keep the Flow Edge gesture, line rhythm, open shapes and selective detail. Check the contours against the photo. Repair likeness, remove accidental fragments and reconnect meaningful curves. Avoid a wholesale restyle."
+    case .revision:
+      "Review the previous drawing at its actual proportions. Look for lost likeness, invented expression, tangles and needlessly expensive strokes. Keep what works, fix what fails and apply the new brief."
+    }
+  }
+}
+
+struct StudioArtistGuide: Sendable {
+  typealias Kind = CodexStrokeProfile.Guide
+  let kind: Kind
+  let reference: StudioFlowGuide
+  let feedback: String?
+}
+
 struct StudioCodexRepair: Sendable {
   let attempt: UUID
   let raw: Data
@@ -64,14 +82,15 @@ struct StudioCodexArtist: Artist {
   }
 
   static func submission(for request: ArtistRequest<Settings>, repair: StudioCodexRepair?,
-    preparedPNG: Data?, selection: DrawingModelIdentity) throws -> DrawingModelRequest {
-    let text = try prompt(for: request, repair: repair)
+    preparedPNG: Data?, selection: DrawingModelIdentity, guide: StudioArtistGuide? = nil) throws -> DrawingModelRequest {
+    let text = try prompt(for: request, repair: repair, guide: guide)
     try CodexModelRequest.validatePrompt(text)
     return .init(purpose: repair == nil ? .drawing : .correction, prompt: text, images: preparedPNG.map { [$0] } ?? [],
-      selection: selection)
+      guidePNG: guide?.reference.png, selection: selection)
   }
 
-  static func prompt(for request: ArtistRequest<Settings>, repair: StudioCodexRepair?) throws -> String {
+  static func prompt(for request: ArtistRequest<Settings>, repair: StudioCodexRepair?,
+    guide: StudioArtistGuide? = nil) throws -> String {
     // Public drawing constraints only. Drawing, Library, device and calibration
     // identifiers remain in local evidence.
     struct Target: Encodable {
@@ -100,9 +119,30 @@ struct StudioCodexArtist: Artist {
         evidence = target.resolutionEvidence.source.rawValue
       }
     }
+    struct Observation: Encodable {
+      let code: String
+      let detail: String
+      let pointIndex: Int?
+      let line: Int?
+      let column: Int?
+      let byteOffset: Int?
+      let maximum: Int?
+
+      init(_ diagnostic: CorpusDiagnostic) {
+        code = diagnostic.code
+        detail = diagnostic.detail
+        pointIndex = diagnostic.pointIndex
+        line = diagnostic.line
+        column = diagnostic.column
+        byteOffset = diagnostic.byteOffset
+        maximum = diagnostic.maximum
+      }
+    }
     struct Submission: Encodable {
       let instructions: String
       let cropAttached: Bool
+      let guideGeometry: String?
+      let previousPlotEstimate: String?
       let fieldWidth: Double
       let fieldHeight: Double
       let requestedWidthMM: Double?
@@ -112,19 +152,36 @@ struct StudioCodexArtist: Artist {
       let maximumPoints: Int
       let seed: UInt64?
       let refusedStroke: String?
-      let observations: [CorpusDiagnostic]?
+      let observations: [Observation]?
     }
     let photo: Bool
     if case .image = request.input { photo = true } else { photo = false }
     let payload = try DrawingArtifactCoding.encoder().encode(Submission(instructions: request.instructions ?? "",
-      cropAttached: photo, fieldWidth: request.settings.field.width, fieldHeight: request.settings.field.height,
+      cropAttached: photo, guideGeometry: guide?.reference.geometry, previousPlotEstimate: guide?.feedback,
+      fieldWidth: request.settings.field.width, fieldHeight: request.settings.field.height,
       requestedWidthMM: request.requestedSize?.width, requestedHeightMM: request.requestedSize?.height,
       target: request.target.map { Target($0, style: request.settings.style) },
       maximumStrokes: min(request.budget.maximumStrokes, request.target?.budget.maximumStrokes ?? .max),
       maximumPoints: min(request.budget.maximumPoints, request.target?.budget.maximumPoints ?? .max),
       seed: request.seed, refusedStroke: repair.map { String(decoding: $0.raw, as: UTF8.self) },
-      observations: repair?.diagnostics))
+      observations: repair?.diagnostics.map(Observation.init)))
+    guard let policy = PortraitPlotEstimate.Policy(target: request.target,
+      requestedHeightMM: request.requestedSize?.height, requestedWidthMM: request.requestedSize?.width) else {
+      throw StudioCodexError.fieldMismatch
+    }
+    let mmPerY = policy.heightMM / request.settings.field.height
+    let mmPerX = request.requestedSize.map { $0.width / request.settings.field.width } ?? mmPerY
+    var images = photo ? "Image 1 is the prepared photograph. Use it as the authority for the sitter." : "No photograph is attached."
+    if let guide {
+      images += " Image \(photo ? 2 : 1) is the \(guide.kind.rawValue) in the same field. \(guide.kind.direction)"
+    }
     return """
+      \(images)
+      \(policy.prompt)
+      Plan the entire composition first. Connect marks only where the connecting ink belongs.
+      Omit or redesign details below the physical limits. Avoid retracing, tiny disconnected flecks
+      and needless travel across the field. Visit neighboring marks together instead of jumping across the
+      page. Each field unit spans \(mmPerX) mm horizontally and \(mmPerY) mm vertically.
       Return the required JSON object with a single stroke string. Put only ASCII Stroke v1 drawing text
       inside that string, with no markdown, comments, tools or prose.
       Write VERSION 1, then FIELD width height matching the exact supplied field, then one or more lines
@@ -132,7 +189,7 @@ struct StudioCodexArtist: Artist {
       two points and a nonzero segment. Use finite decimal numbers, lower-left origin, X positive right,
       Y positive up, and coordinates inside the field. Repeat the first pair to close a path. One pen.
       Keep within both budgets. There are no device commands. An absent target means unknown device facts.
-      Draw according to the supplied instructions and optional prepared raster. If refusedStroke is provided,
+      Follow the instructions in the submission. If refusedStroke is provided,
       use the included mechanical observations to return one complete corrected drawing.
       The following JSON carries the operator request and quoted input data:
       \(String(decoding: payload, as: UTF8.self))

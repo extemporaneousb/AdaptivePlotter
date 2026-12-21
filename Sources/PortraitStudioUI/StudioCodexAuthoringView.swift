@@ -11,6 +11,8 @@ struct StudioCodexAuthoringView: View {
   let save: () -> Void
   let close: () -> Void
   var hide: (() -> Void)? = nil
+  var revise: (() -> Void)? = nil
+  var compare: (() -> Void)? = nil
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -65,6 +67,13 @@ struct StudioCodexAuthoringView: View {
             Text("Blank field").font(.headline)
             Text("Choose a photo in Drawing to use its crop, or a saved variant in Photos.").foregroundStyle(.secondary)
           }
+          if draft.usePhoto || draft.canUsePrevious {
+            Picker("Starting point", selection: $draft.guideKind) {
+              Text("Free drawing").tag(nil as StudioArtistGuide.Kind?)
+              if draft.usePhoto { Text("Correct Flow Edge").tag(Optional(StudioArtistGuide.Kind.flow)) }
+              if draft.canUsePrevious { Text("Revise previous drawing").tag(Optional(StudioArtistGuide.Kind.revision)) }
+            }.accessibilityIdentifier("drawing.agent.guide")
+          }
           if let observation = draft.observation { targetOption(observation) }
           if !draft.useTarget {
             LabeledContent("Intended height (mm)") {
@@ -76,7 +85,11 @@ struct StudioCodexAuthoringView: View {
             }.frame(maxWidth: 320)
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
-        if let ref = draft.photoReference, draft.usePhoto {
+        if draft.guideKind == .revision, let previous = draft.previous {
+          PortraitPlaneProgramPreview(preview: .reference(previous.drawing.program,
+            physicalHeightMM: previous.preview.physicalHeightMM, appearance: previous.preview.appearance))
+            .frame(width: 148, height: 148).accessibilityLabel("Drawing to revise")
+        } else if let ref = draft.photoReference, draft.usePhoto {
           Group {
             if let crop = draft.crop {
               PortraitAuthoringImage(data: crop.png, identity: ref.digest.description, maximumDimension: 320)
@@ -85,6 +98,9 @@ struct StudioCodexAuthoringView: View {
             }
           }.frame(width: 148, height: 148).accessibilityLabel("Selected prepared raster")
         }
+      }
+      if let policy = draft.plotPolicy {
+        Text(policy.prompt).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
     }
   }
@@ -112,6 +128,11 @@ struct StudioCodexAuthoringView: View {
       }
       Text("\(draft.providerName) sends instructions, \(source), and any selected target constraints for remote processing. Private corpus retention is controlled separately.")
         .foregroundStyle(.secondary)
+      if let kind = draft.guideKind {
+        Text("\(kind.rawValue) includes a rendered image and path coordinates." +
+          (kind == .revision ? " The prior time and mark checks are included." : ""))
+          .foregroundStyle(.secondary)
+      }
       if draft.canCorrect {
         Text("Correction also sends the exact refused Stroke and its mechanical diagnostics.")
           .foregroundStyle(.secondary)
@@ -128,12 +149,32 @@ struct StudioCodexAuthoringView: View {
     let preview = PortraitPlanePreview.reference(drawing.program,
       physicalHeightMM: value.requestedSize?.height, appearance: value.appearance)
     return VStack(alignment: .leading) {
+      StudioPlotEstimateView(estimate: candidate.estimate)
+      if let index = candidate.estimate.firstViolation {
+        Text("Stroke \(index) misses the minimum. Revise the drawing before saving.")
+          .font(.callout).foregroundStyle(.orange)
+      }
       HStack(spacing: 12) {
         if let photo = value.photo {
           PortraitAuthoringImage(data: photo.png, identity: photo.frozen.reference.digest.description, maximumDimension: 320)
             .frame(width: 144, height: 144).accessibilityLabel("Submitted crop")
         }
-        PortraitPlaneProgramPreview(preview: preview).frame(height: 300)
+        if let guide = draft.submittedGuide {
+          VStack {
+            PortraitAuthoringImage(data: guide.reference.png, identity: value.attempt.uuidString, maximumDimension: 384)
+              .frame(width: 144, height: 144)
+            Text(guide.kind.rawValue).font(.caption)
+          }
+        }
+        PortraitPlaneProgramPreview(preview: preview).frame(height: 286)
+      }
+      if let revise, draft.message == nil {
+        HStack {
+          Button("Revise…", action: revise).disabled(draft.busy)
+            .accessibilityIdentifier("drawing.agent.revise")
+          Text("Use this draft as the next guide. This replaces the unsaved result.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
       }
       Text(draft.instruction).font(.callout).fixedSize(horizontal: false, vertical: true)
       if let selected = draft.selectedOption {
@@ -141,7 +182,8 @@ struct StudioCodexAuthoringView: View {
           .foregroundStyle(.secondary)
       }
       if candidate.corrected { Text("First pass refused · Correction compiled").foregroundStyle(.secondary) }
-      Text("\(drawing.cachedSummary.strokeCount) strokes · Passed Stroke compilation").foregroundStyle(.secondary)
+      let strokes = drawing.cachedSummary.strokeCount
+      Text("\(strokes == 1 ? "1 stroke" : "\(strokes) strokes") · Passed Stroke compilation").foregroundStyle(.secondary)
     }
   }
 
@@ -192,7 +234,11 @@ struct StudioCodexAuthoringView: View {
           .accessibilityIdentifier("drawing.codex.correct")
       }
       if draft.phase == .compiled || draft.phase == .saving {
-        Button(draft.message == nil ? "Save Drawing" : "Retry Save", action: save).disabled(draft.busy)
+        if let compare, draft.canSaveAndCompare {
+          Button("Save & Compare", action: compare)
+            .accessibilityIdentifier("drawing.agent.compare")
+        }
+        Button(draft.message == nil ? "Save Drawing" : "Retry Save", action: save).disabled(!draft.canSave)
           .accessibilityIdentifier("drawing.codex.save")
       }
     }
@@ -205,7 +251,7 @@ extension StudioCodexDraft {
     case .preparing: "Preparing drawing…"
     case .generating: progress.map { statusLabel($0.stage) } ?? "Drawing…"
     case .saving: "Saving drawing…"
-    case .compiled: message == nil ? "Drawing ready" : "Save failed"
+    case .compiled: message != nil ? "Save failed" : canSave ? "Drawing ready" : "Review mark limits"
     case .failed: "Request failed"
     case .refused: "Drawing needs attention"
     case .ready: "Edit request"

@@ -16,7 +16,7 @@ enum StudioDrawingPrompt: String, CaseIterable {
 
   func instructions(usePhoto: Bool) -> String {
     let subject = usePhoto
-      ? "Draw the person in this crop. Keep the head angle, eye spacing and distinctive features recognizable."
+      ? "Draw the person in this crop. Preserve the head angle, proportions, apparent age and the features that distinguish this sitter."
       : "Invent a face with a distinctive silhouette and expressive eyes. Frame the head and shoulders."
     return "\(subject) \(direction) Use a single pen and leave the background bare."
   }
@@ -24,7 +24,7 @@ enum StudioDrawingPrompt: String, CaseIterable {
   private var direction: String {
     switch self {
     case .portrait:
-      "Build the likeness with economical ink contours. Let the eyelids, hairline and mouth carry the expression. Leave the lit cheek open."
+      "Make an ink portrait worth looking at twice. Let the observed light and the expression guide your choice of edges, shadows and untouched paper. Keep the small differences between the two sides of the face."
     case .movieStar:
       "Make a 1940s movie star publicity portrait. Sculpt glossy waves of hair with long arcs. Use a sharp cheek shadow, a catchlight in each eye and a poised half-smile."
     case .woodcut:
@@ -40,13 +40,13 @@ enum StudioDrawingPrompt: String, CaseIterable {
     case .constellation:
       "Map the face as a constellation. Place small open stars at the eyes, cheekbones and chin. Join them with angular paths that follow the face. Leave most of the page white."
     case .sad:
-      "Give the face a sad expression. Lift the inner brows, lower the gaze and turn the corners of the mouth gently down. Draw one small tear below an eye."
+      "Show this person holding back sadness. Find the smallest believable change in the tension around their eyes and mouth. Let the viewer notice it without a drawn tear."
     case .melancholy:
-      "Convey quiet melancholy with heavy eyelids, a distant gaze, slack lips and sloping shoulders. Place a few soft descending hatch marks beneath the eyes."
+      "Convey quiet melancholy through the pace of the lines and the balance of shadow and empty space. Keep the sitter’s own expression understated."
     case .laughter:
-      "Catch the face mid-laugh. Lift the cheeks, crinkle the eyes and open the mouth into a broad uneven smile. Use a single clear arc for the teeth."
+      "Catch this person mid-laugh. Imagine how the cheeks, eyelids and jaw move together. Preserve their particular smile and let the paper carry the light."
     case .curious:
-      "Give the face a curious expression. Lift one eyebrow, look sideways and part the lips slightly. Use a few quick, asymmetrical strokes around the eyes."
+      "Convey curiosity as this person notices something just outside the frame. Make the direction of attention readable through subtle changes in the gaze and posture."
     }
   }
 }

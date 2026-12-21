@@ -35,6 +35,7 @@ final class StudioCodexDraft {
     let intent: DrawingLibraryRetentionIntent
     let lineageUnavailable: String?
     let corrected: Bool
+    let estimate: PortraitPlotEstimate
   }
 
   private(set) var photoReference: ImageInputRef?
@@ -69,10 +70,33 @@ final class StudioCodexDraft {
   }
 
   var usePhoto = false {
-    didSet { if oldValue != usePhoto { approval = false } }
+    didSet {
+      if oldValue != usePhoto {
+        guideKind = nil
+        approval = false
+      }
+    }
   }
-  var useTarget = false
-  var requestedHeight = ""
+  var useTarget = false { didSet { if oldValue != useTarget { approval = false } } }
+  var requestedHeight = "" { didSet { if oldValue != requestedHeight { approval = false } } }
+  var guideKind: StudioArtistGuide.Kind? {
+    didSet { if oldValue != guideKind { approval = false } }
+  }
+  private(set) var submittedGuide: StudioArtistGuide?
+  struct Reference: Sendable {
+    let drawing: Drawing
+    let preview: CorpusPreviewRecipe
+    let target: DrawingTarget?
+  }
+  private(set) var previous: Reference?
+  var canUsePrevious: Bool {
+    guard let previous else { return false }
+    if usePhoto, let photoReference { return previous.drawing.input == .present(photoReference) }
+    return !usePhoto && previous.drawing.input == .none
+  }
+  var plotPolicy: PortraitPlotEstimate.Policy? {
+    .init(target: useTarget ? observation?.target : nil, requestedHeightMM: useTarget ? nil : Double(requestedHeight))
+  }
   var approval = false
   private(set) var phase: Phase = .ready
   private(set) var message: String?
@@ -90,17 +114,22 @@ final class StudioCodexDraft {
     let instructions: String
     let height: Double?
     let usePhoto: Bool
+    let guideKind: StudioArtistGuide.Kind?
     let observation: DrawingDestinationAuthoringTarget?
     let consent: CorpusAdmission
   }
 
   init(photoReference: ImageInputRef?, photoOwner: PhotoRef?, observation: DrawingDestinationAuthoringTarget?,
-    model: DrawingModelIdentity, catalog: (any DrawingModelCatalog)? = nil) {
+    model: DrawingModelIdentity, catalog: (any DrawingModelCatalog)? = nil, savedDrawing: Drawing? = nil) {
     self.catalog = catalog
     self.photoReference = photoReference
     self.photoOwner = photoOwner
     self.observation = observation
     self.model = model
+    if let drawing = savedDrawing, drawing.capabilities.supported.contains(.preview),
+      let photoReference, drawing.input == .present(photoReference) {
+      previous = Reference(drawing: drawing, preview: CorpusPreviewRecipe(drawing), target: nil)
+    }
   }
 
   struct Preference: Codable {
@@ -184,6 +213,7 @@ final class StudioCodexDraft {
   func editFailedRequest() {
     guard canEditFailedRequest else { return }
     admitted = nil
+    submittedGuide = nil
     approval = false
     message = nil
     phase = .ready
@@ -196,6 +226,7 @@ final class StudioCodexDraft {
     return phase == .ready && modelReady && approval && bytes > 0 && bytes <= 4_096 && (useTarget || validHeight)
       && !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && (!usePhoto || photoReference != nil) && (!useTarget || observation != nil)
+      && (guideKind != .flow || usePhoto) && (guideKind != .revision || canUsePrevious) && plotPolicy != nil
   }
 
   func run(correcting: Bool, transport: any DrawingModelProvider, library: DrawingLibrary,
@@ -211,7 +242,7 @@ final class StudioCodexDraft {
       guard canGenerate else { return nil }
       repair = nil
       change = .init(model: model, instructions: instruction, height: useTarget ? nil : Double(requestedHeight), usePhoto: usePhoto,
-        observation: useTarget ? observation : nil, consent: library.corpusAdmissionSnapshot())
+        guideKind: guideKind, observation: useTarget ? observation : nil, consent: library.corpusAdmissionSnapshot())
       admitted = change
     }
     approval = false
@@ -251,6 +282,28 @@ final class StudioCodexDraft {
           context = try StudioComparisonContext(input: photo.frozen, field: field, style: style, requestedSize: requestedSize)
           guard context?.reference == .hash(photo.png) else { throw StudioCodexError.cropPixels }
         } else { context = nil }
+        let guide: StudioArtistGuide?
+        if correcting {
+          guide = submittedGuide
+        } else {
+          switch change.guideKind {
+          case .flow:
+            guard let photo else { throw StudioCodexError.cropUnavailable }
+            let reference = try await StudioFlowGuide.make(photo: photo, style: style,
+              requestedSize: requestedSize, target: target, budget: context?.budget ?? StudioComparisonContext.limits)
+            guide = .init(kind: .flow, reference: reference, feedback: nil)
+          case .revision:
+            guard let previous, previous.drawing.program.fieldExtent == field,
+              previous.drawing.input == (photo.map { .present($0.frozen.reference) } ?? .none) else {
+              throw StudioCodexError.fieldMismatch
+            }
+            guide = try await Self.revisionGuide(previous)
+          case nil:
+            guide = nil
+          }
+          guard current() else { throw CancellationError() }
+          submittedGuide = guide
+        }
         let request = ArtistRequest(input: photo.map { .image($0.input) } ?? .blank,
           requestedSize: requestedSize, target: target, instructions: change.instructions,
           settings: CodexStrokeProfile.Settings(programID: ProgramID(), field: field, style: style,
@@ -258,7 +311,9 @@ final class StudioCodexDraft {
             refusedRaw: repair.map { .hash($0.raw) },
             refusedDiagnostics: try repair.map { .hash(try DrawingArtifactCoding.encoder().encode($0.diagnostics)) },
             preparedPNG: photo.map { .hash($0.png) }, targetObservation: try change.observation?.evidenceDigest(),
-            reasoningEffort: model.effort?.rawValue),
+            reasoningEffort: model.effort?.rawValue, guideKind: guide?.kind,
+            guidePNG: guide.map { .hash($0.reference.png) },
+            guideGeometry: guide.map { .hash(Data($0.reference.geometry.utf8)) }),
           identity: .init(artist: StudioArtists.codex.descriptor.id, revision: StudioArtists.codex.descriptor.revision,
             modelRevision: model.model + "/" + model.revision),
           attempt: .sample(attempt), budget: context?.budget ?? StudioComparisonContext.limits, capture: capture?.sink)
@@ -272,7 +327,8 @@ final class StudioCodexDraft {
           await capture.sink.record(.artifact(.targetObservation, bytes))
         }
         guard current() else { throw CancellationError() }
-        let remote = try StudioCodexArtist.submission(for: request, repair: repair, preparedPNG: photo?.png, selection: model)
+        let remote = try StudioCodexArtist.submission(for: request, repair: repair, preparedPNG: photo?.png,
+          selection: model, guide: guide)
         progress = remote.progress
         phase = .generating
         let result = try await StudioArtists.codex.make().draw(StudioCodexArtist(transport: transport, remote: remote,
@@ -294,8 +350,12 @@ final class StudioCodexDraft {
           parent: .none, producer: receipt, units: DrawingUnits(intendedPhysicalFieldMM: dimensions))
         let draft = try StudioArtistDraft(drawing: drawing, artifacts: photo, provenance: result.provenance,
           pendingInput: crop == nil ? nil : photo?.frozen, use: result.use)
+        guard let estimate = PortraitPlotEstimate(drawing: drawing, target: target) else {
+          throw StudioCodexError.fieldMismatch
+        }
         candidate = .init(value: .init(attempt: attempt, draft: draft, style: style),
-          capture: capture, proof: proof, parents: parents, intent: .init(), lineageUnavailable: lineageUnavailable, corrected: correcting)
+          capture: capture, proof: proof, parents: parents, intent: .init(), lineageUnavailable: lineageUnavailable, corrected: correcting,
+          estimate: estimate)
         refusal = nil
         phase = .compiled
       } catch let failure as ArtistInvocationFailure {
@@ -325,7 +385,7 @@ final class StudioCodexDraft {
     if !usedCorrection, let raw, String(data: raw, encoding: .utf8) != nil {
       let repair = StudioCodexRepair(attempt: attempt, raw: raw, diagnostics: diagnostics)
       do {
-        try CodexModelRequest.validatePrompt(StudioCodexArtist.prompt(for: request, repair: repair))
+        try CodexModelRequest.validatePrompt(StudioCodexArtist.prompt(for: request, repair: repair, guide: submittedGuide))
         refusal = repair
       } catch {
         message = "The exact refused Stroke and diagnostics exceed the correction submission limit."
@@ -343,8 +403,43 @@ final class StudioCodexDraft {
     message = error.localizedDescription
   }
 
+  private nonisolated static func revisionGuide(_ candidate: Reference) async throws -> StudioArtistGuide {
+    let drawing = candidate.drawing
+    let estimate = PortraitPlotEstimate(drawing: drawing, target: candidate.target)
+    let feedback = estimate.map { value in
+      // A short failing path may be absent from the longest-path sample.
+      let location = value.firstViolation.map { index in
+        let path = drawing.program.strokes[index - 1].path
+        let points = path.points
+        let start = points[0], middle = points[points.count / 2], end = points[points.count - 1]
+        return " First failing stroke \(index). Start (\(start.x), \(start.y)), middle (\(middle.x), \(middle.y)), end (\(end.x), \(end.y))."
+      } ?? ""
+      return "\(value.summary). \(value.details)\(location)"
+    }
+    return try .init(kind: .revision, reference: StudioFlowGuide.make(drawing: drawing, preview: candidate.preview),
+      feedback: feedback)
+  }
+
+  // A visual revision is a new approved submission. The browser settles the
+  // abandoned attempt before discarding any staged retention preparation.
+  func beginRevision() -> Candidate? {
+    guard phase == .compiled, let candidate, message == nil else { return nil }
+    previous = Reference(drawing: candidate.value.drawing, preview: candidate.value.preview, target: candidate.value.target)
+    self.candidate = nil
+    submittedGuide = nil
+    retainedRefusal = nil
+    admitted = nil
+    usedCorrection = false
+    guideKind = .revision
+    approval = false
+    phase = .ready
+    return candidate
+  }
+
+  var canSave: Bool { phase == .compiled && candidate?.estimate.meetsMinimums == true }
+
   func beginSave() -> Candidate? {
-    guard phase == .compiled, let candidate else { return nil }
+    guard canSave, let candidate else { return nil }
     phase = .saving
     message = nil
     return candidate

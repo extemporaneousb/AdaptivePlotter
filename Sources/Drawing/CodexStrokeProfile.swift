@@ -7,6 +7,11 @@ package enum CodexStrokeProfile {
   package static let revision = "1"
   package static let source = try! DrawingSourceProvenance(kind: producer, sourceIdentifier: "portrait-studio-codex-v1")
 
+  package enum Guide: String, Codable, Sendable {
+    case flow = "Flow Edge"
+    case revision = "Previous drawing"
+  }
+
   package struct Settings: Codable, Sendable {
     package let programID: ProgramID
     package let field: Size2<FieldSpace>
@@ -17,10 +22,14 @@ package enum CodexStrokeProfile {
     package let preparedPNG: ExchangeDigest?
     package let targetObservation: ExchangeDigest?
     package let reasoningEffort: String?
+    package let guideKind: Guide?
+    package let guidePNG: ExchangeDigest?
+    package let guideGeometry: ExchangeDigest?
 
     package init(programID: ProgramID, field: Size2<FieldSpace>, style: StrokeStyle,
       correctionOf: UUID?, refusedRaw: ExchangeDigest?, refusedDiagnostics: ExchangeDigest?,
-      preparedPNG: ExchangeDigest?, targetObservation: ExchangeDigest?, reasoningEffort: String? = nil) {
+      preparedPNG: ExchangeDigest?, targetObservation: ExchangeDigest?, reasoningEffort: String? = nil,
+      guideKind: Guide? = nil, guidePNG: ExchangeDigest? = nil, guideGeometry: ExchangeDigest? = nil) {
       self.programID = programID
       self.field = field
       self.style = style
@@ -30,6 +39,9 @@ package enum CodexStrokeProfile {
       self.preparedPNG = preparedPNG
       self.targetObservation = targetObservation
       self.reasoningEffort = reasoningEffort
+      self.guideKind = guideKind
+      self.guidePNG = guidePNG
+      self.guideGeometry = guideGeometry
     }
 
     package func parse(_ bytes: Data) throws -> StrokeDocument {

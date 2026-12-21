@@ -8,6 +8,15 @@ import PortraitCore
 import PortraitLibrary
 import SwiftUI
 
+extension StudioCodexDraft {
+  /// Only photo-based drafts carrying a comparison approval can replay after
+  /// saving. The Library verifies that approval against the retained revision.
+  var canSaveAndCompare: Bool {
+    guard canSave, let candidate, candidate.proof != nil else { return false }
+    return StudioCodexProof.hasApprovalDigest(candidate.value.drawing)
+  }
+}
+
 @MainActor @Observable
 final class StudioComparisonSession {
   enum Source: Sendable {
@@ -135,7 +144,7 @@ final class StudioComparisonSession {
     guard !Task.isCancelled, !saving, answer == nil, retry == nil || retry == vote,
       let pair = display?.pair, !pair.presentation.aliases, pair.presentation.purpose == .ordinary,
       let exposure, exposure.id == ticket, exposure.epoch == epoch,
-      [.preferFirst, .preferSecond, .skip, .clear].contains(vote), vote != .clear || previous != nil else { return }
+      [.preferFirst, .preferSecond, .neither, .skip, .clear].contains(vote), vote != .clear || previous != nil else { return }
     let expected = epoch, predecessor = vote == .skip ? nil : previous?.id, id = decisionID
     saving = true
     retry = vote
@@ -310,21 +319,27 @@ struct StudioComparisonView: View {
         }
         if let ticket = session.exposure?.id {
           if !display.pair.presentation.aliases {
-            HStack {
+            VStack(alignment: .leading, spacing: 8) {
               if let answer = session.answer {
-                Text(answer == .skip ? "Skipped. Previous choices are unchanged." :
-                  answer == .clear ? "Choice cleared." : "Saved choice \(answer == .preferFirst ? "A" : "B").")
+                Text(Self.feedback(answer))
               } else if let retry = session.retry {
                 if session.saving { ProgressView().controlSize(.small) }
                 else { choice("Retry same response", retry, ticket) }
               } else {
                 if let previous = session.previous {
-                  Text("Previous choice \(previous.vote == .preferFirst ? "A" : "B")").foregroundStyle(.secondary)
-                  choice("Clear", .clear, ticket)
+                  HStack {
+                    Text(Self.feedback(previous.vote, previous: true)).foregroundStyle(.secondary)
+                    choice("Clear", .clear, ticket)
+                  }
                 }
-                choice("Prefer A", .preferFirst, ticket)
-                choice("Prefer B", .preferSecond, ticket)
-                choice("Skip", .skip, ticket)
+                HStack {
+                  choice("Prefer A", .preferFirst, ticket)
+                  choice("Prefer B", .preferSecond, ticket)
+                  choice("Reject both", .neither, ticket)
+                    .help("Record that neither drawing is acceptable. Neither drawing wins.")
+                  choice("Skip", .skip, ticket)
+                    .help("Leave any earlier answer unchanged.")
+                }
               }
             }.disabled(session.saving)
           }
@@ -347,6 +362,18 @@ struct StudioComparisonView: View {
     .interactiveDismissDisabled(session.saving)
     .task { await session.prepare(in: library, source: source) }
     .onDisappear { session.dismiss() }
+  }
+
+  static func feedback(_ vote: PopulationVote, previous: Bool = false) -> String {
+    switch vote {
+    case .preferFirst: previous ? "Previous choice A" : "Saved choice A."
+    case .preferSecond: previous ? "Previous choice B" : "Saved choice B."
+    case .neither: previous ? "Previously rejected both drawings." : "Rejected both drawings."
+    case .both: previous ? "Previously accepted both drawings." : "Accepted both drawings."
+    case .clear: "Choice cleared."
+    case .skip: "Skipped. Previous choices are unchanged."
+    case .parent, .reject, .save: "No comparison choice."
+    }
   }
 
   private func choice(_ title: String, _ vote: PopulationVote, _ ticket: UUID) -> some View {
