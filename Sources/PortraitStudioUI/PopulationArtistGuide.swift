@@ -96,6 +96,7 @@ struct PopulationArtistGuide: View {
               .font(.callout).foregroundStyle(.secondary)
           }
           Text(artist.method).fixedSize(horizontal: false, vertical: true)
+          if let preview { Text(preview.referenceLabel).font(.caption).foregroundStyle(.secondary) }
           Group {
             if let preview, preview.record.search.selectedArtist == artist {
               examples(preview)
@@ -187,7 +188,7 @@ struct PopulationArtistGuide: View {
           let picked = selection == member.id
           Button { selection = member.id } label: {
             VStack(spacing: 6) {
-              StudioPopulationCanvas(geometry: sheet.geometry(for: member), field: sheet.field)
+              StudioPopulationCanvas(artwork: sheet.artwork(for: member))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay {
                   RoundedRectangle(cornerRadius: 8)

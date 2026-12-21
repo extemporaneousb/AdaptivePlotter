@@ -13,7 +13,7 @@ package struct PortraitPlotEstimate: Sendable {
     package let minimumSpanMM: Double
     package let minimumXSpanMM: Double
     package let minimumYSpanMM: Double
-    /// Guidance for distinct parallel lines. Inter-stroke clearance is not tested here.
+    /// Required spacing for distinct overlapping near-parallel runs.
     package let minimumSpacingMM: Double
     package let feedMMPerMinute: Double
     package let settleSeconds: Double
@@ -93,8 +93,8 @@ package struct PortraitPlotEstimate: Sendable {
       """
       At \(scaleText) and \(penText), each complete pen-down stroke must be at least \
       \(plotNumber(minimumLengthMM)) mm long and span at least \(spanText). Measure the full path, \
-      including turns. Sample intervals may be shorter. Aim for \(plotNumber(minimumSpacingMM)) mm \
-      or more between the centerlines of distinct parallel lines. Prefer economical continuous marks \
+      including turns. Sample intervals may be shorter. Keep \(plotNumber(minimumSpacingMM)) mm \
+      or more between the centerlines of distinct parallel lines. Avoid retracing lines. Prefer economical continuous marks \
       and short pen-up travel. Budget \(plotNumber(feedMMPerMinute)) mm/min for both moves and \
       \(plotNumber(settleSeconds)) s for each lowering and each lift.
       """
@@ -111,12 +111,14 @@ package struct PortraitPlotEstimate: Sendable {
   package let unresolvedStrokeCount: Int
   /// One-based position in the compiled drawing order.
   package let firstViolation: Int?
-  package var meetsMinimums: Bool { firstViolation == nil }
+  package let clearanceFailure: String?
+  package var meetsMinimums: Bool { firstViolation == nil && clearanceFailure == nil }
 
   package init?(drawing: Drawing, target: DrawingTarget? = nil) {
     let size = drawing.units.intendedPhysicalFieldMM
     guard let policy = Policy(target: target, requestedHeightMM: size?.height,
-      requestedWidthMM: size?.width, penWidthMM: drawing.units.nominalPenWidthMM) else { return nil }
+      requestedWidthMM: size?.width, penWidthMM: drawing.units.nominalPenWidthMM
+        ?? (drawing.usesComparisonPreview ? drawing.program.strokes.first?.style.nominalLineWidth : nil)) else { return nil }
     self.init(program: drawing.program, policy: policy)
   }
 
@@ -177,6 +179,23 @@ package struct PortraitPlotEstimate: Sendable {
     penLifts = program.strokes.count
     shortStrokeCount = short
     unresolvedStrokeCount = unresolved
+    if first == nil {
+      do {
+        try DrawingMaterialFeasibility.admit(strokes: program.strokes.count,
+          span: hypot(field.width * sx, field.height * sy), width: policy.penWidthMM,
+          length: policy.minimumLengthMM, spacing: policy.minimumSpacingMM) { i in
+            program.strokes[i].path.points.map { CGPoint(x: $0.x * sx, y: $0.y * sy) }
+          }
+        clearanceFailure = nil
+      } catch DrawingMaterialFeasibility.Refusal.shortStroke(let index) {
+        first = index
+        clearanceFailure = nil
+      } catch DrawingMaterialFeasibility.Refusal.crowded {
+        clearanceFailure = "Retraced lines, insufficient spacing or overlapping end caps at this scale."
+      } catch {
+        clearanceFailure = "Could not verify clearance within the analysis limits."
+      }
+    } else { clearanceFailure = nil }
     firstViolation = first
   }
 
@@ -199,7 +218,7 @@ package struct PortraitPlotEstimate: Sendable {
     acceleration and command overhead.
     \(policy.penText). Minimum stroke length \(plotNumber(policy.minimumLengthMM)) mm (\(shortStrokeCount) too short). \
     Minimum span \(policy.spanText) (\(unresolvedStrokeCount) too small). \(policy.stepText) \
-    Clearance and machine admission unchecked.
+    \(clearanceFailure ?? (firstViolation == nil ? "Reference clearance checked." : "Clearance unchecked.")) Machine admission unchecked.
     """
   }
 }

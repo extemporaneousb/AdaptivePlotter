@@ -69,7 +69,7 @@ package enum PopulationGeometry {
           cuts.append(interval)
           return false
         }
-        if try index.visitConflicts(with: segment, work: &work, cutRetrace)
+        if try index.visitConflicts(with: segment, work: &work, capDiameter: width, cutRetrace)
           || local.visitConflicts(with: segment, work: &work, cutRetrace) {
           try flush()
           continue
@@ -94,7 +94,7 @@ package enum PopulationGeometry {
           // Prove the exact emitted piece again against the surviving geometry.
           let clipped = try proposal(from: start, to: end, willFlush: lastInPath || b < 1)
           guard clipped.geometry.length >= metric.micro,
-            try !index.visitConflicts(with: clipped, work: &work, { _, _ in true }),
+            try !index.visitConflicts(with: clipped, work: &work, capDiameter: width, { _, _ in true }),
             try !local.visitConflicts(with: clipped, work: &work, { _, _ in true })
           else { try flush(); continue }
           try keep(clipped, from: start, to: end)
@@ -143,7 +143,7 @@ package enum PopulationGeometry {
         }
         var local = metric.makeIndex()
         for segment in segments {
-          if try index.visitConflicts(with: segment, work: &work, { _, _ in true })
+          if try index.visitConflicts(with: segment, work: &work, capDiameter: width, { _, _ in true })
             || local.visitConflicts(with: segment, work: &work, { _, _ in true }) {
             continue pathLoop
           }
@@ -175,7 +175,7 @@ package enum PopulationGeometry {
         if try local.visitConflicts(with: segment, work: &work, { _, _ in true }) {
           throw invalid("Population pool line contains repeated or crowded ink")
         }
-        _ = try index.visitConflicts(with: segment, work: &work) { other, _ in
+        _ = try index.visitConflicts(with: segment, work: &work, capDiameter: width) { other, _ in
           let otherID = other.strokeIndex
           adjacency[id].insert(otherID)
           adjacency[otherID].insert(id)

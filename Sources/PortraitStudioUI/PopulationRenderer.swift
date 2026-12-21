@@ -19,7 +19,8 @@ struct PendingPopulationPublication: Error {
   func retry() async throws -> PopulationSheet {
     try await store.publishPopulation(sheet.record, newPool: asset, using: ranking, parent: parent)
     let latest = try await store.population(sheet.record.summary)
-    let recovered = try PopulationSheet(latest, useRetainedGeometry: true)
+    let recovered = try PopulationSheet(latest, useRetainedGeometry: true, profile: sheet.style.penProfileID,
+      nominalPenWidthMM: sheet.nominalPenWidthMM)
     await PopulationTrace.shared.birth(latest)
     await corpus?.finish()
     return recovered
@@ -75,13 +76,15 @@ extension PortraitAuthoringRenderer {
     seed: UInt64, width: Double, automatic: Bool = false, visibleIDs: [UUID]? = nil,
     retainedCrop: PortraitRaster? = nil, inference: SwiftSketchInference = .shared,
     id: UUID = UUID(), corpus: PortraitCorpusCapture? = nil, ranking: PopulationRanking? = nil,
-    request: StudioDrawingSet? = nil
+    request: StudioDrawingSet? = nil, profile: PenProfileID = PopulationIndex.referenceProfile,
+    nominalPenWidthMM: Double? = nil
   ) async throws -> PopulationSheet {
     do {
       let output = try await makePopulation(photo: photo, data: data, options: options, study: study,
         rounds: requestedRounds, parent: parent, store: store, seed: seed, width: width,
         automatic: automatic, visibleIDs: visibleIDs, retainedCrop: retainedCrop, inference: inference,
-        id: id, corpus: corpus, ranking: ranking, request: request)
+        id: id, corpus: corpus, ranking: ranking, request: request,
+        profile: profile, nominalPenWidthMM: nominalPenWidthMM)
       await corpus?.finish()
       return output
     } catch let pending as PendingPopulationPublication { throw pending }
@@ -95,7 +98,8 @@ extension PortraitAuthoringRenderer {
     study: PopulationStudy, rounds requestedRounds: Int, parent: PopulationRecord?,
     store: StudioPopulationStore, seed: UInt64, width: Double, automatic: Bool, visibleIDs: [UUID]?,
     retainedCrop: PortraitRaster?, inference: SwiftSketchInference, id: UUID, corpus: PortraitCorpusCapture?,
-    ranking: PopulationRanking?, request: StudioDrawingSet?
+    ranking: PopulationRanking?, request: StudioDrawingSet?,
+    profile: PenProfileID, nominalPenWidthMM: Double?
   ) async throws -> PopulationSheet {
     try Task.checkCancellation()
     let capture = corpus?.sink
@@ -188,16 +192,6 @@ extension PortraitAuthoringRenderer {
         search = try engine.initialPopulation(study: study, rounds: rounds)
       }
     }
-    // Both sides have to fit the presentation budget intact. Trimming either
-    // one after the fact would change the treatment under review.
-    if search.study == .omission {
-      let limits = StudioComparisonContext.limits
-      for member in search.members {
-        let paths = try index.paths(for: member)
-        guard paths.count <= limits.maximumStrokes,
-          paths.reduce(0, { $0 + $1.count }) <= limits.maximumPoints else { throw OmissionComparisonLimit() }
-      }
-    }
     let focused = search.lineage?.variationSource != nil
     let title = focused ? "Variations" : depth == 0 ? (search.selectedArtist?.title ?? study.title) : "Birth \(depth)"
     let policy = study == .audition ? "Style rotation" : "Random mates"
@@ -211,7 +205,18 @@ extension PortraitAuthoringRenderer {
     let record = PopulationRecord(summary: summary, pool: pool, index: index, poolDigest: digest, search: search,
       decisionIDs: parent?.review.events.map(\.id) ?? [],
       review: PopulationReview(round: id, search: search, previous: parent?.review))
-    var result = try PopulationSheet(record)
+    var result = try PopulationSheet(record, profile: profile, nominalPenWidthMM: nominalPenWidthMM)
+    // Require both complete compiled sides before publication. Never trim
+    // either program to fit a smaller comparison budget after review.
+    if search.study == .omission {
+      for member in search.members {
+        guard let artwork = result.artwork(for: member) else { throw PopulationError.invalidHistory }
+        do {
+          try ArtistHost.validateBudget(StrokeCompiler.decompile(artwork.program),
+            budget: StudioComparisonContext.limits, target: nil)
+        } catch is ArtistDiagnostic { throw OmissionComparisonLimit() }
+      }
+    }
     try Task.checkCancellation()
     if let poolKey, let newPool {
       if populationCache?.key != poolKey || populationCache?.width != width {
@@ -267,7 +272,9 @@ extension PortraitAuthoringRenderer {
     }
   }
 
-  func restore(_ summary: PopulationSummary, store: StudioPopulationStore) async throws -> PopulationSheet {
-    try await PopulationSheet(store.population(summary), useRetainedGeometry: true)
+  func restore(_ summary: PopulationSummary, store: StudioPopulationStore,
+    profile: PenProfileID = PopulationIndex.referenceProfile, nominalPenWidthMM: Double? = nil) async throws -> PopulationSheet {
+    try await PopulationSheet(store.population(summary), useRetainedGeometry: true,
+      profile: profile, nominalPenWidthMM: nominalPenWidthMM)
   }
 }

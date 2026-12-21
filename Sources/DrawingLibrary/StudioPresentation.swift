@@ -152,12 +152,9 @@ package struct StudioPresentation: Codable, Equatable, Identifiable, Sendable {
   package var aliases: Bool { commitments.count == 2 && commitments[0].preview == commitments[1].preview }
 
   package static func geometry(_ program: DrawingProgram, context: StudioComparisonContext) throws -> CorpusPresentedGeometry {
-    let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: context.field.width, maxY: context.field.height)
-    // The common width is in artwork field coordinates. It carries no
-    // assertion about the physical pen, even with a requested output size.
-    return CorpusPresentedGeometry(field: field, geometry: .init(paths: program.strokes.map {
-      .init(id: $0.id, points: $0.path.points, appearance: context.appearance, width: context.style.nominalLineWidth)
-    }))
+    guard program.fieldExtent == context.field, program.strokes.allSatisfy({ $0.style == context.style })
+    else { throw CorpusError.invalid("Mismatched field or pen.") }
+    return try CorpusPresentedGeometry(reference: program)
   }
 
   package static func make(context: StudioComparisonContext, epoch: UUID, candidates: [Candidate],

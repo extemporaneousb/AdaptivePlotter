@@ -1,15 +1,14 @@
 import CoreGraphics
 import Foundation
-import ImageIO
 import PlotterModel
 import PortraitCore
 
 /// The exact ordered paths and appearance used by the population canvas.
 /// Its portable raster is a reference viewport rather than a screen capture.
 public struct CorpusPresentedGeometry: Codable, Equatable, Sendable {
-  public static let renderer = "studio-population-canvas/1"
-  public static let viewportInset = 8.0
-  public static let referenceViewportSide = 640
+  public static let renderer = PortraitDrawingPreview.comparisonRenderer
+  public static let viewportInset = PortraitDrawingPreview.comparisonInset
+  public static let referenceViewportSide = PortraitDrawingPreview.comparisonSide
 
   public let revision: String
   public let field: AxisAlignedBounds<FieldSpace>
@@ -21,6 +20,14 @@ public struct CorpusPresentedGeometry: Codable, Equatable, Sendable {
     let appearance: DrawingStrokeAppearance
     let width: Double?
     let isFrame: Bool
+  }
+
+  /// A reference width describes the comparison field. It is not a
+  /// measurement of the pen. Preserve the archived comparison wire format.
+  package init(reference program: DrawingProgram) throws {
+    let extent = program.fieldExtent
+    let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: extent.width, maxY: extent.height)
+    self.init(field: field, geometry: PortraitDrawingPreview.referenceGeometry(program))
   }
 
   public init(field: AxisAlignedBounds<FieldSpace>, geometry: DrawingRenderGeometry<FieldSpace>) {
@@ -52,32 +59,6 @@ public struct CorpusPresentedGeometry: Codable, Equatable, Sendable {
     let geometry = DrawingRenderGeometry(paths: paths.map {
       DrawingRenderPath(id: $0.id, points: $0.points, appearance: $0.appearance, width: $0.width, isFrame: $0.isFrame)
     })
-    let side = Self.referenceViewportSide
-    let viewport = CGRect(x: 0, y: 0, width: side, height: side)
-    guard let transform = DrawingViewportTransform(source: field,
-      in: viewport.insetBy(dx: Self.viewportInset, dy: Self.viewportInset), verticalAxis: .up),
-      let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-      throw CorpusError.invalid("Invalid reference viewport.")
-    }
-    context.setFillColor(CGColor(gray: 1, alpha: 1))
-    context.fill(viewport)
-    context.translateBy(x: 0, y: viewport.height)
-    context.scaleBy(x: 1, y: -1)
-    context.setStrokeColor(CGColor(gray: 0, alpha: 1))
-    let projected = transform.project(geometry)
-    context.clip(to: projected.clipRect)
-    for line in projected.lines { line.stroke(in: context) }
-
-    let bytes = NSMutableData()
-    guard let image = context.makeImage(),
-      let destination = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil) else {
-      throw CorpusError.invalid("The reference viewport could not be encoded.")
-    }
-    CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination) else {
-      throw CorpusError.invalid("The reference viewport could not be encoded.")
-    }
-    return bytes as Data
+    return try PortraitDrawingPreview.png(PortraitDrawingPreview.referenceImage(field: field, geometry: geometry))
   }
 }

@@ -6,6 +6,47 @@ import Testing
 
 @Suite("Ordinary drawing device preparation")
 struct DrawingDevicePreparationTests {
+  @Test("A selected pen constrains placed and serialized geometry independently of motor resolution")
+  func materialGate() async throws {
+    let material = DrawingTarget.Material(profileKey: "test", paperStock: nil, nominalWidthMM: 0.4,
+      widthSource: .nominal, applicableQualification: nil, applicableDepositedWidth: nil,
+      measurementEvidenceID: nil, minimumUsefulLengthMM: 0.4, minimumClearGapMM: 0.2,
+      minimumCenterlineSpacingMM: 0.6)
+    let retrace = try drawing([[(1, 1), (4, 1)], [(4, 1), (1, 1)]])
+    let crowded = try drawing([[(1, 1), (4, 1)], [(1, 1.5), (4, 1.5)]])
+    let caps = try drawing([[(1, 1), (4, 1)], [(4.3, 1), (6, 1)]])
+    // Length 0.400112 becomes 0.399546 after serializing both deltas.
+    let rounded = try drawing([[(1, 1), (1.2864, 1.2794)]])
+    // Rounding up to 0.400 must not hide a violation in the plan.
+    let placed = try drawing([[(1, 1), (1.3999, 1)]])
+    for fixture in [retrace, crowded, caps, rounded, placed] {
+      _ = try prepare(fixture, machine: machine())
+      #expect(throws: DrawingDevicePreparation.Refusal.insufficientMaterialDetail) {
+        try prepare(fixture, machine: machine(), material: material)
+      }
+    }
+    let crossing = try drawing([[(1, 1), (4, 1)], [(2, 0.5), (2, 2)]])
+    let prepared = try prepare(crossing, machine: machine(), material: material)
+    #expect(prepared.scheduledStrokes.count == 2)
+    #expect(prepared.capture.revision == 2)
+    // A superseded app refresh must not poison the shared projection cache.
+    let repeated = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try prepare(crossing, machine: machine(), material: material)
+    }
+    #expect(try await repeated.value.scheduledStrokes == prepared.scheduledStrokes)
+    let old = DrawingDeviceCapture(revision: 1, planHash: prepared.capture.planHash,
+      capability: prepared.capture.capability, target: prepared.capture.target,
+      belowStepSegmentCount: prepared.capture.belowStepSegmentCount)
+    let historical = try DrawingDevicePreparation(plan: crossing.plan, recipe: prepared.motionRecipe,
+      capture: old, requiresCurrentPolicy: false)
+    #expect(historical.scheduledStrokes == prepared.scheduledStrokes)
+    #expect(!historical.isCurrent(machine()))
+    #expect(throws: DrawingDevicePreparation.Refusal.programPlanMismatch) {
+      try DrawingDevicePreparation(plan: crossing.plan, recipe: prepared.motionRecipe, capture: old)
+    }
+  }
+
   @Test("0.005 mm at 80 steps/mm and a wire-collapsed stroke fail for every current producer category")
   func provenanceAndFrameIndependence() throws {
     let sources = [
@@ -502,9 +543,9 @@ struct DrawingDevicePreparationTests {
 
   private func prepare(_ fixture: (program: DrawingProgram, plan: ExecutionPlanRevision), machine: MachineSnapshot,
     movement: AxisAlignedBounds<MachineSpace>? = nil, travelFeed: Double = 60,
-    drawingFeed: Double = 60) throws -> DrawingDevicePreparation {
+    drawingFeed: Double = 60, material: DrawingTarget.Material = .unknown) throws -> DrawingDevicePreparation {
     try DrawingDevicePreparation(program: fixture.program, plan: fixture.plan, machine: machine,
-      acceptedMovementBounds: movement ?? fixture.plan.drawableRegion.bounds, material: .unknown,
+      acceptedMovementBounds: movement ?? fixture.plan.drawableRegion.bounds, material: material,
       travelFeedMMPerMinute: travelFeed, drawingFeedMMPerMinute: drawingFeed, penActuationProfile: .initialDefaults)
   }
 

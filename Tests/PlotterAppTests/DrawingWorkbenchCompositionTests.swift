@@ -18,7 +18,7 @@ struct DrawingWorkbenchCompositionTests {
     defer { f.stores.remove() }
     let app = f.application
     let program = try PortraitVectorizer.program(from: portraitTestRaster(), pose: .front,
-      style: .contours, strokeStyle: app.drawingStrokeStyle)
+      style: .contours, levels: 4, strokeStyle: app.drawingStrokeStyle)
     #expect(await app.projectDrawing(try drawingTestValue(program: program)) == nil)
     try await f.submit(.fitInDrawableRegion)
     #expect(app.drawingTargetIsVisible)

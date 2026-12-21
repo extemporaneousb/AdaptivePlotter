@@ -670,7 +670,14 @@ struct StrokeDestinationWorkflowTests {
 
       // Request a distinct placement size. The authored size and geometry stay
       // exact while the normal target preparation derives its own dimensions.
-      let placedHeight = 45.0
+      try await fixture.submit(.setUniformScale(45 / child.program.fieldExtent.height))
+      try await fixture.submit(.assertPaperCoverage)
+      try await waitUntil { app.drawingRunSnapshot?.preparation == .refused(.insufficientMaterialDetail) }
+      #expect(app.drawingDraftSnapshot.authoredProgram == child.program)
+      #expect(!app.preparedDrawingIsCurrent(ticket))
+      #expect(await fixture.planGate.request == nil)
+
+      let placedHeight = 60.0
       try await fixture.submit(.setUniformScale(placedHeight / child.program.fieldExtent.height))
       try await fixture.submit(.assertPaperCoverage)
       try await waitUntil { app.drawingRunSnapshot?.preparation.preparedPlot != nil }

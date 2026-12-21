@@ -2765,7 +2765,7 @@ public actor PlotterDrawingRunRuntime {
       guard provenance == target.plan.provenance else { throw DrawingDevicePreparation.Refusal.programPlanMismatch }
       let material = DrawingRunAttemptContext.targetMaterial(profile: target.materialProfile,
         applicability: target.materialApplicability, paperStock: target.paperStock, registration: target.registration,
-        drawingFeed: feed, pen: pen)
+        drawingFeed: feed, pen: pen, referenceProgram: target.program)
       devicePreparationBuildCount += 1
       let prepared = try DrawingDevicePreparation(program: target.program, plan: target.plan, machine: machine,
         acceptedMovementBounds: movement, material: material, travelFeedMMPerMinute: feed,

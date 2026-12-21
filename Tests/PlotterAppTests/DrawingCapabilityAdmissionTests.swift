@@ -89,7 +89,12 @@ struct DrawingCapabilityAdmissionTests {
     let app = fixture.application, library = app.receivedDrawings.library
     do {
       try await fixture.submit(.showTarget)
-      if border { try await fixture.submit(.setDrawBorder(true)) }
+      if border {
+        // The 25 mm default leaves only 0.5 mm between square and frame.
+        // Exercise capability admission with a physically admissible plan.
+        try await fixture.submit(.fitInDrawableRegion)
+        try await fixture.submit(.setDrawBorder(true))
+      }
       try await fixture.submit(.assertPaperCoverage)
       try await waitUntil { app.drawingRunSnapshot?.readiness == .ready }
       let program = try #require(app.drawingDraftSnapshot.authoredProgram)

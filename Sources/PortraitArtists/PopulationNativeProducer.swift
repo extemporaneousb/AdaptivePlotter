@@ -8,11 +8,7 @@ package struct PopulationNativeProducer: Sendable {
   package struct Evidence: Sendable {
     package struct Mark: Equatable, Sendable {
       package let index: Int
-      package let displayed: StrokeID
       package let stroke: StrokeID
-    }
-    package static func displayedID(pool: ExchangeDigest, index: Int) -> StrokeID {
-      StrokeID(PortraitVectorizer.stableID("population|\(pool)|mark=\(index)"))
     }
     package let candidateID: UUID
     package let pool: ExchangeDigest
@@ -56,7 +52,8 @@ package struct PopulationNativeProducer: Sendable {
       raster.sourceCropExtent != nil, raster.analysisGeometry != nil else {
       throw DrawingExchangeError.digestMismatch("Population analysis and photo")
     }
-    guard let style = selection.style, style.nominalLineWidth == pool.fieldWidth else {
+    guard let style = selection.style, style.nominalLineWidth == pool.fieldWidth,
+      selection.nominalPenWidthMM == nil || selection.nominalPenWidthMM == style.nominalLineWidth else {
       throw PopulationError.invalidHistory
     }
     let paths = try Self.reviewedPaths(selection, pool: pool, index: index)
@@ -79,6 +76,7 @@ package struct PopulationNativeProducer: Sendable {
       program.source == authored.document.source, program.strokes == authored.document.strokes else {
       throw PopulationError.invalidHistory
     }
+    _ = try PopulationArtwork(program)
     guard let prepared = try PortraitDrawingImages.input(result: .init(raster: raster, program: program),
       data: source, photo: photo, identity: .init(issuer: photo.reference.issuer, revision: selection.round.root)) else {
       throw DrawingExchangeError.missingAsset("Population image input")
@@ -89,23 +87,18 @@ package struct PopulationNativeProducer: Sendable {
       producer: receipt, units: DrawingUnits(nominalPenWidthMM: settings.nominalPenWidthMM))
     let proof = Evidence(candidateID: selection.member.id, pool: selection.pool,
       marks: zip(selection.member.lines, program.strokes).map {
-        .init(index: $0, displayed: Evidence.displayedID(pool: selection.pool, index: $0), stroke: $1.id)
+        .init(index: $0, stroke: $1.id)
       })
     return try .init(drawing: drawing, artifacts: proof,
       provenance: authored.provenance.bindingImageInput(prepared.reference), pendingInput: prepared, use: authored.use)
   }
 
   private static func reviewedPaths(_ selection: Membership, pool: PortraitLinePool, index: PopulationIndex)
-    throws -> [[CGPoint]] {
-    guard try ExchangeDigest.hash(DrawingArtifactCoding.encoder().encode(pool)) == selection.pool else {
+    throws -> [[Point2<FieldSpace>]] {
+    guard index.matches(pool), try ExchangeDigest.hash(DrawingArtifactCoding.encoder().encode(pool)) == selection.pool else {
       throw PopulationError.invalidHistory
     }
-    let paths = try index.checkedPaths(for: selection.member)
-    let marks = pool.order.flatMap { pool.bank.layers[$0] ?? [] }
-    for (line, path) in zip(selection.member.lines, paths) {
-      guard marks.indices.contains(line), marks[line].points == path else { throw PopulationError.invalidHistory }
-    }
-    return paths
+    return try index.strokePaths(for: selection.member)
   }
 
   /// Verify an existing publication without compiling it or running a kernel.
@@ -125,7 +118,13 @@ package struct PopulationNativeProducer: Sendable {
       selection.style == nil || drawing.units.nominalPenWidthMM == selection.nominalPenWidthMM else {
       throw PopulationError.invalidHistory
     }
-    let expected = try document(raster: pool.raster, paths: reviewedPaths(selection, pool: pool, index: index),
+    // Preserve the original receipt's geometry contract. A historical
+    // publication is evidence, never permission to issue a new plot.
+    guard index.matches(pool), try ExchangeDigest.hash(DrawingArtifactCoding.encoder().encode(pool)) == selection.pool
+    else { throw PopulationError.invalidHistory }
+    let paths = try index.paths(for: selection.member)
+    try PopulationGeometry.validate(paths, aspect: index.aspect, width: style.nominalLineWidth)
+    let expected = try document(raster: pool.raster, paths: selection.member.lines.map { index.lines[$0].fieldPoints },
       style: style, candidateID: selection.member.id, provenance: bytes)
     guard expected.id == program.id, expected.fieldExtent == program.fieldExtent,
       expected.source == program.source, expected.strokes == program.strokes else {
@@ -144,7 +143,7 @@ package struct PopulationNativeProducer: Sendable {
 
   private struct Selection: Artist {
     let raster: PortraitRaster
-    let paths: [[CGPoint]]
+    let paths: [[Point2<FieldSpace>]]
 
     func draw(_ request: ArtistRequest<Settings>, using context: ArtistContext) async throws -> StrokeDocument {
       let settings = request.settings
@@ -153,25 +152,14 @@ package struct PopulationNativeProducer: Sendable {
     }
   }
 
-  private static func document(raster: PortraitRaster, paths: [[CGPoint]], style: StrokeStyle,
+  static func document(raster: PortraitRaster, paths: [[Point2<FieldSpace>]], style: StrokeStyle,
     candidateID: UUID, provenance: Data) throws -> StrokeDocument {
     let receiptDigest = ExchangeDigest.hash(provenance)
     let analysisDigest = ExchangeDigest.hash(Data(raster.provenance.utf8))
     let identifier = "population-v1|candidate=\(candidateID)|analysis=\(analysisDigest)|recipe=\(receiptDigest)"
-    let aspect = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
-    try PopulationGeometry.validate(paths, aspect: aspect, width: style.nominalLineWidth)
-    let extent = try Size2<FieldSpace>(width: 100 * aspect, height: 100)
-    guard paths.count <= DrawingExchangeLimits.maximumStrokes else {
-      throw DrawingExchangeError.limit("Population strokes")
-    }
-    var remainingPoints = DrawingExchangeLimits.maximumPoints
-    let strokes = try paths.enumerated().map { index, path in
+    let extent = try fieldExtent(for: raster)
+    let strokes = try paths.enumerated().map { index, points in
       try Task.checkCancellation()
-      guard path.count <= remainingPoints else { throw DrawingExchangeError.limit("Population points") }
-      remainingPoints -= path.count
-      // Population marks already span normalized pixel edges with Y down.
-      // The field uses Y up, with the same aspect as the full-resolution crop.
-      let points = try fieldPath(path, field: extent)
       return try LogicalStroke(id: StrokeID(PortraitVectorizer.stableID("\(identifier)|stroke=\(index)")),
         path: Polyline(points: points), style: style, ordering: UInt32(index))
     }

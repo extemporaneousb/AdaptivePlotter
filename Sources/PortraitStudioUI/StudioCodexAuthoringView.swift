@@ -159,6 +159,9 @@ struct StudioCodexAuthoringView: View {
       if let index = candidate.estimate.firstViolation {
         Text("Stroke \(index) misses the minimum. Revise the drawing before saving.")
           .font(.callout).foregroundStyle(.orange)
+      } else if let failure = candidate.estimate.clearanceFailure {
+        Text("\(failure) Revise the drawing before saving.")
+          .font(.callout).foregroundStyle(.orange)
       }
       HStack(spacing: 12) {
         if let photo = value.photo {

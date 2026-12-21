@@ -850,7 +850,7 @@ private func reloadedPoseApplication(_ fixture: DrawingWorkbenchApplicationFixtu
 private func selectPhysicalPosePortrait(_ f: DrawingWorkbenchApplicationFixture, retainingSource: Bool = false) async throws {
   let app = f.application
   let program = try PortraitVectorizer.program(from: portraitTestRaster(), pose: .front,
-    style: .contours, strokeStyle: app.drawingStrokeStyle)
+    style: .contours, levels: 4, strokeStyle: app.drawingStrokeStyle)
   let handoffFailure = await app.projectDrawing(try drawingTestValue(program: program))
   try #require(handoffFailure == nil, "\(handoffFailure ?? "")")
   let projection = app.plotterUIProjection(selectedItemID: app.testCurrentLearningPathItemID,

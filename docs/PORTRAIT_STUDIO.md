@@ -265,9 +265,10 @@ Width, minimum useful length, wire increments and per-axis steps from a
 selected target can tighten the checks. They measure a whole pen-down path,
 so closely sampled curves remain possible. The first failing path blocks
 an agent save until revision. Studio leaves the authored points intact.
-The default 0.6 mm parallel centerline spacing is prompt guidance. Check
-actual placement, clearance and machine resolution in AdaptivePlotter
-before plotting. Local file previews and saved drawings remain inspectable
+Studio also checks for retraces, crowded near-parallel runs and collinear
+breaks that round caps could close. A 0.4 mm pen requires 0.6 mm parallel
+centerline spacing. An incomplete check blocks an agent save. AdaptivePlotter
+rechecks the actual placement, clearance and machine resolution before plotting. Local file previews and saved drawings remain inspectable
 independently of these agent checks.
 
 **Save Drawing** opens the result in
@@ -810,10 +811,26 @@ guides combinations of compatible marks. If the graph exceeds its work budget,
 breeding can retain a prefix of completely checked whole paths. Save requires a
 complete check and reports refusal without changing the reviewed artwork.
 
-Reopening proves the retained visible and reserve members and ancestry against
-current rules. If that check fails or reaches its work budget, the study opens
-for review with its exact saved geometry and existing Drawing links. Step,
-Play, judgments and new Save are unavailable in this state. **Regenerate from
+The bank contains proposed marks. Studio assembles their ordered field
+vertices into a Stroke document and calls the shared Stroke compiler before
+ranking or presentation. Learned features use the compiled paths. The fixed
+score reuses crop coverage only after comparing every compiled vertex to
+its indexed line. A score supplied in the member record has no authority.
+The gallery and Save use the same receipt, style and stroke IDs. A new save
+must match the displayed program exactly. Ranking before a round exists
+uses the same geometry without a retention receipt.
+
+Population cards, comparisons and saved population previews share a 640 × 640
+reference image with an 8 pixel inset. It uses the compiled field and pen at
+100 mm reference height. This comparison scale supplies no evidence of the
+physical pen or controller. Historical PNG recipes remain replayable.
+
+Reopening checks the visible and reserve members and ancestry against
+current rules. If the check fails or reaches its work budget, the study
+retains its source data and existing Drawing links. Only individually
+admitted members can display artwork. A missing field width or a rejected
+member never falls back to raw paths. Step, Play, judgments and new Save
+are unavailable in this state. **Regenerate from
 this crop** uses the saved analyzed crop and creates a separate current-policy
 generation. The retained study remains available in history.
 
@@ -824,8 +841,11 @@ coalescing. The check includes vertices of paths that return to their start.
 Small features can remain in an otherwise representable stroke. Missing
 controller readback blocks Draw while authoring and reference preview remain
 available. Draw uses the admitted schedule and checks current configuration
-and settled position before motion. Placement scale affects detail fidelity.
-Physical width may remain unknown.
+and settled position before motion. It checks pen-relative length and
+clearance on both placed paths and nominal wire moves. Without a selected
+material, the compiled reference pen supplies the limits. Physical width
+remains unknown. Changing size or material can invalidate a Studio preview
+for execution. A smaller rendering on the monitor never changes plot size.
 
 ### Selection and scoring
 

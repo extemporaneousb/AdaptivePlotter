@@ -95,6 +95,50 @@ struct DrawingDeviceProducerGateTests {
     }
   }
 
+  @Test("Compiled Hatch passes at reference size, loses clearance when shrunk and can collapse on the wire")
+  func hatchScale() throws {
+    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+    var builder = try StrokeDocumentBuilder(id: ProgramID(), fieldExtent: .init(width: 100, height: 100),
+      source: .init(kind: "portrait", sourceIdentifier: "hatch-fixture"))
+    // Two neighboring rows in a 320-pixel crop, with a separate short dash.
+    for y in [40.0, 40.625] {
+      try builder.appendStroke([Point2(x: 4, y: y), Point2(x: 80, y: y)], style: style)
+    }
+    let dash = try builder.appendStroke([Point2(x: 10, y: 60), Point2(x: 10.625, y: 60)], style: style)
+    let program = try StrokeCompiler.compile(builder.document())
+    let artwork = try PopulationArtwork(program)
+    #expect(artwork.estimate.meetsMinimums)
+    #expect(artwork.estimate.policy.usesReferenceHeight)
+    #expect(throws: PopulationArtwork.Refusal.clearance) { try PopulationArtwork(program, heightMM: 95) }
+    #expect(throws: PopulationArtwork.Refusal.detail(3)) { try PopulationArtwork(program, heightMM: 50) }
+    let bounds = try AxisAlignedBounds<MachineSpace>(minX: 0, minY: 0, maxX: 250, maxY: 250)
+    let region = try DrawableMachineRegion(bounds: bounds)
+    let hash = try Digest(bytes: Array(repeating: 7, count: Digest.byteCount))
+    let calibration = DrawingPlanningProvenance(modelRevisionID: DrawingModelRevisionID(),
+      modelContentHash: hash, registrationRevisionID: DrawingRegistrationRevisionID(), registrationContentHash: hash)
+    let pen = DrawingTarget.Material(profileKey: "test", paperStock: nil, nominalWidthMM: 0.4,
+      widthSource: .nominal, applicableQualification: nil, applicableDepositedWidth: nil, measurementEvidenceID: nil,
+      minimumUsefulLengthMM: 0.4, minimumClearGapMM: 0.2, minimumCenterlineSpacingMM: 0.6)
+    func prepare(_ height: Double, machine: MachineSnapshot?) throws -> DrawingDevicePreparation {
+      let placement = try DrawingPlacement(fieldAnchor: Point2(x: 0, y: 0), machineAnchor: Point2(x: 5, y: 5),
+        uniformScale: height / program.fieldExtent.height)
+      let plan = try DrawingPlanner.plan(program: artwork.program, placement: placement,
+        drawableRegion: region, provenance: calibration)
+      return try DrawingDevicePreparation(program: artwork.program, plan: plan, machine: machine,
+        acceptedMovementBounds: bounds, material: pen, travelFeedMMPerMinute: 500,
+        drawingFeedMMPerMinute: 500, penActuationProfile: .initialDefaults)
+    }
+    #expect(throws: DrawingDevicePreparation.Refusal.configurationUnavailable) { try prepare(100, machine: nil) }
+    let machine = Self.machine()
+    let full = try prepare(100, machine: machine)
+    #expect(full.scheduledStrokes.map(\.id) == program.strokes.map(\.id))
+    #expect(try PopulationArtwork(program, target: full.capture.target).program == program)
+    for height in [80.0, 60, 50] {
+      #expect(throws: DrawingDevicePreparation.Refusal.insufficientMaterialDetail) { try prepare(height, machine: machine) }
+    }
+    #expect(throws: DrawingDevicePreparation.Refusal.unrepresentableStroke(dash)) { try prepare(1, machine: machine) }
+  }
+
   private enum DeviceDecision: Equatable {
     case admitted(belowStepSegments: Int)
     case refused(DrawingDevicePreparation.Refusal)

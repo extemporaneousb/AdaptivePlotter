@@ -89,7 +89,7 @@ package struct DrawingMembershipEditor: View {
       let program = model.showsOriginal ? original.program : model.displayProgram,
       original.capabilities.supported.contains(.preview) {
       let height = original.units.intendedPhysicalFieldMM?.height
-      let appearance: DrawingStrokeAppearance? = original.units.nominalPenWidthMM == nil ? .unknown : nil
+      let appearance: DrawingStrokeAppearance? = original.referenceAppearance
       VStack(alignment: .leading, spacing: 4) {
         PortraitLineEditorCanvas(model: model, program: program, physicalHeightMM: height, appearance: appearance)
         Text(PortraitPlanePreview.reference(original.program, physicalHeightMM: height, appearance: appearance).inkDescription)

@@ -41,8 +41,6 @@ extension StudioStudy {
     var search = record.search
     var best: (score: Double, image: Data)?
     var births = [Birth]()
-    let field = try PopulationNativeProducer.fieldExtent(for: record.pool.raster)
-    let bounds = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: field.width, maxY: field.height)
     let scorer: PopulationScorer = switch arm {
     case .fixed: .fixed
     case .unscored: .unscored
@@ -62,12 +60,10 @@ extension StudioStudy {
       if let selected {
         search = try slate.selected(at: selected)
         let winner = slate.candidates[selected]
-        let paths = try index.fieldPaths(for: winner)
-        guard paths.count <= 1_500, paths.reduce(0, { $0 + $1.count }) <= 20_000 else { throw invalid }
-        let raster = try CorpusPresentedGeometry(field: bounds, geometry: .init(paths: paths.enumerated().map { i, points in
-          DrawingRenderPath(id: StrokeID(PortraitVectorizer.stableID("study|\(i)")), points: points,
-            appearance: .unknown, width: record.pool.fieldWidth)
-        })).render()
+        let artwork = try index.artwork(for: winner)
+        try ArtistHost.validateBudget(StrokeCompiler.decompile(artwork.program),
+          budget: StudioComparisonContext.limits, target: nil)
+        let raster = try CorpusPresentedGeometry(reference: artwork.program).render()
         let key = ExchangeDigest.hash(raster)
         ink = key
         if !visible.contains(key), best.map({ scores[selected] > $0.score }) ?? true { best = (scores[selected], raster) }

@@ -45,6 +45,8 @@ struct StudioSavedPlotEstimate: View {
         StudioPlotEstimateView(estimate: estimate)
         if let index = estimate.firstViolation {
           Text("Stroke \(index) misses the mark limits at this scale.").foregroundStyle(.orange)
+        } else if let failure = estimate.clearanceFailure {
+          Text(failure).foregroundStyle(.orange)
         }
       } else {
         Text("Plot estimate unavailable").font(.caption).foregroundStyle(.secondary)

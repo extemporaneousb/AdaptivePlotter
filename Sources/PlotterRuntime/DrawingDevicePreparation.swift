@@ -5,7 +5,7 @@ import PortraitCore
 /// Durable inputs to ordinary drawing admission. A retained capture is evidence
 /// for that preparation only. Dispatch must confirm the current configuration.
 public struct DrawingDeviceCapture: Codable, Hashable, Sendable {
-  public static let policyRevision = 1
+  public static let policyRevision = 2
   public let revision: Int
   public let planHash: Digest
   public let capability: DrawingDeviceCapabilities
@@ -13,7 +13,7 @@ public struct DrawingDeviceCapture: Codable, Hashable, Sendable {
   public let belowStepSegmentCount: Int
 
   func isCurrent(_ machine: MachineSnapshot?) -> Bool {
-    capability.isCurrent(machine)
+    revision == Self.policyRevision && capability.isCurrent(machine)
   }
 }
 
@@ -23,6 +23,8 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
     case programPlanMismatch
     case programBudgetExceeded
     case invalidWireGeometry
+    case insufficientMaterialDetail
+    case materialAnalysisIncomplete
     case unrepresentableStroke(StrokeID)
     case invalidDrawingFeed
     case drawingFeedExceedsAxisLimit
@@ -38,6 +40,10 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
         "The drawing does not match its immutable execution plan."
       case .programBudgetExceeded:
         "The drawing exceeds the supported stroke or point budget."
+      case .insufficientMaterialDetail:
+        "At this size a stroke is too short, retraced or too close to another mark for the selected or reference pen."
+      case .materialAnalysisIncomplete:
+        "Cannot verify pen clearance within the material analysis limits."
       case .invalidWireGeometry:
         "The drawing cannot be represented by the controller wire schedule at this size."
       case .unrepresentableStroke:
@@ -164,7 +170,7 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
   /// A caller cannot supply replacement deltas independent of that plan.
   init(plan: ExecutionPlanRevision, recipe: DrawingMotionRecipe, capture: DrawingDeviceCapture,
     requiresCurrentPolicy: Bool = true) throws {
-    guard capture.revision == 1,
+    guard (1...DrawingDeviceCapture.policyRevision).contains(capture.revision),
       !requiresCurrentPolicy || capture.revision == DrawingDeviceCapture.policyRevision, capture.planHash == plan.contentHash,
       capture.target.budget == Self.v1Budget, capture.target.drawableRegion == plan.drawableRegion,
       capture.target.calibration == plan.provenance,
@@ -177,7 +183,8 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
       throw Refusal.programPlanMismatch
     }
     try recipe.validate(plan: plan)
-    let (schedule, belowStepSegmentCount) = try Self.checkedSchedule(plan: plan, target: capture.target, recipe: recipe)
+    let (schedule, belowStepSegmentCount) = try Self.checkedSchedule(plan: plan, target: capture.target, recipe: recipe,
+      checkMaterial: capture.revision >= 2)
     guard capture.belowStepSegmentCount == belowStepSegmentCount else { throw Refusal.invalidWireGeometry }
     self.schedule = schedule
     scheduledMotionCount = schedule.segmentCount
@@ -228,7 +235,7 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
   }
 
   private static func checkedSchedule(plan: ExecutionPlanRevision, target: DrawingTarget,
-    recipe: DrawingMotionRecipe) throws -> (DrawingWireSchedule, Int) {
+    recipe: DrawingMotionRecipe, checkMaterial: Bool = true) throws -> (DrawingWireSchedule, Int) {
     guard plan.strokes.count <= target.budget.maximumStrokes else { throw Refusal.programBudgetExceeded }
     var remainingPoints = target.budget.maximumPoints
     for stroke in plan.strokes {
@@ -277,6 +284,44 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
         }
       }
     }
+    if checkMaterial {
+      try validateMaterial(plan: plan, schedule: schedule, target: target)
+    }
     return (schedule, belowStepSegmentCount)
+  }
+}
+
+extension DrawingDevicePreparation {
+  private static func validateMaterial(plan: ExecutionPlanRevision, schedule: DrawingWireSchedule,
+    target: DrawingTarget) throws {
+    let material = target.material
+    // Pure motion inspections may have no pen policy. Ordinary preparation
+    // always binds either the selected material or the program reference.
+    guard let width = DrawingStrokeAppearance(material: material).widthMM
+      ?? material.nominalWidthMM ?? material.minimumUsefulLengthMM else {
+      guard material.profileKey == nil, material.minimumClearGapMM == nil,
+        material.minimumCenterlineSpacingMM == nil else { throw Refusal.materialAnalysisIncomplete }
+      return
+    }
+    let length = max(width, material.minimumUsefulLengthMM ?? 0)
+    let spacing = max(DrawingMaterialGeometryPolicy.minimumCenterlineSpacing(width: width),
+      width + (material.minimumClearGapMM ?? 0), material.minimumCenterlineSpacingMM ?? 0)
+    let bounds = target.acceptedMovementBounds
+    let span = hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY)
+    do {
+      try DrawingMaterialFeasibility.admit(strokes: plan.strokes.count, span: span,
+        width: width, length: length, spacing: spacing) { i in
+          plan.strokes[i].path.points.map { CGPoint(x: $0.x, y: $0.y) }
+        }
+      try DrawingMaterialFeasibility.admit(strokes: schedule.strokes.count, span: span,
+        width: width, length: length, spacing: spacing) { i in
+          nominalPoints(for: schedule.strokes[i], check: {}).map { CGPoint(x: $0.x, y: $0.y) }
+        }
+    } catch let error as DrawingMaterialFeasibility.Refusal {
+      switch error {
+      case .shortStroke, .crowded: throw Refusal.insufficientMaterialDetail
+      case .incomplete: throw Refusal.materialAnalysisIncomplete
+      }
+    }
   }
 }

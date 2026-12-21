@@ -1,3 +1,4 @@
+import Drawing
 import DrawingLibrary
 import Foundation
 import PlotterModel
@@ -57,6 +58,8 @@ import Testing
       let selected = try #require(sheet.geometry(for: member))
       let display = try StudioPresentation.geometry(pair.programs[index], context: pair.presentation.context)
       #expect(selected.paths.map(\.points) == pair.programs[index].strokes.map(\.path.points))
+      let program = try #require(sheet.artwork(for: member)?.program)
+      #expect(try PortraitDrawingPreview.referencePNG(program) == pair.images[index])
       #expect(candidate.displayGeometry == display)
       #expect(candidate.preview?.bytes == pair.images[index])
       #expect(candidate.program == nil)

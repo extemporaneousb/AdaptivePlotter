@@ -1039,11 +1039,16 @@ private struct LibraryDrawingRevisionPreview: View {
 
   var body: some View {
     if drawing.capabilities.supported.contains(.preview) {
-      let preview = PortraitPlanePreview.reference(drawing.program,
-        physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height,
-        appearance: drawing.units.nominalPenWidthMM == nil ? .unknown : nil)
-      PortraitPlaneProgramPreview(preview: preview).frame(minWidth: 250, minHeight: 220)
-      Text(preview.inkDescription).font(.caption).foregroundStyle(.secondary)
+      if drawing.usesComparisonPreview {
+        StudioPopulationCanvas(saved: drawing).frame(minWidth: 250, minHeight: 220)
+        Text("Reference pen · Plotter checks the selected size and device in Prepare.")
+          .font(.caption).foregroundStyle(.secondary)
+      } else {
+        let preview = PortraitPlanePreview.reference(drawing.program,
+          physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height, appearance: drawing.referenceAppearance)
+        PortraitPlaneProgramPreview(preview: preview).frame(minWidth: 250, minHeight: 220)
+        Text(preview.inkDescription).font(.caption).foregroundStyle(.secondary)
+      }
       StudioSavedPlotEstimate(drawing: drawing).id(drawing.reference)
       if PortraitLineEditModel.canShowSource(drawing) {
         DisclosureGroup("Source Photo Alignment", isExpanded: $showsSource) {

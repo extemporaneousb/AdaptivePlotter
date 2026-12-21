@@ -1924,11 +1924,13 @@ blocks reuse. A failed fit leaves the fixed control available. The separate
 study cannot turn its result into a Studio default. No comparison, inference
 or simulation proves artistic quality or safe physical execution.
 
-A new population uses one opaque pen and a single field-space width. Review and
-retention require compatible, nondegenerate geometry. Historical unverified
-pools remain available for inspection and reframing. A retained study whose
-members or ancestry fail current material geometry can be reviewed, including
-its existing Drawing links. Continuing the study requires a separate generation
+A new population uses one opaque pen and a single field-space width.
+Only compiled Stroke geometry may supply population artwork or scores.
+Gallery, comparison and saved population previews share a reference renderer.
+A fresh save must match the reviewed program. Historical unverified pools
+remain available for inspection and reframing. Only admitted members display
+ink. Existing Drawing links remain available even if the retained study fails
+current geometry or ancestry checks. Continuing the study requires a separate generation
 from the saved crop. The ordinary drawing preflight applies the same machine
 and material policy to artwork from every producer. Nominal paper-space pen
 width remains optional.
@@ -2149,8 +2151,14 @@ overlap uses a common projection axis, so reversing or exchanging two strokes
 preserves their geometric classification. Crossings and ordinary same-path joins
 are exempt. Retraces remain visible in the report. An interrupted work budget
 marks the report incomplete and the reported issue counts are lower bounds.
-Detail remains an advisory assessment, while the separate device admission
-checks govern Draw.
+Check Detail remains a diagnostic report. Ordinary Draw separately requires
+a complete pen-relative check of the placed plan and its rounded nominal
+wire paths. Device policy 2 refuses short strokes, crowded parallel runs,
+retraces and positive collinear gaps narrower than a round pen diameter.
+The selected material sets the limits. Without a selection, the widest
+compiled reference pen sets the limits without declaring a physical width.
+Policy 1 captures remain readable for review and cannot authorize a new
+device request. These checks cannot predict actual deposition or settlement.
 
 One planning adapter is the only upper route to that pure planner. It preserves
 deterministic program, placement, and content-addressed plan identity. The

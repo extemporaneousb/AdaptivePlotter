@@ -46,6 +46,32 @@ struct DrawingOverlayLifecycleTests {
     } catch { await app.shutdown(); throw error }
   }
 
+  @Test("The dense legacy contour fixture remains inspectable but cannot issue a run")
+  func rejectCrowdedContour() async throws {
+    let fixture = try await DrawingWorkbenchApplicationFixture.make()
+    defer { fixture.stores.remove() }
+    let app = fixture.application
+    do {
+      let original = try PortraitVectorizer.program(from: portraitTestRaster(), pose: .front,
+        style: .contours, strokeStyle: app.drawingStrokeStyle)
+      try #require(await app.projectDrawing(try drawingTestValue(program: original)) == nil)
+      try await fixture.submit(.fitInDrawableRegion)
+      try await fixture.submit(.assertPaperCoverage)
+      try await waitUntil { app.drawingRunSnapshot?.preparation == .refused(.insufficientMaterialDetail) }
+      let plan = try #require(app.drawingDraftSnapshot.plan)
+      let report = try DrawingMaterialFeasibility.assess(program: original, placement: plan.placement,
+        profile: .init(name: "Reference", nominalWidthMM: 0.4))
+      #expect(report.analysisIsComplete && report.closeSegmentPairCount > 0)
+      #expect(app.drawingDraftSnapshot.authoredProgram == original)
+      #expect(app.testPlotterUIProjection().semantic.request(matching: .drawingRun(.start)) == nil)
+      #expect(await fixture.planGate.request == nil)
+      await app.shutdown()
+    } catch {
+      await app.shutdown()
+      throw error
+    }
+  }
+
   @Test("hide and show clear only the target and retain placement, paper and ink protection while disconnected")
   func hideRetainsDrawingAuthority() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -57,7 +83,7 @@ struct DrawingOverlayLifecycleTests {
     do {
       let raster = portraitTestRaster()
       let program = try PortraitVectorizer.program(from: raster, pose: .front,
-        style: .contours, strokeStyle: app.drawingStrokeStyle)
+        style: .contours, levels: 4, strokeStyle: app.drawingStrokeStyle)
 
       let projection = app.plotterUIProjection(selectedItemID: app.testCurrentLearningPathItemID,
         manualDraft: ManualMotionDraft(), includesLearningPath: true, pendingDrawingProgram: program)

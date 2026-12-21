@@ -55,7 +55,7 @@ struct WorkbenchStopCompositionTests {
     do {
       let raster = portraitTestRaster()
       let program = try PortraitVectorizer.program(from: raster, pose: .front,
-        style: .contours, strokeStyle: application.drawingStrokeStyle)
+        style: .contours, levels: 4, strokeStyle: application.drawingStrokeStyle)
 
       let handoffFailure = await application.projectDrawing(try drawingTestValue(program: program))
       try #require(handoffFailure == nil)

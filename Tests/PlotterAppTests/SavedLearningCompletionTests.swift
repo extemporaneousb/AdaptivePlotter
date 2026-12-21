@@ -153,7 +153,7 @@ extension SavedLearningCompletionTests {
     }
     #expect(originalOutlines.count == 2)
     let program = try PortraitVectorizer.program(from: portraitTestRaster(), pose: .front,
-      style: .contours, strokeStyle: app.drawingStrokeStyle)
+      style: .contours, levels: 4, strokeStyle: app.drawingStrokeStyle)
     let handoffFailure = await app.projectDrawing(try drawingTestValue(program: program))
     try #require(handoffFailure == nil, "\(handoffFailure ?? "")")
     var records: [DrawingRunEvidenceRecord] = []
@@ -444,7 +444,7 @@ extension SavedLearningCompletionTests {
     defer { f.stores.remove() }
     let app = f.application
     let program = try PortraitVectorizer.program(from: portraitTestRaster(), pose: .front,
-      style: .contours, strokeStyle: app.drawingStrokeStyle)
+      style: .contours, levels: 4, strokeStyle: app.drawingStrokeStyle)
     let drawing = try drawingTestValue(program: program)
     let handoffError = await app.projectDrawing(drawing)
     try #require(handoffError == nil, "\(handoffError ?? "")")

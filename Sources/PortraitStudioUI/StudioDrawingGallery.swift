@@ -69,6 +69,8 @@ struct StudioDrawingGallery: View {
           StudioDrawingAction(title: enlarged ? "Show all" : "Enlarge", icon: enlarged ? "square.grid.2x2" : "plus.magnifyingglass") {
             enlarged.toggle()
           }.disabled(selected == nil).accessibilityIdentifier("population.enlarge")
+          Text(sheet.referenceLabel).font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
           let saved = selected.flatMap { workspace.review?.savedDrawing(for: $0.id) } != nil
           StudioDrawingAction(title: saved ? "Open drawing" : "Save drawing", icon: saved ? "arrow.up.right" : "square.and.arrow.down") {
             if let selected { save(selected.id) }
@@ -136,7 +138,7 @@ struct StudioDrawingGallery: View {
   }
 
   private func canvas(_ member: PopulationMember, picked: Bool = false) -> some View {
-    StudioPopulationCanvas(geometry: sheet.geometry(for: member), field: sheet.field)
+    StudioPopulationCanvas(artwork: sheet.artwork(for: member))
       .clipShape(RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
       .overlay {
         RoundedRectangle(cornerRadius: 9).strokeBorder(picked ? Color.accentColor : Color.secondary.opacity(0.24),

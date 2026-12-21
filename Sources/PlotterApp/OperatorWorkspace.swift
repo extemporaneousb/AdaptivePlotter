@@ -3111,6 +3111,7 @@ final class PlotterApplicationRuntime:
   }
 
   private struct DrawingTargetMaterialKey: Equatable {
+    let referenceProgram: PlotterModel.Digest?
     let registration: TipCameraRegistration
     let recordKey: String?
     let paperStock: String?
@@ -3123,12 +3124,14 @@ final class PlotterApplicationRuntime:
     guard let registration = tipCameraRegistration else { return nil }
     let record = drawingMaterials.activeRecord
     let stock = materialPaperStock.trimmingCharacters(in: .whitespacesAndNewlines)
-    let key = DrawingTargetMaterialKey(registration: registration, recordKey: record?.profile.key,
+    let reference = record == nil ? drawingDraftSnapshot.program : nil
+    let key = DrawingTargetMaterialKey(referenceProgram: reference?.contentHash,
+      registration: registration, recordKey: record?.profile.key,
       paperStock: stock.isEmpty ? nil : materialPaperStock, pen: currentPenActuationProfile)
     if let cache = drawingTargetMaterialCache, cache.key == key { return cache.material }
     let material = DrawingRunAttemptContext.targetMaterial(profile: record?.profile, applicability: record?.applicability,
       paperStock: key.paperStock, registration: registration,
-      drawingFeed: PlotterMotionThroughput.applicationXYFeedMMPerMinute, pen: key.pen)
+      drawingFeed: PlotterMotionThroughput.applicationXYFeedMMPerMinute, pen: key.pen, referenceProgram: reference)
     drawingTargetMaterialCache = (key, material)
     return material
   }

@@ -35,7 +35,8 @@ public struct CorpusPresentedCandidate: Codable, Equatable, Sendable, Identifiab
       }
     }
     if let displayGeometry {
-      guard previewRecipe == nil, let preview, try displayGeometry.render() == preview.bytes else {
+      guard previewRecipe == nil, let preview, program.map({ displayGeometry.matchesArtwork(of: $0) }) ?? true,
+        try displayGeometry.render() == preview.bytes else {
         throw CorpusError.invalid("Presented preview differs from the exact display geometry.")
       }
     }

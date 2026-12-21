@@ -6,8 +6,39 @@ import PlotterModel
 package enum PortraitDrawingPreview {
   package static let rendererRevision = "drawing-render-geometry-v4"
 
+  package static let comparisonRenderer = "studio-population-canvas/1"
+  package static let comparisonSide = 640
+  package static let comparisonInset = 8.0
+
+  /// The comparison is a fixed field-space view of the compiled centerlines.
+  /// Unknown physical width remains unknown, even when a reference pen is shown.
+  package static func referenceGeometry(_ program: DrawingProgram) -> DrawingRenderGeometry<FieldSpace> {
+    let authored = DrawingRenderGeometry.authored(program, physicalHeightMM: program.fieldExtent.height)
+    return .init(paths: authored.paths.map {
+      .init(id: $0.id, points: $0.points, appearance: .unknown, width: $0.width)
+    })
+  }
+
+  package static func referenceImage(_ program: DrawingProgram) throws -> CGImage {
+    let bounds = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0,
+      maxX: program.fieldExtent.width, maxY: program.fieldExtent.height)
+    return try referenceImage(field: bounds, geometry: referenceGeometry(program))
+  }
+
+  /// Also used when verifying historical, geometry-only comparison evidence.
+  package static func referenceImage(field: AxisAlignedBounds<FieldSpace>,
+    geometry: DrawingRenderGeometry<FieldSpace>) throws -> CGImage {
+    try image(field: field, geometry: geometry, viewport: CGSize(width: comparisonSide, height: comparisonSide),
+      backingScale: 1, inset: comparisonInset)
+  }
+
+  package static func referencePNG(_ program: DrawingProgram) throws -> Data {
+    try png(referenceImage(program))
+  }
+
   package static func png(_ drawing: Drawing, removed: Set<Int> = []) throws -> Data {
-    let appearance: DrawingStrokeAppearance? = drawing.units.nominalPenWidthMM == nil ? .unknown : nil
+    if drawing.usesComparisonPreview && removed.isEmpty { return try referencePNG(drawing.program) }
+    let appearance = drawing.referenceAppearance
     return try png(drawing.program, removed: removed,
       physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height ?? 100, appearance: appearance)
   }
@@ -28,11 +59,16 @@ package enum PortraitDrawingPreview {
     removed: Set<Int> = []) throws -> CGImage {
     let bounds = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0,
       maxX: program.fieldExtent.width, maxY: program.fieldExtent.height)
-    let rect = CGRect(origin: .zero, size: viewport)
-    guard let transform = DrawingViewportTransform(source: bounds, in: rect, verticalAxis: .up)
-    else { throw DrawingExchangeError.malformed("Invalid drawing preview viewport.") }
     let geometry = DrawingRenderGeometry.authored(program, physicalHeightMM: physicalHeightMM,
       appearance: appearance, excluding: excludedIDs(program, removed))
+    return try image(field: bounds, geometry: geometry, viewport: viewport, backingScale: backingScale, inset: 0)
+  }
+
+  private static func image(field: AxisAlignedBounds<FieldSpace>, geometry: DrawingRenderGeometry<FieldSpace>,
+    viewport: CGSize, backingScale: Double, inset: Double) throws -> CGImage {
+    let rect = CGRect(origin: .zero, size: viewport).insetBy(dx: inset, dy: inset)
+    guard let transform = DrawingViewportTransform(source: field, in: rect, verticalAxis: .up)
+    else { throw DrawingExchangeError.malformed("Invalid drawing preview viewport.") }
     let projected = transform.project(geometry)
 
     let context = try makeContext(viewport: viewport, backingScale: backingScale)
@@ -66,7 +102,7 @@ package enum PortraitDrawingPreview {
     return context
   }
 
-  private static func png(_ image: CGImage, revision: String? = nil) throws -> Data {
+  package static func png(_ image: CGImage, revision: String? = nil) throws -> Data {
     let bytes = NSMutableData()
     guard let destination = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil)
     else { throw DrawingExchangeError.malformed("Cannot encode a drawing preview.") }
@@ -78,5 +114,15 @@ package enum PortraitDrawingPreview {
       throw DrawingExchangeError.malformed("Preview encoding failed.")
     }
     return bytes as Data
+  }
+}
+
+extension Drawing {
+  package var usesComparisonPreview: Bool {
+    producer.id == DrawingProducerReceipt.populationID && units.intendedPhysicalFieldMM == nil
+  }
+
+  package var referenceAppearance: DrawingStrokeAppearance? {
+    units.nominalPenWidthMM == nil && !usesComparisonPreview ? .unknown : nil
   }
 }

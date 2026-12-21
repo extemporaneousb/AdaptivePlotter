@@ -69,14 +69,16 @@ struct PortraitRasterObservationTests {
     #expect(optical.source == .live(CameraDeviceID(rawValue: "accepted-learning-fixture-camera")))
     #expect(optical.pixelFormat == .bgra8)
     let raster = workload.raster
-    let program = try PortraitVectorizer.program(from: raster, pose: .front,
-      style: workload.style, strokeStyle: StrokeStyle(nominalLineWidth: 0.4,
-        penProfileID: PenProfileID(registration.applicability.toolAssembly.rawValue)))
+    let style = try StrokeStyle(nominalLineWidth: 0.4,
+      penProfileID: PenProfileID(registration.applicability.toolAssembly.rawValue))
+    let programForReview = try PortraitVectorizer.program(from: raster, pose: .front,
+      style: workload.style, levels: workload == .contours ? 4 : nil, strokeStyle: style)
     let bounds = registration.applicabilityRectangle
     let center = try Point2<MachineSpace>(x: (bounds.minX + bounds.maxX) / 2,
       y: (bounds.minY + bounds.maxY) / 2)
-    var scale = 0.8 * min((bounds.maxX - bounds.minX) / program.fieldExtent.width,
-      (bounds.maxY - bounds.minY) / program.fieldExtent.height)
+    var scale = 0.8 * min((bounds.maxX - bounds.minX) / programForReview.fieldExtent.width,
+      (bounds.maxY - bounds.minY) / programForReview.fieldExtent.height)
+    let program = try Self.reviewed(programForReview, style: style, scale: scale, workload: workload)
     let executionPlan: ExecutionPlanRevision
     if workload.usesFittedDenseCrosshatch {
       // Exercise the same authoring intents as Show on Plotter Video. Retain
@@ -339,6 +341,41 @@ struct PortraitRasterObservationTests {
     #expect(analysis.constraints.allSatisfy { $0.frames == request.frames
       && $0.recordID == record.recordID && $0.planContentHash == executionPlan.contentHash })
     await destination.close()
+  }
+
+  // The original dense fixture has hundreds of close pairs at 64 mm.
+  // Resolve it before review, as Studio does. Both cameras then inspect
+  // the same compiled geometry without changing any observer tolerances.
+  private static func reviewed(_ program: DrawingProgram, style: StrokeStyle, scale: Double,
+    workload: PortraitRasterWorkload) throws -> DrawingProgram {
+    guard workload == .denseContours || workload == .fullResolutionDenseContours else { return program }
+    let field = program.fieldExtent
+    let original = try DrawingMaterialFeasibility.assess(program: program,
+      placement: .init(fieldAnchor: .init(x: 0, y: 0), machineAnchor: .init(x: 0, y: 0), uniformScale: scale),
+      profile: .init(name: "Synthetic reference", nominalWidthMM: style.nominalLineWidth))
+    #expect(original.analysisIsComplete && original.closeSegmentPairCount > 0)
+    let normalized = program.strokes.map { stroke in
+      stroke.path.points.map { CGPoint(x: $0.x / field.width, y: $0.y / field.height) }
+    }
+    let resolved = try PopulationGeometry.resolve(normalized, aspect: field.width / field.height,
+      width: style.nominalLineWidth / scale)
+    var builder = try StrokeDocumentBuilder(id: ProgramID(), fieldExtent: field,
+      source: .init(kind: "portrait", sourceIdentifier: "dense-contour-observer-fixture"))
+    let pixelScale = Double(workload.raster.height - 1) / field.height
+    for path in resolved {
+      let vertices = try path.map { try Point2<FieldSpace>(x: $0.x * field.width, y: $0.y * field.height) }
+      // Apply the contour producer's original pixel-length floor to any
+      // pieces split by the population clearance pass.
+      let length = zip(vertices, vertices.dropFirst()).reduce(0.0) {
+        $0 + hypot($1.0.x - $1.1.x, $1.0.y - $1.1.y)
+      }
+      let sampleLength = length * pixelScale
+      guard sampleLength >= PortraitVectorOptions().minimumContourLength else { continue }
+      try builder.appendStroke(vertices, style: style)
+    }
+    let resolvedProgram = try StrokeCompiler.compile(builder.document())
+    #expect(resolvedProgram.strokes.count >= program.strokes.count)
+    return resolvedProgram
   }
 
   private func crossingRequest(duplicated: Bool) throws -> PlannedDrawingObservationRequest {

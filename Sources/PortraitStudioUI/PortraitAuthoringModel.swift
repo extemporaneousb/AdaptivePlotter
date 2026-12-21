@@ -47,7 +47,7 @@ package final class PortraitAuthoringModel {
   package let population: PopulationWorkspace
   package let corpusCaptureStatus = PortraitCorpusCaptureStatus()
   nonisolated static let defaultStrokeStyle = try! StrokeStyle(nominalLineWidth: 0.4,
-    penProfileID: PenProfileID(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!))
+    penProfileID: PopulationIndex.referenceProfile)
   package private(set) var strokeStyle: StrokeStyle
   package private(set) var nominalPenWidthMM: Double?
 

@@ -8,6 +8,54 @@ This document records what was actually verified. Product meaning belongs to
 [Architecture](SWIFT_ADAPTIVE_PLOTTER_ARCHITECTURE.md), and the physical
 procedure to [Attended Hardware Runbook](ATTENDED_HARDWARE_RUNBOOK.md).
 
+## Stroke admission and the Hatch gallery, 2026-12-20
+
+On the Desktop Studio build at diagnosis, Explore Artists displayed a Hatch
+study with 106, 183, 258, 286 and 315 strokes. The last card was selected.
+The population sheet projected bank paths directly. This route predates
+the five additional artist choices in `591c377`. A rollback of those choices
+alone would have left the same bypass in the other populations.
+
+An offline replay of the retained bank and search produced the same five
+stroke counts. On every card the compiled gallery and scorer paths rendered
+byte-identical reference PNGs. The selected 315-path program gave the
+following results with an unrotated placement and a nominal 0.4 mm pen.
+The simulated configuration used 80 and 96 steps/mm, a 0.001 mm wire
+increment, 900 mm/min axis limits and a 500 mm/min feed.
+
+| Height in mm | Short strokes | Close pairs in Check Detail | New ordinary preparation |
+| ---: | ---: | ---: | --- |
+| 100 | 0 | 0 | All 315 stroke IDs preserved in order |
+| 96 | 0 | 214 | Refused for material detail |
+| 95 | 0 | 386 | Refused for material detail |
+| 80 | 0 | 386 | Refused for material detail |
+| 60 | 4 | 386 | Refused for material detail |
+| 50 | 4 | 386 | Refused for material detail |
+| 20 | 16 | 1,490 | Refused for material detail |
+| 1 | 240 | 24,998 | Refused for controller resolution |
+
+The 0.625 mm reference pitch reaches the 0.6 mm policy boundary at 96 mm.
+The represented differences straddle that boundary. Strict comparisons
+refuse this case. Check Detail counts pairs with projected overlap. At
+60 mm, eight additional same-row breaks were narrower than the nominal
+diameter. Admission also checks these breaks. A motion-only inspection
+with no pen limits preserved all 315 strokes at 20 mm. Ordinary preparation
+now supplies pen limits even when only the program reference is available.
+
+The synthetic Flow redraw requested at 38 mm was refused at 45 mm due to
+one remaining close pair. The same program prepared at 60 mm without a
+pen, travel, stroke or boundary request. Positive execution fixtures now
+use four contour levels or a larger placement where necessary. The original
+six-level ellipse remains a refusal fixture. The dense contour camera test
+now uses 84 strokes compiled after clearance and contour-length checks.
+The low resolution observer still reports unresolved ink. At 1920 × 1080
+the synthetic estimate was +0.613 and −0.380 mm for the injected +0.6 and
+−0.4 mm offset. Older observation counts refer to the earlier workload.
+
+The retained study stayed private and unchanged. Committed tests use
+synthetic data. No hosted authoring, physical plotting or ink measurement
+was part of this check.
+
 ## Explore Artists and the Prompt Agent crop, 2026-12-20
 
 Both the active SwiftSketch Navigation Release and the Desktop copy contained

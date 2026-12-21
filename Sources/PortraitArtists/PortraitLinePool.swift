@@ -1,4 +1,5 @@
 import Foundation
+import PlotterModel
 import PortraitCore
 
 /// Frozen once per crop. Index is meaningful only inside this ordered pool.
@@ -56,6 +57,9 @@ package struct PopulationIndex: Sendable {
   struct Line: Sendable {
     let artist: PopulationArtist
     let mark: PopulationMark
+    // Immutable Stroke input. All programs that reuse this gene can share
+    // its field coordinates, including large historical reserve rosters.
+    let fieldPoints: [Point2<FieldSpace>]
     let tile: Int
     // A path can cross several grid cells. Compute the coverage and local ink
     // once per crop, so scoring a subset doesn't have to resample its vertices.
@@ -84,6 +88,7 @@ package struct PopulationIndex: Sendable {
     func cell(_ p: CGPoint) -> Int {
       min(11, Int(12 * p.x)) + 12 * min(11, Int(12 * p.y))
     }
+    let field = try PopulationNativeProducer.fieldExtent(for: pool.raster)
     var all = [Line]()
     var offsets = [PopulationArtist: Int]()
     for artist in pool.order {
@@ -106,7 +111,8 @@ package struct PopulationIndex: Sendable {
         }
         guard length > 0, length.isFinite else { throw PopulationError.invalidHistory }
         let straight = hypot((b.x - a.x) * aspect, b.y - a.y) / length
-        all.append(.init(artist: artist, mark: mark, tile: cell(mark.points[mark.points.count / 2]),
+        let points = try PopulationNativeProducer.fieldPath(mark.points, field: field)
+        all.append(.init(artist: artist, mark: mark, fieldPoints: points, tile: cell(mark.points[mark.points.count / 2]),
           footprint: touched.sorted { $0.key < $1.key }.map { ($0.key, $0.value) },
           length: length, straightness: min(1, straight), vertical: vertical / length))
       }
@@ -156,6 +162,23 @@ package struct PopulationIndex: Sendable {
     member.valid(in: self) && member.lines.contains { lines[$0].artist == .swiftSketch }
   }
 
+  package func matches(_ pool: PortraitLinePool) -> Bool {
+    guard pool.raster == raster, pool.fieldWidth == penWidth else { return false }
+    var offset = 0
+    for artist in pool.order {
+      for mark in pool.bank.layers[artist] ?? [] {
+        guard offset < lines.count, lines[offset].artist == artist, lines[offset].mark == mark else { return false }
+        offset += 1
+      }
+    }
+    return offset == lines.count
+  }
+
+  func strokePaths(for member: PopulationMember) throws -> [[Point2<FieldSpace>]] {
+    _ = try checkedPaths(for: member)
+    return member.lines.map { lines[$0].fieldPoints }
+  }
+
   package func checkedPaths(for candidate: PopulationMember) throws -> [[CGPoint]] {
     let paths = try paths(for: candidate)
     guard paths.count <= DrawingExchangeLimits.maximumStrokes,
@@ -191,6 +214,18 @@ package struct PopulationIndex: Sendable {
       aspect: aspect, width: penWidth)
     return PopulationGeometry.Compatibility(indices: check.indices.map { ids[$0] }.sorted(),
       analysisIsComplete: check.analysisIsComplete)
+  }
+
+  /// Reuse the crop's per-line coverage only for an exact compiled match.
+  /// A serialized member's claimed fitness is never a score input.
+  package func metrics(for artwork: PopulationArtwork, member: PopulationMember) throws -> PopulationMetrics {
+    let program = artwork.program
+    guard member.valid(in: self), program.id.rawValue == member.id,
+      program.strokes.count == member.lines.count else { throw PopulationError.invalidHistory }
+    for (stroke, id) in zip(program.strokes, member.lines) {
+      guard stroke.path.points == lines[id].fieldPoints else { throw PopulationError.invalidHistory }
+    }
+    return evaluate(member.lines)
   }
 
   /// Coverage follows the visible centerlines. No RGB, opacity or pressure

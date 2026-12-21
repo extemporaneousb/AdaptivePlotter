@@ -104,7 +104,7 @@ struct StudioPopulationPresentation: Sendable {
   struct Alternative: Sendable {
     let member: PopulationMember
     let drawing: DrawingRef?
-    let geometry: DrawingRenderGeometry<FieldSpace>?
+    let program: DrawingProgram?
   }
 
   init(id: UUID = UUID(), sheet: PopulationSheet, review: PopulationReview?, members: [PopulationMember],
@@ -116,7 +116,7 @@ struct StudioPopulationPresentation: Sendable {
     appearance = sheet.appearance
     alternatives = members.map { member in
       .init(member: member, drawing: review?.savedDrawing(for: member.id),
-        geometry: sheet.geometry(for: member))
+        program: sheet.artwork(for: member)?.program)
     }
     self.prompt = prompt
     self.conditions = conditions.merging([
@@ -129,8 +129,9 @@ struct StudioPopulationPresentation: Sendable {
       "appearance": appearance.source.rawValue,
       "appearanceLabel": appearance.source.label,
       "widthMM": appearance.widthMM.map { String($0) } ?? "unknown",
+      "referencePenMM": String(sheet.style.nominalLineWidth),
       "previewViewport": "640 × 640 pixel reference; white paper; 8 point inset",
-      "screenViewport": "Resizable aspect-fit with an 8 point inset"
+      "screenViewport": "Aspect-fit of reference image"
     ]) { _, exact in exact }
   }
 
@@ -149,10 +150,10 @@ struct StudioPopulationPresentation: Sendable {
     let captured = await Task.detached(priority: .userInitiated) {
       alternatives.map { alternative in
         let sourceAttempt = alternative.drawing.flatMap { retained[$0] }
-        let geometry = alternative.geometry.map { CorpusPresentedGeometry(field: field, geometry: $0) }
+        let geometry = alternative.program.flatMap { try? CorpusPresentedGeometry(reference: $0) }
         let preview = geometry.flatMap { try? $0.render() }
         return CorpusPresentedCandidate(id: alternative.member.id, attempt: sourceAttempt,
-          drawing: alternative.drawing, previewPNG: preview,
+          drawing: alternative.drawing, program: alternative.program, previewPNG: preview,
           missing: preview == nil ? "The comparison canvas could not produce a reference bitmap." : nil,
           displayGeometry: preview == nil ? nil : geometry)
       }
@@ -161,17 +162,36 @@ struct StudioPopulationPresentation: Sendable {
   }
 }
 
+/// The same raster supplies the resizable card, retained PNG and A/B review.
+/// Render mounted cards only. A reused view must never show its prior member.
 struct StudioPopulationCanvas: View {
-  let geometry: DrawingRenderGeometry<FieldSpace>?
-  let field: AxisAlignedBounds<FieldSpace>
+  private let program: DrawingProgram?
+
+  init(artwork: PopulationArtwork?) { program = artwork?.program }
+  init(saved: Drawing) { program = saved.usesComparisonPreview ? saved.program : nil }
+
+  @State private var rendered: (hash: Digest, image: CGImage?)?
 
   var body: some View {
-    Canvas { context, size in
-      let inset = CorpusPresentedGeometry.viewportInset
-      let area = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
-      guard let geometry, let transform = DrawingViewportTransform(source: field, in: area, verticalAxis: .up) else { return }
-      DrawingViewportPaint(transform.project(geometry)).draw(in: context)
-    }.background(.white)
+    ZStack {
+      Color.white
+      if let program, rendered?.hash != program.contentHash {
+        ProgressView().controlSize(.small)
+      } else if program != nil, let image = rendered?.image {
+        Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
+      } else {
+        Label("Preview unavailable", systemImage: "exclamationmark.triangle")
+          .font(.caption).foregroundStyle(.black)
+      }
+    }
+    .task(id: program?.contentHash) {
+      guard let program else { return }
+      let image = await Task.detached(priority: .userInitiated) {
+        try? PortraitDrawingPreview.referenceImage(program)
+      }.value
+      guard !Task.isCancelled else { return }
+      rendered = (program.contentHash, image)
+    }
   }
 }
 

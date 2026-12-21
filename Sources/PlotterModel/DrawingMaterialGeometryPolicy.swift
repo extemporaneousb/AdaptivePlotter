@@ -129,6 +129,18 @@ package struct DrawingMaterialSegment {
     return distance < spacing ? .closeParallel : nil
   }
 
+  /// A positive break between collinear marks can disappear under two round
+  /// caps even when there is no projected overlap. Preserve intentional joints.
+  fileprivate func closesGap(to other: Self, diameter: Double) -> Bool {
+    let u = direction
+    let a = other.start - start, b = other.end - start
+    let tolerance = min(1e-10 * max(length, other.length), diameter * 1e-6)
+    guard max(abs(cross(u, a)), abs(cross(u, b))) <= tolerance else { return false }
+    let p = dot(u, a), q = dot(u, b)
+    let gap = max(min(p, q) - length, -max(p, q))
+    return gap > tolerance && gap < diameter
+  }
+
   private func distance(to point: CGPoint, direction: CGPoint) -> Double {
     let relative = point - start
     let along = dot(relative, direction)
@@ -250,6 +262,7 @@ package struct DrawingMaterialSegmentIndex {
   /// Return true if the visitor requests early exit. Visit each candidate at
   /// most once and charge duplicate bucket entries to the spatial work budget.
   package func visitConflicts(with segment: DrawingMaterialPathSegment, work: inout DrawingMaterialGeometryWork,
+    capDiameter: Double? = nil,
     _ visitor: (DrawingMaterialPathSegment, DrawingMaterialCrowding) throws -> Bool) throws -> Bool {
     guard !segments.isEmpty else { return false }
     var visitedCells = Set<Cell>()
@@ -268,6 +281,10 @@ package struct DrawingMaterialSegmentIndex {
             let other = segments[id]
             guard segment.geometry.boundsCouldCrowd(other.geometry, spacing: spacing) else { continue }
             try work.spendPair()
+            if let capDiameter, segment.strokeIndex != other.strokeIndex,
+              segment.geometry.closesGap(to: other.geometry, diameter: capDiameter), try visitor(other, .closeParallel) {
+              return true
+            }
             if let conflict = segment.crowding(with: other, spacing: spacing), try visitor(other, conflict) {
               return true
             }

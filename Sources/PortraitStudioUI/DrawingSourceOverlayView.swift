@@ -129,7 +129,7 @@ package struct DrawingSourceOverlay: Sendable {
     fieldExtent = extent
     let sourceArtwork = DrawingRenderGeometry.authored(artwork.program,
       physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height ?? 100,
-      appearance: drawing.units.nominalPenWidthMM == nil ? .unknown : nil, excluding: artwork.excluded)
+      appearance: drawing.referenceAppearance, excluding: artwork.excluded)
     var projectedPoints = 0
     self.artwork = try sourceArtwork.projected(using: { point in
       projectedPoints += 1

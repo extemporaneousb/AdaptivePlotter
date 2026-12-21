@@ -135,10 +135,15 @@ struct PopulationNativeTests {
       let member = record.search.members[0]
       let draft = try await PopulationNativeDrawing.draft(in: owner, record: record, member: member,
         source: source, style: style, host: host)
-      let displayed = try #require(try PopulationSheet(record).geometry(for: member))
+      let sheet = try PopulationSheet(record, profile: style.penProfileID)
+      let displayed = try #require(sheet.geometry(for: member))
+      #expect(sheet.artwork(for: member)?.program == draft.drawing.program)
+      let reference = try CorpusPresentedGeometry(reference: draft.drawing.program).render()
+      #expect(try PortraitDrawingPreview.png(draft.drawing) == reference)
+      #expect(try CorpusPreviewRecipe(draft.drawing).render(draft.drawing.program) == reference)
       #expect(draft.artifacts.pool == record.poolDigest && draft.artifacts.candidateID == member.id)
       #expect(draft.artifacts.marks.map(\.index) == member.lines)
-      #expect(draft.artifacts.marks.map(\.displayed) == displayed.paths.map(\.id))
+      #expect(draft.artifacts.marks.map(\.stroke) == displayed.paths.map(\.id))
       #expect(draft.artifacts.marks.map(\.stroke) == draft.drawing.program.strokes.map(\.id))
       #expect(draft.drawing.program.strokes.map(\.path.points) == displayed.paths.map(\.points))
       #expect(draft.drawing.program.strokes.allSatisfy { $0.style == style })
@@ -184,6 +189,7 @@ struct PopulationNativeTests {
     let original = prepared.drawing.program
     try PopulationNativeProducer.verify(drawing, photo: photo, pool: record.pool, index: record.index)
     #expect(drawing.program == original)
+    #expect(try PortraitDrawingPreview.png(drawing) == PortraitDrawingPreview.referencePNG(original))
     #expect(drawing.units.nominalPenWidthMM == nil)
     #expect(drawing.producer.id == "adaptiveplotter.population")
     #expect(drawing.producer.originalJSON == provenance)

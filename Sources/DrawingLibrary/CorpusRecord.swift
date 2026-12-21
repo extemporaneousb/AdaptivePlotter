@@ -98,11 +98,15 @@ public struct CorpusPreviewRecipe: Codable, Equatable, Sendable {
   }
 
   public init(_ drawing: Drawing) {
-    self.init(physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height ?? 100,
-      appearance: drawing.units.nominalPenWidthMM == nil ? .unknown : nil)
+    renderer = drawing.usesComparisonPreview ? PortraitDrawingPreview.comparisonRenderer : PortraitDrawingPreview.rendererRevision
+    physicalHeightMM = drawing.units.intendedPhysicalFieldMM?.height ?? 100
+    appearance = drawing.referenceAppearance
   }
 
   public func render(_ program: DrawingProgram) throws -> Data {
+    if renderer == PortraitDrawingPreview.comparisonRenderer, physicalHeightMM == 100, appearance == nil {
+      return try PortraitDrawingPreview.referencePNG(program)
+    }
     guard renderer == PortraitDrawingPreview.rendererRevision,
       physicalHeightMM.isFinite, physicalHeightMM > 0 else { throw CorpusError.invalid("Unsupported preview recipe.") }
     return try PortraitDrawingPreview.png(program, physicalHeightMM: physicalHeightMM, appearance: appearance)

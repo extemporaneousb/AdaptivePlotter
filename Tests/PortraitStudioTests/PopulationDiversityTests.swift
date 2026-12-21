@@ -152,6 +152,24 @@ struct PopulationDiversityTests {
     } catch PopulationError.noVariation {}
   }
 
+  @Test("Fixed ranking ignores a substituted score and refuses an incompatible membership")
+  func substitutedMetrics() throws {
+    let index = try fixture()
+    var engine = PortraitEvolution(index: index, seed: 809)
+    let members = try engine.start(study: .styles).members
+    let source = members[0]
+    let altered = PopulationMetrics(family: source.metrics.family, salience: 1, coverage: 1, featureCoverage: 1,
+      faceInk: 0, crowding: 0, ink: 1, lifts: source.lines.count, shares: [:])
+    let fake = PopulationMember(id: source.id, name: source.name, lines: source.lines, parents: [], metrics: altered)
+    #expect(fake.metrics.score != source.metrics.score)
+    #expect(try PopulationScorer.fixed.scores([fake], index: index) == [source.metrics.score])
+    let invalid = PopulationMember(id: source.id, name: source.name, lines: Array(source.lines.reversed()),
+      parents: [], metrics: source.metrics)
+    for scorer in [PopulationScorer.unscored, .fixed] {
+      #expect(throws: PopulationError.self) { try scorer.scores([invalid], index: index) }
+    }
+  }
+
   @Test("Fixed scores match the frozen proxy for every candidate in slate order")
   func fixedScoring() throws {
     let index = try fixture()

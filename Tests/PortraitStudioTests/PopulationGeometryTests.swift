@@ -28,6 +28,17 @@ struct PopulationGeometryTests {
     #expect(throws: PlotterModelError.self) { try PopulationGeometry.validate([a, b], aspect: 1, width: 0.4) }
   }
 
+  @Test("Distinct collinear marks cannot close a positive break under round pen caps")
+  func caps() throws {
+    let a = line(0.1, 0.2, 0.4, 0.2)
+    let b = line(0.403, 0.2, 0.6, 0.2)
+    let c = line(0.605, 0.2, 0.7, 0.2)
+    let inputs = [a, b, c]
+    #expect(try PopulationGeometry.resolve(inputs, aspect: 1, width: 0.4) == [a, c])
+    #expect(try PopulationGeometry.conflicts(inputs, aspect: 1, width: 0.4) == [[1], [0], []])
+    #expect(PopulationGeometry.compatibleSelection(inputs, aspect: 1, width: 0.4).indices == [0, 2])
+  }
+
   @Test("A retraced polyline splits without a connector or duplicate ink")
   func retracing() throws {
     let source = [CGPoint(x: 0.1, y: 0.2), CGPoint(x: 0.4, y: 0.2),

@@ -189,3 +189,47 @@ public enum DrawingMaterialFeasibility {
     }
   }
 }
+
+extension DrawingMaterialFeasibility {
+  package enum Refusal: Error { case shortStroke(Int), crowded, incomplete }
+
+  /// Fail closed on the first conflict or exhausted budget. The same bounded
+  /// policy runs on compiled reference, placed and nominal wire coordinates.
+  /// Unlike the historical diagnostic, admission also protects round-cap gaps.
+  package static func admit(strokes: Int, span: Double, width: Double, length: Double, spacing: Double,
+    points: (Int) throws -> [CGPoint]) throws {
+    guard strokes > 0, width > 0, length >= width, spacing >= width,
+      span.isFinite, span > 0, length.isFinite, spacing.isFinite else { throw Refusal.incomplete }
+    var index = DrawingMaterialSegmentIndex(spacing: spacing, span: span,
+      maximumSegments: maximumSegments, maximumEntries: maximumIndexEntries)
+    // This bounded verdict is cached and also replayed during archive
+    // verification. Cancellation of a UI observer must not change the verdict.
+    var work = DrawingMaterialGeometryWork(maximumPairs: maximumPairChecks, maximumSpatial: maximumSpatialChecks,
+      cancellationCheck: {})
+    var remaining = maximumSegments
+    do {
+      for i in 0..<strokes {
+        let path = try points(i)
+        guard let first = path.first, path.count > 1, path.count - 1 <= remaining else { throw Refusal.incomplete }
+        remaining -= path.count - 1
+        var edges = [DrawingMaterialSegment]()
+        var total = 0.0
+        for (a, b) in zip(path, path.dropFirst()) where a != b {
+          let edge = DrawingMaterialSegment(a, b)
+          total += edge.length
+          edges.append(edge)
+        }
+        guard total.isFinite else { throw Refusal.incomplete }
+        guard total >= length * (1 - 1e-10) else { throw Refusal.shortStroke(i + 1) }
+        for (j, edge) in edges.enumerated() {
+          let segment = DrawingMaterialPathSegment(edge, strokeIndex: i, ordinal: j,
+            closesStroke: j == edges.count - 1 && first == path.last)
+          if try index.visitConflicts(with: segment, work: &work, capDiameter: width, { _, _ in true }) {
+            throw Refusal.crowded
+          }
+          try index.insert(segment)
+        }
+      }
+    } catch is DrawingMaterialGeometryBudgetError { throw Refusal.incomplete }
+  }
+}

@@ -22,6 +22,10 @@ struct DrawingMaterialDetailTests {
       if !app.drawingTargetIsVisible { try await fixture.submit(.showTarget) }
       try await waitUntil { app.drawingDeviceDetailStatus?.contains("The schedule has") == true }
       #expect(materials.activeRecord == nil)
+      let reference = try #require(app.drawingRunSnapshot?.preparation.preparedPlot?.preparation.capture.target.material)
+      #expect(reference.nominalWidthMM == nil && reference.widthSource == nil)
+      let widest = try #require(app.drawingDraftSnapshot.program?.strokes.map(\.style.nominalLineWidth).max())
+      #expect(reference.minimumCenterlineSpacingMM == DrawingMaterialGeometryPolicy.minimumCenterlineSpacing(width: widest))
       #expect(app.materialAssessmentUnavailableReason != nil)
       #expect(app.drawingDeviceDetailStatus?.contains("coalesced") == true)
 
@@ -50,6 +54,27 @@ struct DrawingMaterialDetailTests {
       #expect(await fixture.machine.requestedFeeds == feeds)
       #expect(await fixture.machine.requestedPenCommands == pens)
       #expect(await fixture.planGate.request == nil)
+      await app.shutdown()
+    } catch {
+      await app.shutdown()
+      throw error
+    }
+  }
+
+  @Test("A border too close to the artwork blocks ordinary Draw even without a selected material")
+  func referencePenBlocksBorder() async throws {
+    let fixture = try await DrawingWorkbenchApplicationFixture.make()
+    defer { fixture.stores.remove() }
+    let app = fixture.application
+    do {
+      try await fixture.submit(.showTarget)
+      try await fixture.submit(.setUniformScale(0.25))
+      try await fixture.submit(.setDrawBorder(true))
+      try await fixture.submit(.assertPaperCoverage)
+      try await waitUntil { app.drawingRunSnapshot?.preparation == .refused(.insufficientMaterialDetail) }
+      #expect(app.drawingRunSnapshot?.readiness != .ready)
+      #expect(await fixture.planGate.request == nil)
+      #expect(await fixture.machine.requestedDrawingStrokes.isEmpty)
       await app.shutdown()
     } catch {
       await app.shutdown()

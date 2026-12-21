@@ -7,60 +7,79 @@ import PortraitArtists
 import PortraitCore
 import PortraitLibrary
 
-/// The sheet shares each admitted pool mark across its visible and reserve
-/// members. The canvas reads ordered membership and only applies a viewport.
+/// The mark bank is authoring input only. Each displayed occurrence is bound
+/// to the same receipt, style, IDs and ordered Stroke program as a fresh save.
 struct PopulationSheet: Sendable {
   let record: PopulationRecord
   let field: AxisAlignedBounds<FieldSpace>
-  private let paths: [Int: DrawingRenderPath<FieldSpace>]
-  private let membership: [UUID: [Int]]
-  let appearance: DrawingStrokeAppearance
+  let style: StrokeStyle
+  let nominalPenWidthMM: Double?
+  private struct Entry: Sendable {
+    let member: PopulationMember
+    let artwork: PopulationArtwork
+    let fixedScore: Double
+  }
+  private let admitted: [UUID: Entry]
   let requiresRegeneration: Bool
   var nextRanking: PopulationRanking?
   var fallback: String?
   var isReviewOnly: Bool { record.pool.isHistorical || requiresRegeneration }
+  var appearance: DrawingStrokeAppearance { .init(source: .nominal, widthMM: nominalPenWidthMM) }
 
-  func geometry(for member: PopulationMember) -> DrawingRenderGeometry<FieldSpace>? {
-    guard let indices = membership[member.id], indices == member.lines else { return nil }
-    return DrawingRenderGeometry(paths: indices.compactMap { paths[$0] })
+  var referenceLabel: String {
+    guard let width = record.pool.fieldWidth else { return "No reference pen recorded" }
+    return "Reference · 100 mm high · \(width.formatted()) mm pen. Plot size and device unchecked."
   }
 
-  init(_ record: PopulationRecord, useRetainedGeometry: Bool = false) throws {
+  func artwork(for member: PopulationMember) -> PopulationArtwork? {
+    guard let entry = admitted[member.id], entry.member == member else { return nil }
+    return entry.artwork
+  }
+
+  func fixedScore(for member: PopulationMember) -> Double? {
+    guard let entry = admitted[member.id], entry.member == member else { return nil }
+    return entry.fixedScore
+  }
+
+  func geometry(for member: PopulationMember) -> DrawingRenderGeometry<FieldSpace>? {
+    artwork(for: member)?.geometry
+  }
+
+  init(_ record: PopulationRecord, useRetainedGeometry: Bool = false,
+    profile: PenProfileID = PopulationIndex.referenceProfile, nominalPenWidthMM: Double? = nil) throws {
     self.record = record
-    let raster = record.pool.raster
-    let ratio = raster.sourceCropExtent?.aspectRatio ?? Double(raster.width) / Double(raster.height)
-    let extent = try Size2<FieldSpace>(width: 100 * ratio, height: 100)
+    let extent = try PopulationNativeProducer.fieldExtent(for: record.pool.raster)
     field = try AxisAlignedBounds(minX: 0, minY: 0, maxX: extent.width, maxY: extent.height)
-    let ink = DrawingStrokeAppearance(source: .nominal, widthMM: record.pool.fieldWidth)
-    appearance = ink
-    var shared = [Int: DrawingRenderPath<FieldSpace>]()
-    var members = [UUID: [Int]]()
-    var unproven = false
-    for member in record.search.reviewable where members[member.id] == nil {
+    let width = record.pool.fieldWidth ?? PortraitAuthoringModel.defaultStrokeStyle.nominalLineWidth
+    style = try StrokeStyle(nominalLineWidth: width, penProfileID: profile)
+    self.nominalPenWidthMM = nominalPenWidthMM
+    guard record.pool.isHistorical || record.index.matches(record.pool) else { throw PopulationError.invalidHistory }
+    var members = [UUID: Entry]()
+    var unproven = record.pool.isHistorical
+    for member in record.search.reviewable {
       try Task.checkCancellation()
-      let lines: [[CGPoint]]
-      if record.pool.isHistorical {
-        lines = try record.index.paths(for: member)
-      } else if useRetainedGeometry {
-        if let checked = try? record.index.checkedPaths(for: member) {
-          lines = checked
-        } else {
-          try Task.checkCancellation()
-          lines = try record.index.paths(for: member)
-          unproven = true
-        }
-      } else {
-        lines = try record.index.checkedPaths(for: member)
+      if let existing = members[member.id] {
+        guard existing.member == member else { throw PopulationError.invalidHistory }
+        continue
       }
-      members[member.id] = member.lines
-      for (index, line) in zip(member.lines, lines) where shared[index] == nil {
-        let points = try PopulationNativeProducer.fieldPath(line, field: extent)
-        let id = PopulationNativeProducer.Evidence.displayedID(pool: record.poolDigest, index: index)
-        shared[index] = DrawingRenderPath(id: id, points: points, appearance: ink, width: ink.widthMM)
+      // Preserve the archive and recovery controls. Never paint unchecked paths.
+      guard !record.pool.isHistorical else { continue }
+      do {
+        let receipt = try record.provenance(member, style: style, nominalPenWidthMM: nominalPenWidthMM)
+        let artwork = try record.index.artwork(for: member, style: style, provenance: receipt)
+        guard artwork.program.fieldExtent == extent, record.pool.fieldWidth == style.nominalLineWidth,
+          nominalPenWidthMM == nil || nominalPenWidthMM == style.nominalLineWidth else {
+          throw PopulationError.invalidHistory
+        }
+        let metrics = try record.index.metrics(for: artwork, member: member)
+        members[member.id] = Entry(member: member, artwork: artwork, fixedScore: metrics.score)
+      } catch {
+        try Task.checkCancellation()
+        guard useRetainedGeometry else { throw error }
+        unproven = true
       }
     }
-    paths = shared
-    membership = members
+    admitted = members
     requiresRegeneration = unproven
   }
 }
@@ -262,14 +281,14 @@ extension PortraitAuthoringModel {
     let run = PopulationWorkspace.SwiftSketchPreview(photo: photo.reference, title: photo.metadata.title,
       options: population.options, width: strokeStyle.nominalLineWidth)
     population.swiftSketch = run
-    let worker = population.worker
+    let worker = population.worker, profile = strokeStyle.penProfileID, nominal = nominalPenWidthMM
     population.swiftSketchTask = Task { [weak population] in
       defer { population?.swiftSketchTask = nil }
       let result: Result<PopulationSheet, Error>
       do {
         let sheet = try await worker.population(photo: run.photo, data: photo.data, options: run.options,
           study: .models, rounds: 0, parent: nil, store: store, seed: 0, width: run.width,
-          inference: inference, id: run.id, request: .artist(.swiftSketch))
+          inference: inference, id: run.id, request: .artist(.swiftSketch), profile: profile, nominalPenWidthMM: nominal)
         result = .success(sheet)
       } catch { result = .failure(error) }
       if Task.isCancelled {
@@ -308,7 +327,8 @@ extension PortraitAuthoringModel {
     let options = population.options
     let result = try await population.worker.population(photo: photo, data: data, options: options,
       study: .audition, rounds: 0, parent: nil, store: store,
-      seed: 0, width: strokeStyle.nominalLineWidth, request: .artist(artist))
+      seed: 0, width: strokeStyle.nominalLineWidth, request: .artist(artist),
+      profile: strokeStyle.penProfileID, nominalPenWidthMM: nominalPenWidthMM)
     try Task.checkCancellation()
     guard currentPhotoRef == photo, population.options == options else { throw CancellationError() }
     return result
@@ -318,7 +338,7 @@ extension PortraitAuthoringModel {
     let record = sheet.record
     guard acceptsChanges, !isBusy, !needsRecovery, let store = populationStore,
       record.summary.photo == currentPhotoRef, record.summary.options == population.options,
-      record.pool.fieldWidth == strokeStyle.nominalLineWidth, record.search.selectedArtist != nil,
+      sheet.style == strokeStyle, sheet.nominalPenWidthMM == nominalPenWidthMM, record.search.selectedArtist != nil,
       record.search.selectedArtist != .swiftSketch || currentSwiftSketch?.id == record.summary.id,
       record.summary.previous == nil, record.search.members.contains(where: { $0.id == selection })
     else { return false }
@@ -359,7 +379,7 @@ extension PortraitAuthoringModel {
       guard population.clockID == clockID else { return }
     } else if automatic || population.playing { return }
     if evolving && (parent == nil || population.isReviewOnly || population.fitting != nil) { return }
-    let width = strokeStyle.nominalLineWidth
+    let width = strokeStyle.nominalLineWidth, profile = strokeStyle.penProfileID, nominal = nominalPenWidthMM
     let options = retained?.summary.options ?? population.options
     let study: PopulationStudy
     if case .styles = request { study = .audition }
@@ -377,7 +397,8 @@ extension PortraitAuthoringModel {
       try Task.checkCancellation()
       return try await worker.population(photo: photo, data: data, options: options, study: study,
         rounds: rounds, parent: parent, store: store, seed: seed, width: width, automatic: automatic,
-        visibleIDs: visible, retainedCrop: retained?.pool.raster, id: roundID, corpus: corpus, ranking: ranking, request: request)
+        visibleIDs: visible, retainedCrop: retained?.pool.raster, id: roundID, corpus: corpus, ranking: ranking, request: request,
+        profile: profile, nominalPenWidthMM: nominal)
     }
   }
 
@@ -402,9 +423,9 @@ extension PortraitAuthoringModel {
       guard await selectPhoto(photo, preservingPreviousPhotoOnFailure: true) == nil else { return false }
     }
     guard currentPhotoRef == photo, !Task.isCancelled else { return false }
-    let worker = population.worker
+    let worker = population.worker, profile = strokeStyle.penProfileID, nominal = nominalPenWidthMM
     let published = await runPopulation(photo: photo, status: "Opening drawings…") {
-      try await worker.restore(summary, store: store)
+      try await worker.restore(summary, store: store, profile: profile, nominalPenWidthMM: nominal)
     }
     return published && currentPhotoRef == photo && population.selectedID == id && error == nil && !Task.isCancelled
   }
@@ -616,6 +637,7 @@ extension PortraitAuthoringModel {
       return nil
     }
     let style = strokeStyle, width = nominalPenWidthMM, intent = photoPresentationRevision
+    let reviewed = population.sheet?.artwork(for: member)?.program
     let maySaveNewGeometry = !population.isReviewOnly
     // Recovery replays the same transaction and exact review bytes.
     let eventID = UUID(), eventDate = Date()
@@ -670,7 +692,7 @@ extension PortraitAuthoringModel {
         await corpus?.finish(rejecting: error)
         throw error
       }
-      guard let admittedDraft else { throw PopulationError.invalidHistory }
+      guard let admittedDraft, reviewed == admittedDraft.drawing.program else { throw PopulationError.invalidHistory }
       prepared = try await PopulationNativeDrawing.prepare(in: store.library, draft: admittedDraft, title: member.name)
       attemptedRetention = true
       let next = try await store.retainPopulationMember(member.id, prepared: prepared,

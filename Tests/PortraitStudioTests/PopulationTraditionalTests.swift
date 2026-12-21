@@ -1,6 +1,8 @@
+import Drawing
 import CoreGraphics
 import DrawingLibrary
 import Foundation
+import PlotterModel
 @testable import PortraitArtists
 @testable import PortraitLibrary
 @testable import PortraitStudioUI
@@ -48,6 +50,31 @@ struct PopulationTraditionalTests {
     #expect(await model.shutdown())
   }
 
+  @Test("Hatch gallery, ranking, retention and reopen preserve the same compiled ink")
+  func hatchRetention() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = PortraitAuthoringModel(directory: root)
+    await model.open()
+    await model.addPhoto(data: try PopulationAuditionTests.source(), title: "Hatch")
+    model.population.options = .init(cropToFace: false, removeBackground: false)
+    let panel = try await model.previewArtist(.parallelHatch)
+    let member = try #require(panel.record.search.members.last)
+    let shown = try #require(panel.artwork(for: member))
+    let scored = try panel.record.index.artwork(for: member)
+    let image = try PortraitDrawingPreview.referencePNG(shown.program)
+    #expect(try PortraitDrawingPreview.referencePNG(scored.program) == image)
+    try #require(await model.useArtist(panel, selection: member.id))
+    let ref = try #require(await model.savePopulationMember(member.id))
+    let store = try #require(model.populationStore)
+    let saved = try await store.library.drawing(ref)
+    #expect(saved.program == shown.program)
+    #expect(try PortraitDrawingPreview.png(saved) == image)
+    let reopened = try await store.population(panel.record.summary)
+    #expect(try PopulationSheet(reopened).artwork(for: member)?.program == shown.program)
+    #expect(await model.shutdown())
+  }
+
   @Test("Explore Artists uses the fixed portrait kernels without activating archived Engraving")
   func traditionalRanges() async throws {
     let root = DrawingEditFixture.root()
@@ -67,7 +94,15 @@ struct PopulationTraditionalTests {
       let marks = try #require(record.pool.bank.layers[artist])
       for member in record.search.members {
         #expect(member.lines.allSatisfy { record.index.lines[$0].artist == artist })
-        _ = try record.index.checkedPaths(for: member)
+        let artwork = try #require(panel.artwork(for: member))
+        let program = artwork.program
+        let paths = try record.index.checkedPaths(for: member)
+        let expected = try paths.map { try PopulationNativeProducer.fieldPath($0, field: program.fieldExtent) }
+        #expect(program.strokes.map(\.path.points) == expected)
+        #expect(try StrokeCompiler.compile(StrokeCompiler.decompile(program)) == program)
+        let scored = try record.index.artwork(for: member)
+        #expect(try CorpusPresentedGeometry(reference: program).render()
+          == CorpusPresentedGeometry(reference: scored.program).render())
       }
       if artist == .parallelHatch {
         #expect(marks.allSatisfy { $0.points.first?.y == $0.points.last?.y })

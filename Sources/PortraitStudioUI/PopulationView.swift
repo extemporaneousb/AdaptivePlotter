@@ -142,7 +142,7 @@ struct PopulationView: View {
       if let sheet = displayed {
         if sheet.requiresRegeneration {
           HStack {
-            Label("Some candidates do not pass the current material check.", systemImage: "exclamationmark.triangle")
+            Label("Unsupported drawings are hidden. The original history is preserved.", systemImage: "exclamationmark.triangle")
               .foregroundStyle(.secondary)
             Spacer()
             Button("Draw again from this crop", systemImage: "arrow.clockwise") {
@@ -151,8 +151,7 @@ struct PopulationView: View {
           }.font(.callout)
         }
         if reviewing || sheet.isReviewOnly {
-          Text(sheet.isReviewOnly && sheet.appearance.source == .nominal
-            ? "Retained nominal width" : sheet.appearance.source.label)
+          Text(sheet.referenceLabel)
             .font(.caption).foregroundStyle(.secondary)
             .accessibilityIdentifier("population.inkAppearance")
           gallery(sheet)
@@ -329,9 +328,9 @@ struct PopulationView: View {
       HStack {
         Text(sheet.record.index.composition(member))
         Spacer()
-        if !sheet.isReviewOnly {
-          Text("Fixed score " + member.metrics.score.formatted(.number.precision(.fractionLength(3))))
-            .help("The stored geometry score for this drawing.")
+        if !sheet.isReviewOnly, let score = sheet.fixedScore(for: member) {
+          Text("Fixed score " + score.formatted(.number.precision(.fractionLength(3))))
+            .help("Computed from the compiled drawing and its source crop.")
         }
       }.font(.callout.monospacedDigit()).foregroundStyle(.secondary)
       specimen(sheet, member: member, large: true)
@@ -499,7 +498,7 @@ struct PopulationView: View {
   }
 
   private func printView(_ sheet: PopulationSheet, member: PopulationMember) -> some View {
-    StudioPopulationCanvas(geometry: sheet.geometry(for: member), field: sheet.field)
+    StudioPopulationCanvas(artwork: sheet.artwork(for: member))
       .clipShape(RoundedRectangle(cornerRadius: 9)).contentShape(Rectangle())
       .accessibilityValue(sheet.appearance.source.label)
   }

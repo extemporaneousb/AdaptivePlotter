@@ -56,7 +56,10 @@ struct PortraitPlotEstimateTests {
     let loop: [(Double, Double)] = [(5.0, 5.0), (5.2, 5), (5, 5)]
     let boundary: [(Double, Double)] = [(94.9, 1.0), (95.3, 1)]
     let full = try artwork([dense, loop, boundary])
-    #expect(PortraitPlotEstimate(program: full, policy: policy)?.meetsMinimums == true)
+    let reversal = try #require(PortraitPlotEstimate(program: full, policy: policy))
+    #expect(reversal.firstViolation == nil)
+    #expect(reversal.clearanceFailure != nil && !reversal.meetsMinimums)
+    #expect(try PortraitPlotEstimate(program: artwork([dense, boundary]), policy: policy)?.meetsMinimums == true)
     let tiny: [(Double, Double)] = [(2.0, 2.0), (2.1, 2), (2, 2), (2.1, 2), (2, 2), (2.1, 2)]
     let program = try artwork([dense, tiny, [(8, 8), (8.3, 8)], [(0, 0), (0.1, 0)]])
     let estimate = try #require(PortraitPlotEstimate(program: program, policy: policy))

@@ -323,7 +323,8 @@ public struct DrawingPlanRequest: Codable, Hashable, Sendable {
         penActuationProfile: penActuationProfile)
     }
     if let preparation = devicePreparation {
-      guard preparation.capture.planHash == plan.contentHash, preparation.motionRecipe == motionRecipe,
+      guard preparation.capture.revision == DrawingDeviceCapture.policyRevision,
+        preparation.capture.planHash == plan.contentHash, preparation.motionRecipe == motionRecipe,
         preparation.capture.target.acceptedMovementBounds == acceptedMovementBounds else {
         throw DrawingPlanRequestError.invalidDevicePreparation
       }

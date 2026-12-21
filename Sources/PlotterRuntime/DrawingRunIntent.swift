@@ -173,7 +173,7 @@ public struct DrawingRunAttemptContext: Codable, Hashable, Sendable {
   /// by ordinary preparation. A stale profile can still supply declared width.
   public static func targetMaterial(profile: DrawingMaterialProfileRevision?,
     applicability: DrawingMaterialApplicability?, paperStock: String?, registration: TipCameraRegistration,
-    drawingFeed: Double, pen: PenActuationProfile) -> DrawingTarget.Material {
+    drawingFeed: Double, pen: PenActuationProfile, referenceProgram: DrawingProgram? = nil) -> DrawingTarget.Material {
     let measurementIsApplicable: Bool
     if let paperStock, let applicability,
       let current = try? DrawingMaterialApplicability(registration: registration,
@@ -185,7 +185,9 @@ public struct DrawingRunAttemptContext: Codable, Hashable, Sendable {
     let selected = profile.map {
       DrawingMaterialGeometryPolicy.selectWidth(profile: $0, measurementIsApplicable: measurementIsApplicable)
     }
-    let width = selected?.width
+    // When no material is selected, retain the compiled reference pen's
+    // minimums without claiming a measured or declared physical width.
+    let width = selected?.width ?? referenceProgram?.strokes.map(\.style.nominalLineWidth).max()
     return DrawingTarget.Material(profileKey: profile?.key, paperStock: paperStock,
       nominalWidthMM: profile?.nominalWidthMM, widthSource: selected?.source,
       applicableQualification: selected?.qualification, applicableDepositedWidth: selected?.depositedWidth,
@@ -326,7 +328,8 @@ public struct DrawingRunIntentBody: Codable, Hashable, Sendable {
     }
     let material = DrawingRunAttemptContext.targetMaterial(profile: context.materialProfile,
       applicability: context.materialApplicability, paperStock: context.paperStock, registration: context.registration,
-      drawingFeed: context.drawingFeedMMPerMinute, pen: context.penActuationProfile)
+      drawingFeed: context.drawingFeedMMPerMinute, pen: context.penActuationProfile,
+      referenceProgram: device.revision >= 2 ? context.program : nil)
     guard let recipe = context.motionRecipe, let observationPlan, device.planHash == plan.contentHash,
       device.target.field == context.program.fieldExtent, device.target.material == material,
       device.target.acceptedMovementBounds == observationPlan.acceptedMovementBounds,

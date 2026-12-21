@@ -373,7 +373,7 @@ struct PlotterDrawingRunEpisodeTests {
       style: StrokeStyle(nominalLineWidth: 0.4,
         penProfileID: PenProfileID(fixture.registration.applicability.toolAssembly.rawValue)))
     let built = PlotterDrawingPlanningAdapter.buildDraft(program: program, machineCenter: nil,
-      uniformScale: 0.02, rotationDegrees: 0, drawableRegion: fixture.drawableRegion,
+      uniformScale: 0.8, rotationDegrees: 0, drawableRegion: fixture.drawableRegion,
       registration: fixture.registration, drawBorder: true)
     let borderFirstProgram = try #require(built.program)
     let borderFirstPlan = try #require(built.plan)
@@ -469,7 +469,7 @@ struct PlotterDrawingRunEpisodeTests {
       program: program, machineCenter: try Point2(
         x: (fixture.registration.applicabilityRectangle.minX + fixture.registration.applicabilityRectangle.maxX)/2,
         y: (fixture.registration.applicabilityRectangle.minY + fixture.registration.applicabilityRectangle.maxY)/2),
-      uniformScale: 0.02, rotationDegrees: 0,
+      uniformScale: 0.8, rotationDegrees: 0,
       drawableRegion: fixture.drawableRegion, registration: fixture.registration,
       drawBorder: drawBorder)
     let plan = PlotterDrawingRunPlan(

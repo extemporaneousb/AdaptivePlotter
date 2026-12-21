@@ -144,7 +144,7 @@ package enum StudioArtists {
     help: "Trace a prepared crop for comparison or redraw a verified Flow recipe at a new size.",
     symbol: "scribble", accessibilityID: "drawing.flow", input: .photo)) { PortraitFlowDrawingProducer(host: $0) }
   package static let population = Route(descriptor: Descriptor(
-    id: "adaptiveplotter.population", revision: "1", title: "Draw",
+    id: DrawingProducerReceipt.populationID, revision: "1", title: "Draw",
     help: "Draw different interpretations of this crop on this Mac.",
     symbol: "square.grid.3x2.fill", accessibilityID: "population.generate", input: .photo)) { PopulationNativeProducer(host: $0) }
   package static let artwork = [codex.descriptor, stroke.descriptor, flow.descriptor, population.descriptor]
