@@ -110,10 +110,7 @@ package struct StudioRankingTask: Codable, Sendable {
     guard slatePrograms.map({ $0.map { $0.id.rawValue } }) == slate else { throw StudioRankingError.invalid }
     slateAliases = try slatePrograms.map { pair in
       try pair.map { program in
-        guard program.fieldExtent == context.field, program.strokes.count <= context.budget.maximumStrokes,
-          program.strokes.reduce(0, { $0 + $1.path.points.count }) <= context.budget.maximumPoints,
-          program.strokes.allSatisfy({ $0.style == context.style }) else { throw StudioRankingError.invalid }
-        return try ExchangeDigest.hash(StudioPresentation.geometry(program, context: context).render())
+        try ExchangeDigest.hash(context.artwork(program).referencePNG())
       }
     }
     self.seed = seed
@@ -163,14 +160,10 @@ package struct StudioRankingTask: Codable, Sendable {
           proof.rubric == Self.question, !proof.aliases, event.winner != nil, pair.count == 2
         else { throw StudioRankingError.unavailable }
         let features = try zip(pair, proof.commitments).map { program, binding in
-          let geometry = try StudioPresentation.geometry(program, context: context)
-          guard program.fieldExtent == context.field, program.strokes.count == binding.strokes,
-            program.strokes.reduce(0, { $0 + $1.path.points.count }) == binding.points,
-            program.strokes.allSatisfy({ $0.style == context.style }),
-            ExchangeDigest(program.contentHash) == binding.program,
-            try ExchangeDigest.hash(DrawingArtifactCoding.encoder().encode(geometry)) == binding.geometry,
-            try ExchangeDigest.hash(geometry.render()) == binding.preview else { throw StudioRankingError.invalid }
-          return try StudioRanking.features(image: image, paths: program.strokes.map(\.path.points), field: context.field)
+          let artwork = try context.artwork(program)
+          guard try StudioPresentation.Commitment.render(artwork, input: binding.input).proof == binding
+          else { throw StudioRankingError.invalid }
+          return try StudioRanking.features(image: image, artwork: artwork)
         }
         example = .init(first: features[0], second: features[1], preferFirst: event.vote == .preferFirst)
         reason = "included"

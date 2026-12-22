@@ -1,7 +1,6 @@
 import CoreGraphics
 import DrawingLibrary
 import Foundation
-import ImageIO
 import PlotterModel
 import PortraitArtists
 import PortraitCore
@@ -24,33 +23,27 @@ package struct StudioFlowGuide: Sendable {
     guard drawing.input == .present(photo.frozen.reference), program.fieldExtent == photo.field else {
       throw StudioCropError.cropGeometry
     }
-    let appearance = target.map {
-      DrawingStrokeAppearance.placed(style, targetMaterial: $0.material, unknownAuthoredWidth: true)
-    } ?? .unknown
-    let recipe = target == nil && requestedSize == nil ? CorpusPreviewRecipe(drawing)
-      : CorpusPreviewRecipe(physicalHeightMM: requestedSize?.height ?? CorpusPreviewRecipe(drawing).physicalHeightMM,
-        appearance: appearance)
-    return try make(drawing: drawing, preview: recipe)
+    return try make(drawing: drawing, target: target)
   }
 
-  /// The same route also accepts a prior artist draft for visual revision.
-  package static func make(drawing: Drawing, preview: CorpusPreviewRecipe? = nil) throws -> Self {
-    try Task.checkCancellation()
-    try drawing.capabilities.require(.preview)
-    let program = drawing.program, summary = drawing.cachedSummary
-    let png = try preparedPNG(program, preview: preview ?? CorpusPreviewRecipe(drawing))
-    let geometry = try reference(program, pointCount: summary.pointCount)
-    try Task.checkCancellation()
-    return Self(png: png, geometry: geometry, strokeCount: summary.strokeCount, pointCount: summary.pointCount)
+  /// The guide may change color encoding but never the reviewed geometry.
+  package static func make(drawing: Drawing, target: DrawingTarget? = nil) throws -> Self {
+    try make(artwork: ArtistArtwork(drawing: drawing, target: target))
   }
 
-  /// The ordinary preview includes a renderer text tag. Only send freshly
-  /// encoded, opaque luminance pixels from that exact full-field preview.
-  private static func preparedPNG(_ program: DrawingProgram, preview: CorpusPreviewRecipe) throws -> Data {
-    let rendered = try preview.render(program)
-    guard let source = CGImageSourceCreateWithData(rendered as CFData, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-      let gray = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
+  static func make(artwork: ArtistArtwork) throws -> Self {
+    try Task.checkCancellation()
+    let program = artwork.program
+    let count = program.strokes.reduce(0) { $0 + $1.path.points.count }
+    let png = try preparedPNG(artwork)
+    let geometry = try reference(program, pointCount: count)
+    try Task.checkCancellation()
+    return Self(png: png, geometry: geometry, strokeCount: program.strokes.count, pointCount: count)
+  }
+
+  private static func preparedPNG(_ artwork: ArtistArtwork) throws -> Data {
+    let image = try artwork.referenceImage()
+    guard let gray = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
         bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
     else { throw PortraitDrawingError.unreadableImage }
     gray.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
@@ -60,7 +53,7 @@ package struct StudioFlowGuide: Sendable {
 
   static let maximumGeometryBytes = 16 * 1024
 
-  private static func reference(_ program: DrawingProgram, pointCount: Int) throws -> String {
+  static func reference(_ program: DrawingProgram, pointCount: Int) throws -> String {
     try Task.checkCancellation()
     // Even " 0 0" requires four bytes. A multi-style reference may not
     // project to single-pen Stroke, but still has usable path landmarks.
@@ -72,7 +65,7 @@ package struct StudioFlowGuide: Sendable {
     // mid-path or represent the landmarks as a complete Stroke document.
     let field = program.fieldExtent
     var text = """
-      Path landmarks only. The image shows all \(program.strokes.count) paths.
+      Path landmarks only. The program contains \(program.strokes.count) paths.
       Each row gives a path number and sampled x y pairs in order, lower-left origin.
       Field width \(field.width), height \(field.height). Longer paths have priority.
 

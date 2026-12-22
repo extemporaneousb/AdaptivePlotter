@@ -56,7 +56,7 @@ struct FrameReferencePresentationTests {
         #expect(!visible.overlays.contains(legacy))
         #expect(visible.overlays.filter { $0.provenance.kind == .acceptedBoundary }.count == (boundary ? 1 : 0))
         #expect(visible.overlays.filter { $0.provenance.kind == .drawingRegion }.count == (region ? 1 : 0))
-        #expect(visible.targetPreview?.strokes == surface.drawingStudioCanvas?.targetPreview?.strokes)
+        #expect(visible.targetPreview?.renderGeometry == surface.drawingStudioCanvas?.targetPreview?.renderGeometry)
       }
     }
     let editing = ActionSurfaceOverlayContent(presentation: surface, replacesDrawingRegion: true)
@@ -353,7 +353,7 @@ struct FrameReferencePresentationTests {
     #expect(hiddenSurface.displayedFrame?.frame.contentSHA256 == surface.displayedFrame?.frame.contentSHA256)
     #expect(app.drawingTargetIsVisible)
     let hiddenTarget = try #require(ActionSurfaceOverlayContent(presentation: hiddenSurface).targetPreview)
-    #expect(hiddenTarget.strokes == ActionSurfaceOverlayContent(presentation: surface).targetPreview?.strokes)
+    #expect(hiddenTarget.renderGeometry == ActionSurfaceOverlayContent(presentation: surface).targetPreview?.renderGeometry)
     #expect(!hiddenSurface.showsMachineBoundary && hiddenSurface.showsDrawingRegion)
     try await render(ActionSurface(presentation: hiddenSurface, plotterUIProjection: hidden.semantic,
       plotterUIIntentSink: app), path: "/tmp/reference-frames-hidden.png", width: 800, height: 600)

@@ -25,9 +25,13 @@ public struct CorpusPresentedGeometry: Codable, Equatable, Sendable {
   /// A reference width describes the comparison field. It is not a
   /// measurement of the pen. Preserve the archived comparison wire format.
   package init(reference program: DrawingProgram) throws {
-    let extent = program.fieldExtent
+    try self.init(artwork: ArtistArtwork(program))
+  }
+
+  package init(artwork: ArtistArtwork) throws {
+    let extent = artwork.program.fieldExtent
     let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: extent.width, maxY: extent.height)
-    self.init(field: field, geometry: PortraitDrawingPreview.referenceGeometry(program))
+    self.init(field: field, geometry: artwork.geometry)
   }
 
   public init(field: AxisAlignedBounds<FieldSpace>, geometry: DrawingRenderGeometry<FieldSpace>) {
@@ -44,7 +48,9 @@ public struct CorpusPresentedGeometry: Codable, Equatable, Sendable {
       zip(paths, program.strokes).allSatisfy { $0.points == $1.path.points }
   }
 
-  public func render() throws -> Data {
+  // Only retained evidence verification can reconstruct these historical
+  // pixels. Live comparisons render the corresponding ArtistArtwork.
+  func verifyPixels(_ bytes: Data) throws -> Bool {
     guard revision == Self.renderer, paths.count <= DrawingExchangeLimits.maximumStrokes else {
       throw CorpusError.invalid("Unsupported presentation geometry.")
     }
@@ -59,6 +65,6 @@ public struct CorpusPresentedGeometry: Codable, Equatable, Sendable {
     let geometry = DrawingRenderGeometry(paths: paths.map {
       DrawingRenderPath(id: $0.id, points: $0.points, appearance: $0.appearance, width: $0.width, isFrame: $0.isFrame)
     })
-    return try PortraitDrawingPreview.png(PortraitDrawingPreview.referenceImage(field: field, geometry: geometry))
+    return try PortraitDrawingPreview.verifiesReference(bytes, field: field, geometry: geometry)
   }
 }

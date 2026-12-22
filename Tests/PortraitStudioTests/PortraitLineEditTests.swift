@@ -5,7 +5,7 @@ import PlotterModel
 import PortraitArtists
 import PortraitCore
 @testable import PortraitLibrary
-import PortraitStudioUI
+@testable import PortraitStudioUI
 import Testing
 import ImageIO
 
@@ -15,7 +15,7 @@ struct PortraitLineEditTests {
   @Test("Picking chooses the closest visible polyline; lasso includes crossing segments, not just vertices")
   func geometry() throws {
     let program = try Self.program()
-    let geometry = PortraitLineSelectionGeometry(program: program, size: .init(width: 420, height: 420))
+    let geometry = PortraitLineSelectionGeometry(artwork: try ArtistArtwork(program), size: .init(width: 420, height: 420))
     let a = geometry.lines[0], b = geometry.lines[2]
     let midpoint = CGPoint(x: (a.points[0].x+a.points[1].x)/2, y: a.points[0].y)
     #expect(geometry.hit(midpoint, excluding: [], tolerance: 0.1) == a.id)
@@ -26,19 +26,21 @@ struct PortraitLineEditTests {
     #expect(geometry.lasso(small, excluding: [a.id]).isEmpty)
     #expect(!geometry.lasso(small, excluding: []).contains(b.id))
     #expect(geometry.lasso(Array(small.prefix(2)), excluding: []).isEmpty)
-    let enlarged = PortraitLineSelectionGeometry(program: program, size: .init(width: 840, height: 840))
+    let enlarged = PortraitLineSelectionGeometry(artwork: try ArtistArtwork(program), size: .init(width: 840, height: 840))
     #expect(enlarged.hit(enlarged.lines[0].points[0], excluding: []) == a.id)
   }
 
   @Test("Export PNG orientation agrees with y-up authored paths and the editor")
   func previewOrientation() throws {
-    let png = try PortraitDrawingPreview.png(Self.program())
+    let png = try PortraitDrawingPreview.referencePNG(Self.program())
     let imageSource = try #require(CGImageSourceCreateWithData(png as CFData,nil))
     let image = try #require(CGImageSourceCreateImageAtIndex(imageSource,0,nil))
     let data = try #require(image.dataProvider?.data)
     let bytes = try #require(CFDataGetBytePtr(data))
     func luminance(x: Double,y: Double) -> UInt8 {
-      let offset = Int(y * Double(image.height)) * image.bytesPerRow + Int(x * Double(image.width)) * 4
+      let inset = PortraitDrawingPreview.comparisonInset
+      let side = Double(PortraitDrawingPreview.comparisonSide) - inset * 2
+      let offset = Int(inset + y * side) * image.bytesPerRow + Int(inset + x * side) * 4
       return min(bytes[offset],bytes[offset+1],bytes[offset+2])
     }
     // Only the upper-right diagonal passes (80,80). Its vertical mirror is empty.
@@ -61,8 +63,8 @@ struct PortraitLineEditTests {
     defer { window.close() }
     let canvas = PortraitLineEditorNSView(frame: .init(x: 0,y: 0,width: 420,height: 420))
     window.contentView?.addSubview(canvas)
-    canvas.model = model; canvas.program = program; canvas.editingEnabled = true
-    let geometry = PortraitLineSelectionGeometry(program: program,size: canvas.bounds.size)
+    canvas.model = model; canvas.editingEnabled = true
+    let geometry = PortraitLineSelectionGeometry(artwork: try ArtistArtwork(program),size: canvas.bounds.size)
     let line = geometry.lines[0]
     let center = CGPoint(x: (line.points[0].x+line.points[1].x)/2,y: line.points[0].y)
     func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
@@ -88,11 +90,11 @@ struct PortraitLineEditTests {
     canvas.mouseUp(with: try mouse(.leftMouseUp,polygon[0]))
     #expect(model.selection == [line.id])
     canvas.keyDown(with: try key(51,"\u{7f}")); #expect(model.removed == [line.id])
-    canvas.removed = model.removed; canvas.tool = .restore; model.tool = .restore
+    canvas.tool = .restore; model.tool = .restore
     canvas.mouseDown(with: try mouse(.leftMouseDown,center)); canvas.mouseUp(with: try mouse(.leftMouseUp,center))
     #expect(model.removed.isEmpty)
     model.undo(); #expect(model.removed == [line.id]); model.redo(); #expect(model.removed.isEmpty)
-    canvas.removed = []; canvas.tool = .lasso; model.tool = .lasso
+    canvas.tool = .lasso; model.tool = .lasso
     let field = NSTextView(frame: .init(x: 0,y: 420,width: 100,height: 20))
     window.contentView?.addSubview(field); #expect(window.makeFirstResponder(field))
     #expect(!canvas.performKeyEquivalent(with: try key(6,"z",.command)))
@@ -118,14 +120,13 @@ struct PortraitLineEditTests {
     let canvas = PortraitLineEditorNSView(frame: .init(x: 0, y: 0, width: 560, height: 360))
     window.contentView?.addSubview(canvas)
     canvas.model = editor
-    canvas.program = base.program
     canvas.editingEnabled = true
     canvas.tool = .add
     func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
       try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil), modifierFlags: [],
         timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
     }
-    let geometry = PortraitLineSelectionGeometry(program: base.program, size: canvas.bounds.size)
+    let geometry = PortraitLineSelectionGeometry(artwork: try ArtistArtwork(drawing: base), size: canvas.bounds.size)
     let transform = try #require(geometry.transform)
     let start = CGPoint(x: transform.rect.midX - 10, y: transform.rect.midY - 10)
     let end = CGPoint(x: transform.rect.midX + 10, y: transform.rect.midY + 20)
@@ -139,7 +140,7 @@ struct PortraitLineEditTests {
     #expect(editor.draftCompilationCount == 0)
     #expect(canvas.geometryBuildCount == 2)
 
-    let resized = try #require(PortraitLineSelectionGeometry(program: base.program, size: canvas.bounds.size).transform)
+    let resized = try #require(PortraitLineSelectionGeometry(artwork: try ArtistArtwork(drawing: base), size: canvas.bounds.size).transform)
     canvas.mouseDown(with: try event(.leftMouseDown, at: start))
     canvas.mouseUp(with: try event(.leftMouseUp, at: end))
     #expect(editor.draftCompilationCount == 1)
@@ -148,7 +149,6 @@ struct PortraitLineEditTests {
     #expect(canvas.geometryBuildCount == 2)
 
     editor.selection = [added.id]; canvas.selected = editor.selection
-    canvas.program = editor.displayProgram
     canvas.tool = .reshape; canvas.canReshape = true
     let replacement = CGPoint(x: end.x, y: start.y)
     canvas.mouseDown(with: try event(.leftMouseDown, at: start))
@@ -161,6 +161,102 @@ struct PortraitLineEditTests {
     editor.undo(); #expect(editor.displayProgram?.strokes.last == added)
     editor.redo(); #expect(editor.displayProgram?.strokes.last == changed)
     #expect(try await library.drawings().entries.isEmpty)
+    await library.closeLibrary()
+  }
+
+  @Test("A rejected pen path clears the canvas, overlay and Save until an admitted revision returns")
+  func rejectedDraft() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let base = try Self.drawing()
+    let model = PortraitLineEditModel(base: base, sketches: PortraitSketchCollection(library: library))
+    await model.load()
+    let canvas = PortraitLineEditorNSView(frame: .init(x: 0, y: 0, width: 300, height: 300))
+    canvas.model = model
+    #expect(canvas.program == base.program && model.canSave)
+    model.addStroke(points: try [.init(x: 10, y: 10), .init(x: 10.1, y: 10)])
+    #expect(model.reviewIssue != nil && model.canUndo && !model.canSave)
+    #expect(canvas.program == nil && model.sourceArtwork == nil)
+    #expect(await model.save() == false)
+    model.showsOriginal = true
+    #expect(canvas.program == base.program && !model.canSave)
+    model.returnToEditing()
+    #expect(canvas.program == nil)
+    model.undo()
+    #expect(canvas.program == base.program && model.canSave)
+    model.redo()
+    #expect(canvas.program == nil && !model.canSave)
+    model.undo()
+    #expect(try await library.drawings().entries.isEmpty)
+    await library.closeLibrary()
+  }
+
+  @Test("Restore cannot paint a hidden duplicate or publish it alongside an admitted replacement")
+  func restoreProposal() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let base = try Self.drawing()
+    let editor = PortraitLineEditModel(base: base, sketches: PortraitSketchCollection(library: library))
+    await editor.load()
+    let hidden = base.program.strokes[0]
+    editor.remove([hidden.id])
+    editor.addStroke(points: hidden.path.points)
+    let visible = try #require(editor.displayProgram)
+    #expect(!visible.strokes.contains { $0.id == hidden.id })
+    editor.tool = .restore
+    #expect(editor.reviewIssue != nil && editor.canvasArtwork?.program == visible)
+    #expect(editor.sourceArtwork?.artwork.program == visible)
+    editor.restore([hidden.id])
+    #expect(editor.canvasArtwork == nil && editor.sourceArtwork == nil && !editor.canSave)
+    editor.undo()
+    let corrected = try #require(editor.displayProgram)
+    #expect(corrected.strokes == visible.strokes)
+    #expect(await editor.save())
+    #expect(editor.savedDrawing?.program == corrected)
+    await library.closeLibrary()
+  }
+
+  @Test("Photo alignment and archive masks admit the exact visible subset at its retained scale")
+  func overlayAdmission() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let data = FlowAuthoringFixture.image(4)
+    let ref = try await StudioPhotoStore(library: library).addPhoto(data: data, title: "Overlay")
+    let photo = try await library.photo(ref)
+    let crop = try await PortraitAuthoringRenderer().preparedCrop(photo: photo, data: data,
+      options: .init(cropToFace: false, removeBackground: false), displayedRaster: nil)
+    let base = try Self.drawing()
+    let style = base.program.strokes[0].style
+    var builder = StrokeDocumentBuilder(id: ProgramID(), fieldExtent: crop.field, source: base.program.source)
+    try builder.appendStroke([.init(x: 10, y: 20), .init(x: 40, y: 20)], style: style)
+    let hidden = try builder.appendStroke([.init(x: 10, y: 21), .init(x: 40, y: 21)], style: style)
+    let program = try StrokeCompiler.compile(builder.document())
+    #expect(try ArtistArtwork(program).geometry.paths.count == 2)
+    let units = try DrawingUnits(nominalPenWidthMM: 0.4,
+      intendedPhysicalFieldMM: .init(width: 0.4 * crop.field.width, height: 0.4 * crop.field.height))
+    let drawing = try Drawing(program: program, input: .present(crop.frozen.reference), parent: .none,
+      producer: base.producer, units: units)
+    let saved = try await library.retain(drawing, reason: "overlay", closure: .init(input: crop.frozen))
+    let selected = try await library.drawing(saved.reference)
+    let input = try await library.input(crop.frozen.reference)
+    #expect(throws: ArtistArtwork.Refusal.clearance) { try DrawingSourceOverlay(drawing: selected, input: input) }
+    let editor = PortraitLineEditModel(base: selected, sketches: PortraitSketchCollection(library: library))
+    await editor.load()
+    #expect(editor.canvasArtwork == nil && !editor.canSave)
+    editor.remove([hidden])
+    let checked = try #require(editor.sourceArtwork)
+    let overlay = try DrawingSourceOverlay(drawing: selected, input: input, draft: checked)
+    #expect(overlay.artwork.paths.map(\.id) == [program.strokes[0].id])
+    #expect(checked.artwork.geometry.paths.first?.width == 1)
+    #expect(try checked.artwork.referencePNG() == PortraitDrawingPreview.png(selected, removed: [1]))
+    #expect(throws: DrawingExchangeError.mismatchedParent) {
+      try DrawingSourceOverlay(drawing: drawing, input: input, draft: checked)
+    }
+    editor.undo()
+    #expect(editor.sourceArtwork == nil && !editor.canSave)
     await library.closeLibrary()
   }
 
@@ -192,17 +288,21 @@ struct PortraitLineEditTests {
     edit.restore([ids[1]])
     let points = try [Point2<FieldSpace>(x: 10, y: 10), .init(x: 25, y: 15), .init(x: 18, y: 30)]
     edit.selection = [ids[0]]; edit.reshapeSelected(points: points)
-    edit.addStroke(points: Array(points.reversed()))
+    edit.addStroke(points: try points.reversed().map { try .init(x: $0.x + 30, y: $0.y) })
     edit.remove([ids[2]])
     let compilationCount = edit.draftCompilationCount
-    #expect(compilationCount == 2)
+    // Membership changes now compile their exact surviving paths during
+    // review. Save must reuse the same checked artwork, including on retry.
+    #expect(compilationCount == 4)
+    let reviewed = try #require(edit.displayProgram)
     #expect(await edit.save())
-    #expect(edit.draftCompilationCount == compilationCount + 1)
+    #expect(edit.draftCompilationCount == compilationCount)
     let child = try #require(edit.savedDrawing)
+    #expect(child.program == reviewed)
     let reference = try #require(child.reference)
     #expect(await edit.save())
     #expect(edit.savedDrawing?.reference == reference)
-    #expect(edit.draftCompilationCount == compilationCount + 1)
+    #expect(edit.draftCompilationCount == compilationCount)
     #expect(child.parent == .present(try #require(pruned.reference)))
     #expect(child.program.strokes[0].id == ids[0] && child.program.strokes[0].path.points == points)
     #expect(child.program.strokes[0].style == base.program.strokes[0].style)

@@ -88,7 +88,13 @@ extension DrawingLibrary {
     let preview: Data?
     if let recipe = capture.previewRecipe {
       guard let program = capture.program else { throw CorpusError.invalid("Preview recipe requires a program.") }
-      preview = try capture.previewPNG ?? recipe.render(program)
+      do {
+        preview = try capture.previewPNG ?? recipe.render(program)
+      } catch let refusal as ArtistArtwork.Refusal {
+        // Keep rejected work available for diagnosis without producing a bitmap.
+        preview = nil
+        mark(.preview, refusal.localizedDescription)
+      }
     } else {
       preview = capture.previewPNG
       if preview == nil { mark(.preview, "No exact preview was captured.") }
@@ -104,7 +110,7 @@ extension DrawingLibrary {
     let attempt = CorpusAttempt(id: capture.id, outcome: capture.outcome, origin: capture.origin,
       provenance: capture.provenance, custody: custody, sourceProof: sourceProof, drawing: capture.drawing, drawingProof: drawingEvidence?.1, targetBasisAttempt: targetBasisAttempt, parents: capture.parents,
       document: capture.document.map(CorpusDocument.init), program: capture.program, canonicalStroke: canonicalStroke,
-      preview: preview.map(CorpusBlob.init), previewRecipe: capture.previewRecipe, rawOutput: capture.rawOutput.map(CorpusBlob.init),
+      preview: preview.map(CorpusBlob.init), previewRecipe: preview == nil ? nil : capture.previewRecipe, rawOutput: capture.rawOutput.map(CorpusBlob.init),
       diagnostics: capture.diagnostics, compilerDiagnostics: capture.compilerDiagnostics, evidence: capture.evidence.map { .init(role: $0.role, blob: .init($0.bytes)) },
       createdAt: capture.createdAt, missing: missing.sorted { $0.fact.rawValue < $1.fact.rawValue })
     guard let correction else {

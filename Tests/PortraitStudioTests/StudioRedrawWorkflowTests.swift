@@ -145,12 +145,13 @@ struct StudioRedrawWorkflowTests {
     #expect(crop.encodedSourceToInput == frozen.record.sourceToInput && crop.inputToField == frozen.record.inputToField)
 
     let afterFirst = await fixture.host.statistics()
-    let preview = PortraitPlanePreview.reference(child.program, physicalHeightMM: small.height)
+    let artwork = try ArtistArtwork(drawing: child)
+    let extent = child.program.fieldExtent
+    let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: extent.width, maxY: extent.height)
     for viewport in [CGSize(width: 370, height: 240), CGSize(width: 230, height: 390)] {
-      let geometry = try #require(preview.geometry(in: viewport))
-      #expect(geometry.viewport.lines.map(\.id) == child.program.strokes.map(\.id))
-      let renderer = ImageRenderer(content: PortraitPlaneProgramPreview(preview: preview).frame(width: viewport.width, height: viewport.height))
-      #expect(renderer.cgImage?.width == Int(viewport.width))
+      let transform = try #require(DrawingViewportTransform(source: field, in: CGRect(origin: .zero, size: viewport), verticalAxis: .up))
+      #expect(transform.project(artwork.geometry).lines.map(\.id) == child.program.strokes.map(\.id))
+      #expect(try artwork.referenceImage().width == 640)
     }
     let afterRepaints = await fixture.host.statistics()
     #expect(afterFirst.compilations == baseline.compilations + 1)
@@ -256,8 +257,10 @@ struct StudioRedrawWorkflowTests {
     let secondRef = try #require(second.reference)
     #expect(secondRef != firstRef && fixture.route.drawing == secondRef && second.parent == .present(firstRef))
     #expect(first.input == base.input && second.input == base.input)
-    #expect(first.program.strokes.map(\.path) == second.program.strokes.map(\.path))
     for (drawing, recipe, requested) in [(first, baseRef, small), (second, firstRef, large)] {
+      let artwork = try ArtistArtwork(drawing: drawing)
+      #expect(artwork.estimate.policy.heightMM == requested.height)
+      #expect(artwork.estimate.policy.penWidthMM == drawing.program.strokes.first?.style.nominalLineWidth)
       let claim = try JSONDecoder().decode(PortraitFlowProducerClaim.self, from: drawing.producer.originalJSON)
       #expect(claim.redrawRecipe == recipe && claim.redraw?.target == nil)
       #expect(claim.redraw?.requestedSize == requested)
@@ -608,6 +611,9 @@ private final class RedrawFixture {
     func retain(_ recipe: FlowArtistRecipe) async throws -> Drawing {
       let production = try await produce(photo: photo, bytes: bytes, recipe: recipe, nominalWidthMM: 0.8, cache: cache)
       let input = try #require(production.pendingInput)
+      // The root is also authored under the current pen constraints. An
+      // unfiltered legacy root at this width cannot supply comparison pixels.
+      _ = try ArtistArtwork(drawing: production.drawing)
       let saved = try await library.retain(production.drawing, reason: "Synthetic pair", closure: .init(input: input))
       return try await library.drawing(saved.reference)
     }

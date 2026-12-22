@@ -134,17 +134,12 @@ package struct StudioComparison: Sendable {
     let first = verified[0]
     let context = first.context
     if let replay, replay.context != context { throw mismatch }
-    let size = try context.requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }
-    let units = try DrawingUnits(intendedPhysicalFieldMM: size)
     var sides = try zip(drawings, verified).map { reference, saved in
       let drawing = saved.drawing
-      try drawing.capabilities.require(.preview)
       // The native input verifier also proves supported contrast operations
       // that the generic exchange reader deliberately leaves opaque.
       guard saved.input.record.supportsSourceProjection, drawing.reference == reference,
-        drawing.input == .present(saved.input.reference), drawing.units == units,
         saved.context == context, saved.png == first.png else { throw mismatch }
-      _ = try ArtistArtwork(drawing.program, heightMM: context.requestedSize?.height)
       let candidate = StudioPresentation.Candidate(id: reference.revision, attempt: saved.attempt,
         source: .saved(reference), priorPreview: true)
       return Side(candidate: candidate, drawing: drawing, input: saved.input)
@@ -160,14 +155,18 @@ package struct StudioComparison: Sendable {
 
   private static func addFlow(to sides: inout [Side], context: StudioComparisonContext, raster: PortraitRaster,
     input: FrozenImageInputRecord, first: Bool, replay: StudioPresentation?) async throws {
-    let attempt = replay?.candidates[first ? 0 : 1].attempt ?? UUID()
+    let previous = replay?.candidates[first ? 0 : 1]
+    let attempt = previous?.attempt ?? UUID()
+    let revision: String
+    if let previous {
+      guard case .flow(let recorded) = previous.source else { throw mismatch }
+      revision = recorded
+    } else { revision = try PortraitFlowDrawingProducer.matchedRevision }
     let draft = try await StudioArtists.flow.make().matchedFlow(retainedInput: input, raster: raster,
       style: context.style, size: context.requestedSize, target: context.target, budget: context.budget,
-      attempt: .sample(attempt))
-    let recipe = try ExchangeDigest.hash(DrawingArtifactCoding.encoder().encode(FlowArtistRecipe.standard))
-    let revision = [draft.provenance.identity.revision, FlowArtistRecipe.revision, recipe.description].joined(separator: "|")
+      attempt: .sample(attempt), replayRevision: revision)
     let candidate = StudioPresentation.Candidate(id: attempt, attempt: attempt,
-      source: .flow(revision: revision), priorPreview: replay?.candidates[first ? 0 : 1].priorPreview ?? false)
+      source: .flow(revision: revision), priorPreview: previous?.priorPreview ?? false)
     let flow = try side(draft, candidate: candidate, input: input, context: context)
     sides.insert(flow, at: first ? 0 : 1)
   }
@@ -176,8 +175,7 @@ package struct StudioComparison: Sendable {
     input: FrozenImageInputRecord, context: StudioComparisonContext) throws -> Side {
     let request = draft.provenance
     guard request.attempt == .sample(candidate.attempt), request.budget == context.budget,
-      request.target == context.target, request.requestedSize == context.requestedSize,
-      draft.drawing.units.nominalPenWidthMM == nil, draft.drawing.input == .present(input.reference) else {
+      request.target == context.target, request.requestedSize == context.requestedSize else {
       throw mismatch
     }
     return Side(candidate: candidate, drawing: draft.drawing, input: input)
@@ -186,6 +184,13 @@ package struct StudioComparison: Sendable {
   private static func render(_ sides: [Side], in library: DrawingLibrary, context: StudioComparisonContext, raster: PortraitRaster,
     epoch: UUID, replay: StudioPresentation? = nil, purpose: StudioPresentation.Purpose = .ordinary) throws -> Self {
     try Task.checkCancellation()
+    // Bind each revision to the question before handing the compiled programs
+    // to the common comparison gate. No source can supply its own display size.
+    let units = try context.units
+    for side in sides {
+      try side.drawing.capabilities.requireArtworkReview()
+      guard side.drawing.input == .present(side.input.reference), side.drawing.units == units else { throw mismatch }
+    }
     let rendered = try StudioPresentation.make(context: context, epoch: epoch, candidates: sides.map(\.candidate),
       programs: sides.map(\.drawing.program), inputs: sides.map(\.input),
       id: replay?.id ?? UUID(), purpose: replay?.purpose ?? purpose)

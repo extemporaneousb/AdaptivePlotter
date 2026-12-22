@@ -3,49 +3,80 @@ import PlotterModel
 import PortraitCore
 import SwiftUI
 
-/// The same raster supplies the resizable card, retained PNG and A/B review.
-/// Render mounted cards only. A reused view must never show its prior member.
+/// Only checked Stroke geometry can supply the image. An async result is
+/// visible only for the exact program, placement assumptions and pen.
 struct StudioArtworkCanvas: View {
-  private let program: DrawingProgram?
+  enum Source: Sendable {
+    case admitted(ArtistArtwork)
+    case drawing(Drawing, DrawingTarget?)
+    case record(DrawingProgram, CorpusPreviewRecipe?, DrawingTarget?, Data)
 
-  init(artwork: ArtistArtwork?) { program = artwork?.program }
-  init(reference drawing: Drawing) { program = drawing.capabilities.supported.contains(.preview) ? drawing.program : nil }
+    enum Key: Equatable {
+      case admitted(Digest, Double, Double)
+      case drawing(Digest, DrawingUnits, DrawingTarget?, Bool)
+      case record(Digest, CorpusPreviewRecipe?, DrawingTarget?, Data)
+    }
 
-  @State private var rendered: (hash: Digest, image: CGImage?)?
-
-  var body: some View {
-    ZStack {
-      Color.white
-      if let program, rendered?.hash != program.contentHash {
-        ProgressView().controlSize(.small)
-      } else if program != nil, let image = rendered?.image {
-        Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
-      } else {
-        Label("Preview unavailable", systemImage: "exclamationmark.triangle")
-          .font(.caption).foregroundStyle(.black)
+    var key: Key {
+      switch self {
+      case .admitted(let artwork):
+        let policy = artwork.estimate.policy
+        return .admitted(artwork.program.contentHash, policy.heightMM, policy.penWidthMM)
+      case .drawing(let drawing, let target):
+        return .drawing(drawing.programDigest, drawing.units, target, drawing.capabilities.supportsArtworkReview)
+      case .record(let program, let recipe, let target, let bytes):
+        return .record(program.contentHash, recipe, target, bytes)
       }
     }
-    .task(id: program?.contentHash) {
-      guard let program else { return }
-      let image = await Task.detached(priority: .userInitiated) {
-        try? PortraitDrawingPreview.referenceImage(program)
-      }.value
-      guard !Task.isCancelled else { return }
-      rendered = (program.contentHash, image)
+
+    func resolve() throws -> ArtistArtwork {
+      switch self {
+      case .admitted(let artwork): return artwork
+      case .drawing(let drawing, let target): return try ArtistArtwork(drawing: drawing, target: target)
+      case .record(let program, let recipe, let target, let bytes):
+        let artwork = try recipe?.artwork(program, target: target) ?? ArtistArtwork(program, target: target)
+        guard try artwork.referencePNG() == bytes else {
+          throw DrawingExchangeError.digestMismatch("Recorded preview and current Stroke artwork differ.")
+        }
+        return artwork
+      }
     }
   }
-}
 
-struct StudioArtworkPreview: View {
-  let drawing: Drawing
-  let recipe: CorpusPreviewRecipe
+  private let source: Source?
+  init(artwork: ArtistArtwork?) { source = artwork.map(Source.admitted) }
+  init(drawing: Drawing, target: DrawingTarget? = nil) { source = .drawing(drawing, target) }
+  init(record program: DrawingProgram?, recipe: CorpusPreviewRecipe?, target: DrawingTarget?, pixels: Data) {
+    source = program.map { .record($0, recipe, target, pixels) }
+  }
+
+  @State private var rendered: (key: Source.Key, result: Result<CGImage, Error>)?
 
   var body: some View {
-    if recipe.renderer == PortraitDrawingPreview.comparisonRenderer {
-      StudioArtworkCanvas(reference: drawing)
-    } else {
-      PortraitPlaneProgramPreview(preview: .reference(drawing.program,
-        physicalHeightMM: recipe.physicalHeightMM, appearance: recipe.appearance))
+    let key = source?.key
+    ZStack {
+      Color.white
+      if let rendered, rendered.key == key {
+        switch rendered.result {
+        case .success(let image):
+          Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
+        case .failure(let error):
+          Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+            .font(.caption).foregroundStyle(.black).padding()
+        }
+      } else if source == nil {
+        Text("No verified artwork to display.").font(.caption).foregroundStyle(.black)
+      } else {
+        ProgressView().controlSize(.small)
+      }
+    }
+    .task(id: key) {
+      rendered = nil
+      guard let source, let key else { return }
+      let work = Task.detached(priority: .userInitiated) { try source.resolve().referenceImage() }
+      let result = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+      guard !Task.isCancelled else { return }
+      rendered = (key, result)
     }
   }
 }

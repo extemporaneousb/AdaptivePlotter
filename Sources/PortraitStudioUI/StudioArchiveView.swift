@@ -51,7 +51,7 @@ package struct StudioArchiveView: View {
         VStack(spacing: 8) {
           if let preview, inspected?.candidate.id == selected {
             Image(nsImage: preview).resizable().scaledToFit().background(.white)
-          } else if loading || (selected != nil && inspected == nil && issue == nil) {
+          } else if loading || (selected != nil && inspected?.canRecover != false && issue == nil) {
             ProgressView()
           } else if inspected == nil && issue == nil {
             Text("Select a drawing to verify its original and latest edits.")
@@ -71,7 +71,7 @@ package struct StudioArchiveView: View {
         Spacer()
         Button("Close") { dismiss() }.disabled(recovering).keyboardShortcut(.cancelAction)
         Button(inspected?.saved == nil ? "Recover Drawing" : "Open saved Drawing") {
-          guard let inspected, inspected.candidate.id == selected, !recovering else { return }
+          guard let inspected, inspected.candidate.id == selected, preview != nil, !recovering else { return }
           recovering = true
           Task {
             defer { recovering = false }
@@ -84,7 +84,7 @@ package struct StudioArchiveView: View {
             }
           }
         }.keyboardShortcut(.defaultAction)
-          .disabled(inspected?.canRecover != true || inspected?.candidate.id != selected ||
+          .disabled(preview == nil || inspected?.canRecover != true || inspected?.candidate.id != selected ||
             recovering || loading || model.isBusy || model.needsRecovery || !model.acceptsChanges)
       }
     }
@@ -98,17 +98,20 @@ package struct StudioArchiveView: View {
       issue = nil
       do {
         let verified = try await reader.inspect(archive: archive, candidate: selected)
-        let bytes = try await Task.detached(priority: .userInitiated) {
-          try verified.canRecover ? PortraitDrawingPreview.png(verified.drawing,
-            removed: Set(verified.removedIndices)) : nil
-        }.value
         try Task.checkCancellation()
         guard self.selected == selected else { return }
-        if let bytes {
-          guard let image = NSImage(data: bytes) else { throw DrawingLibraryError.invalidIdentity }
-          preview = image
-        }
         inspected = verified
+        guard verified.canRecover else { return }
+        let work = Task.detached(priority: .userInitiated) {
+          try Task.checkCancellation()
+          return try ArtistArtwork(drawing: verified.drawing,
+            removed: Set(verified.removedIndices)).referencePNG()
+        }
+        let bytes = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+        try Task.checkCancellation()
+        guard self.selected == selected else { return }
+        guard let image = NSImage(data: bytes) else { throw DrawingLibraryError.invalidIdentity }
+        preview = image
       } catch {
         if !Task.isCancelled, self.selected == selected { issue = error.localizedDescription }
       }

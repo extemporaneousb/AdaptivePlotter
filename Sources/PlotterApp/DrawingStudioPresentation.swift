@@ -48,18 +48,15 @@ enum DrawingStudioTargetPreviewStatus: Hashable, Sendable {
   }
 }
 
-/// Planned target geometry projected through compatible camera optics. The same
-/// program hash must be carried into execution by the coordinator; this view
-/// has no promotion or motion authority.
+/// Keep placement controls available while a draft is rejected or being
+/// repositioned. Only a projection of an admitted schedule supplies ink.
 struct DrawingStudioTargetPreview: Hashable, Sendable {
   let provenance: ExactFrameOverlayProvenance
-  let strokes: [Polyline<CameraPixelSpace>]
-  let bounds: AxisAlignedBounds<CameraPixelSpace>?
   let programContentHash: String
-  let executionPlanContentHash: String?
   let status: DrawingStudioTargetPreviewStatus
-  var showsStrokeBounds: Bool = true
-  var renderGeometry: DrawingRenderGeometry<CameraPixelSpace>? = nil
+  var camera: DrawingStudioPreview.Camera? = nil
+  var executionPlanContentHash: String? { camera?.key.capture.planHash.description }
+  var renderGeometry: DrawingRenderGeometry<CameraPixelSpace>? { camera?.geometry }
 
   func matches(_ displayedFrame: DisplayedFrame) -> Bool {
     // Predicted artwork is independent of the observation frame's pixels.

@@ -240,6 +240,11 @@ struct FlowArtistHostIntegrationTests {
     let base = try await library.retain(matched.drawing, reason: "matched-test", closure: .init(input: input)).reference
     let first = try await producer.redraw(parent: library.drawing(base), retainedInput: input, size: size,
       attempt: .sample(UUID()))
+    let rounded = try await producer.redraw(parent: library.drawing(base), retainedInput: input,
+      size: .init(width: 60.02, height: 60))
+    #expect(rounded.provenance.requestedSize == size)
+    #expect(rounded.drawing.units == first.drawing.units)
+    #expect(rounded.drawing.program == first.drawing.program)
     let child = try await library.retain(first.drawing, reason: "redraw-test").reference
     await library.closeLibrary()
     let reopened = DrawingLibrary(directoryURL: root)
@@ -251,6 +256,44 @@ struct FlowArtistHostIntegrationTests {
     #expect(second.drawing.parent == .present(child) && second.drawing.input == .present(input.reference))
     #expect(await cold.redrawVerificationStatistics().replays == 2)
     await reopened.closeLibrary()
+  }
+
+  @Test("Flow selects marks at the requested size before compilation and preserves historical matched recipes")
+  func matchedSelection() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bytes = FlowAuthoringFixture.image(4)
+    let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(),
+      capturedAt: nil, importedAt: Date())
+    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+    let producer = StudioArtists.flow.make()
+    let original = try await producer.draw(input: .init(data: bytes, photo: photo),
+      settings: .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false),
+        strokeStyle: style))
+    let input = try #require(original.pendingInput)
+    let recipe = try ExchangeDigest.hash(DrawingArtifactCoding.encoder().encode(FlowArtistRecipe.standard))
+    let legacy = [PortraitFlowRenderer.legacyRevision, FlowArtistRecipe.revision, recipe.description].joined(separator: "|")
+    func matched(_ height: Double, revision: String? = nil) async throws -> Drawing {
+      try await producer.matchedFlow(retainedInput: input, raster: original.artifacts.raster, style: style,
+        size: .init(width: height, height: height), target: nil, budget: .standard, replayRevision: revision).drawing
+    }
+    let historical = try await matched(100, revision: legacy)
+    let current = try await matched(100)
+    #expect(current.program == historical.program)
+    #expect(current.producer.originalJSON != historical.producer.originalJSON)
+    await #expect(throws: ArtistArtwork.Refusal.clearance) { try await matched(38, revision: legacy) }
+    let small = try await matched(38)
+    let artwork = try ArtistArtwork(drawing: small)
+    #expect(artwork.estimate.policy.heightMM == 38)
+    #expect(small.units.nominalPenWidthMM == nil)
+    #expect(small.program.strokes.map(\.path) != historical.program.strokes.map(\.path))
+    let library = DrawingLibrary(directoryURL: root)
+    let ref = try await library.retain(historical, reason: "legacy-matched-test", closure: .init(input: input)).reference
+    let fresh = try await StudioArtists.flow.make().redraw(parent: library.drawing(ref), retainedInput: input,
+      size: .init(width: 38, height: 38))
+    #expect(fresh.drawing.program == small.program)
+    #expect(try await library.drawing(ref).program == historical.program)
+    await library.closeLibrary()
   }
 
   @Test("Oriented and encoded crop transforms round trip rotated and mirrored source corners", arguments: [2, 6])

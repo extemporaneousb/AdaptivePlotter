@@ -1,3 +1,4 @@
+import Drawing
 import Foundation
 import PlotterModel
 
@@ -28,17 +29,30 @@ package enum PopulationGeometry {
 
   package static func resolve(_ paths: [[CGPoint]], aspect: Double, width: Double,
     limits: Limits = Limits()) throws -> [[CGPoint]] {
-    let metric = try Metric(aspect: aspect, width: width, limits: limits)
+    try resolve(paths, metric: Metric(aspect: aspect, width: width, limits: limits))
+  }
+
+  /// Select from an artist's proposed marks in physical units. Never apply
+  /// selection to a compiled program or to a previously reviewed drawing.
+  static func resolve(_ paths: [[CGPoint]], aspect: Double, policy: PortraitPlotEstimate.Policy) throws -> [[CGPoint]] {
+    try resolve(paths, metric: Metric(aspect: aspect, width: policy.penWidthMM, limits: Limits(), policy: policy))
+  }
+
+  private static func resolve(_ paths: [[CGPoint]], metric: Metric) throws -> [[CGPoint]] {
     try checkSize(paths)
+    let width = metric.width
     var index = metric.makeIndex(), work = metric.makeWork(), output: [[CGPoint]] = []
     for path in paths {
       try Task.checkCancellation()
-      let points = try metric.clean(path).map(metric.normalized)
+      let cleaned = try metric.clean(path)
+      // Keep exact proposed vertices when no cleanup was necessary. Historical
+      // population generation retains its original coordinate round trip.
+      let points = metric.policy != nil && cleaned.count == path.count ? path : cleaned.map(metric.normalized)
       var fragment: [CGPoint] = []
       var fragmentLength = 0.0
       var local = metric.makeIndex()
       func flush() throws {
-        if fragmentLength >= metric.usefulLength {
+        if fragmentLength >= metric.usefulLength && metric.resolvable(fragment) {
           output.append(fragment)
           for segment in local.segments { try index.insert(segment) }
         }
@@ -103,14 +117,17 @@ package enum PopulationGeometry {
       }
       try flush()
     }
-    if !output.isEmpty { try validate(output, aspect: aspect, width: width, limits: limits) }
+    if !output.isEmpty { try validate(output, metric: metric) }
     return output
   }
 
   /// Finished output requires a complete proof. Save never repairs reviewed ink.
   package static func validate(_ paths: [[CGPoint]], aspect: Double, width: Double,
     limits: Limits = Limits()) throws {
-    let metric = try Metric(aspect: aspect, width: width, limits: limits)
+    try validate(paths, metric: Metric(aspect: aspect, width: width, limits: limits))
+  }
+
+  private static func validate(_ paths: [[CGPoint]], metric: Metric) throws {
     try checkSize(paths)
     guard !paths.isEmpty else { throw invalid("No usable population strokes") }
     var index = metric.makeIndex(), work = metric.makeWork()
@@ -190,16 +207,20 @@ package enum PopulationGeometry {
 
   private struct Metric {
     let fieldWidth: Double
+    let fieldHeight: Double
     let width: Double
     let spacing: Double
     let limits: Limits
-    var usefulLength: Double { DrawingMaterialGeometryPolicy.minimumUsefulLength(width: width) }
+    let policy: PortraitPlotEstimate.Policy?
+    var usefulLength: Double { policy?.minimumLengthMM ?? DrawingMaterialGeometryPolicy.minimumUsefulLength(width: width) }
     // One percent of the declared field-space pen width.
     var micro: Double { width * 0.01 }
 
-    init(aspect: Double, width: Double, limits: Limits) throws {
-      let field = 100 * aspect
-      let spacing = DrawingMaterialGeometryPolicy.minimumCenterlineSpacing(width: width)
+    init(aspect: Double, width: Double, limits: Limits, policy: PortraitPlotEstimate.Policy? = nil) throws {
+      self.policy = policy
+      let height = policy?.heightMM ?? 100
+      let field = height * aspect
+      let spacing = policy?.minimumSpacingMM ?? DrawingMaterialGeometryPolicy.minimumCenterlineSpacing(width: width)
       guard aspect.isFinite, aspect > 0, field.isFinite, field > 0, width.isFinite,
         width > 0, spacing.isFinite, width * 0.01 > 0 else {
         throw invalid("Invalid population field or pen width")
@@ -208,13 +229,14 @@ package enum PopulationGeometry {
         throw invalid("Invalid population geometry work budget")
       }
       fieldWidth = field
+      fieldHeight = height
       self.width = width
       self.spacing = spacing
       self.limits = limits
     }
 
     func makeIndex() -> DrawingMaterialSegmentIndex {
-      DrawingMaterialSegmentIndex(spacing: spacing, span: max(fieldWidth, 100),
+      DrawingMaterialSegmentIndex(spacing: spacing, span: max(fieldWidth, fieldHeight),
         maximumSegments: limits.segments, maximumEntries: limits.entries)
     }
 
@@ -226,10 +248,23 @@ package enum PopulationGeometry {
       guard point.x.isFinite, point.y.isFinite, (0...1).contains(point.x), (0...1).contains(point.y) else {
         throw invalid("Population point outside normalized field")
       }
-      return CGPoint(x: point.x * fieldWidth, y: point.y * 100)
+      return CGPoint(x: point.x * fieldWidth, y: point.y * fieldHeight)
     }
 
-    func normalized(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x / fieldWidth, y: point.y / 100) }
+    func normalized(_ point: CGPoint) -> CGPoint { CGPoint(x: point.x / fieldWidth, y: point.y / fieldHeight) }
+
+    func resolvable(_ points: [CGPoint]) -> Bool {
+      guard let policy else { return true }
+      guard let first = points.first else { return false }
+      var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+      for point in points.dropFirst() {
+        minX = min(minX, point.x); maxX = max(maxX, point.x)
+        minY = min(minY, point.y); maxY = max(maxY, point.y)
+        if (maxX - minX) * fieldWidth >= policy.minimumXSpanMM
+          || (maxY - minY) * fieldHeight >= policy.minimumYSpanMM { return true }
+      }
+      return false
+    }
 
     func clean(_ path: [CGPoint]) throws -> [CGPoint] {
       var points: [CGPoint] = []

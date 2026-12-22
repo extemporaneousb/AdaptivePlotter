@@ -1059,10 +1059,7 @@ struct PlotterDrawingDraftEpisodeTests {
 
     let presentationPreview = DrawingStudioTargetPreview(
       provenance: ExactFrameOverlayProvenance(preview.displayedFrame),
-      strokes: preview.strokes,
-      bounds: preview.bounds,
       programContentHash: preview.programContentHash.description,
-      executionPlanContentHash: preview.planRevisionID?.description,
       status: .diagnosticOnly(reason: "SIMULATED diagnostic projection; not physical evidence.")
     )
     let newer = try replacingFrame(fixture.frame, id: "preview-newer", sequenceDelta: 1)

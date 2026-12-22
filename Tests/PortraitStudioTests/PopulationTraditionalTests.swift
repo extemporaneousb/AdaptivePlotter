@@ -1,6 +1,6 @@
 import Drawing
 import CoreGraphics
-import DrawingLibrary
+@testable import DrawingLibrary
 import Foundation
 import PlotterModel
 @testable import PortraitArtists
@@ -101,8 +101,7 @@ struct PopulationTraditionalTests {
         #expect(program.strokes.map(\.path.points) == expected)
         #expect(try StrokeCompiler.compile(StrokeCompiler.decompile(program)) == program)
         let scored = try record.index.artwork(for: member)
-        #expect(try CorpusPresentedGeometry(reference: program).render()
-          == CorpusPresentedGeometry(reference: scored.program).render())
+        #expect(try artwork.referencePNG() == scored.referencePNG())
       }
       if artist == .parallelHatch {
         #expect(marks.allSatisfy { $0.points.first?.y == $0.points.last?.y })

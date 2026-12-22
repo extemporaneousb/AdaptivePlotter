@@ -63,7 +63,7 @@ extension StudioStudy {
         let artwork = try index.artwork(for: winner)
         try ArtistHost.validateBudget(StrokeCompiler.decompile(artwork.program),
           budget: StudioComparisonContext.limits, target: nil)
-        let raster = try CorpusPresentedGeometry(reference: artwork.program).render()
+        let raster = try artwork.referencePNG()
         let key = ExchangeDigest.hash(raster)
         ink = key
         if !visible.contains(key), best.map({ scores[selected] > $0.score }) ?? true { best = (scores[selected], raster) }

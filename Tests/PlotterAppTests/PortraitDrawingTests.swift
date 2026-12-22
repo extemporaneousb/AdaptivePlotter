@@ -3,6 +3,7 @@
 @testable import PortraitStudioUI
 import AppKit
 import Foundation
+import Drawing
 import PlotterModel
 import SwiftUI
 import Testing
@@ -12,6 +13,14 @@ import Testing
 
 @Suite("Portrait authoring")
 struct PortraitDrawingTests {
+  @ViewBuilder private func reference(_ program: DrawingProgram, height: Double = 100, width: Double? = nil) -> some View {
+    if let image = try? ArtistArtwork(program, heightMM: height, nominalPenWidthMM: width).referenceImage() {
+      Image(decorative: image, scale: 1).resizable().scaledToFit()
+    } else {
+      Text("Drawing unavailable at this scale")
+    }
+  }
+
   @Test("supplied reference photo produces face-localized portrait styles",
         .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_REFERENCE_PHOTO"] != nil))
   @MainActor
@@ -34,7 +43,7 @@ struct PortraitDrawingTests {
       ForEach(Array(programs.enumerated()), id: \.offset) { index, program in
         VStack {
           Text(PortraitStyle.allCases[index].rawValue).font(.headline)
-          PortraitPlaneProgramPreview(preview: PortraitPlanePreview.reference(program)).frame(width: 300, height: 420)
+          reference(program).frame(width: 300, height: 420)
         }
       }
     }.padding().background(.background)
@@ -56,7 +65,7 @@ struct PortraitDrawingTests {
           ForEach(PortraitStyle.allCases.indices, id: \.self) { column in
             VStack {
               Text(PortraitStyle.allCases[column].rawValue).font(.caption)
-              PortraitPlaneProgramPreview(preview: PortraitPlanePreview.reference(variants[row][column]))
+              reference(variants[row][column], height: 180, width: 1.5)
                 .frame(width: 180, height: 230)
               Text("\(variants[row][column].strokes.count) strokes").font(.caption2)
             }
@@ -83,7 +92,7 @@ struct PortraitDrawingTests {
         ForEach(styles.indices, id: \.self) { index in
           VStack {
             Text(styles[index].rawValue).font(.headline)
-            PortraitPlaneProgramPreview(preview: PortraitPlanePreview.reference(results[index].program))
+            reference(results[index].program, height: 180, width: 1.2)
               .frame(width: 220, height: 300)
             Text("\(results[index].program.strokes.count) strokes").font(.caption)
             Text(results[index].transformationSummary ?? "Original proportions").font(.caption2)

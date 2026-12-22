@@ -1,5 +1,5 @@
 import CoreGraphics
-import DrawingLibrary
+@testable import DrawingLibrary
 import Foundation
 import ImageIO
 import PlotterModel
@@ -46,7 +46,7 @@ struct StudioFlowGuideTests {
     #expect(image.width == PortraitDrawingPreview.comparisonSide && image.height == image.width)
     let context = try StudioComparisonContext(input: photo.frozen, field: photo.field, style: style, requestedSize: nil)
     let displayed = try CorpusPreviewRecipe(flow.drawing).render(program)
-    #expect(try StudioPresentation.geometry(program, context: context).render() == displayed)
+    #expect(try StudioPresentation.geometry(program, context: context).verifyPixels(displayed))
     let preview = try decode(displayed)
     let pixels = try luminance(image), displayedPixels = try luminance(preview)
     #expect(pixels == displayedPixels)
@@ -100,12 +100,16 @@ struct StudioFlowGuideTests {
     let style = base.strokes[0].style
     var builder = StrokeDocumentBuilder(id: ProgramID(), fieldExtent: base.fieldExtent, source: base.source)
     for i in 0..<1_000 {
-      let y = Double(i) / 10
+      let y = Double(i) / 20
       try builder.appendStroke([.init(x: 1, y: y), .init(x: 2, y: y)], style: style)
     }
     let path = try (0...4_000).map { i in try Point2<FieldSpace>(x: Double(i) / 40, y: 75) }
     try builder.appendStroke(path, style: style)
-    let drawing = try StudioDrawingFixture.drawing(program: StrokeCompiler.compile(builder.document()))
+    let original = try StudioDrawingFixture.drawing(program: StrokeCompiler.compile(builder.document()))
+    #expect(throws: ArtistArtwork.Refusal.clearance) { try StudioFlowGuide.make(drawing: original) }
+    // Exercise sampling at safe spacing with the same point and path counts.
+    let drawing = try Drawing(program: original.program, input: original.input, parent: original.parent,
+      producer: original.producer, units: DrawingUnits(intendedPhysicalFieldMM: .init(width: 1600, height: 1600)))
     let guide = try StudioFlowGuide.make(drawing: drawing)
     #expect(guide.geometry.utf8.count <= 16 * 1024)
     #expect(guide.geometry.hasPrefix("Path landmarks only"))
@@ -115,7 +119,7 @@ struct StudioFlowGuideTests {
     #expect(rows.count > 1 && rows.count < guide.strokeCount)
     for row in rows.dropFirst() {
       let number = try #require(Int(row.dropFirst().prefix { $0 != " " }))
-      let y = Double(number - 1) / 10
+      let y = Double(number - 1) / 20
       #expect(row == "#\(number) 1.0 \(y) 2.0 \(y)")
     }
     let repeated = try StudioFlowGuide.make(drawing: drawing)

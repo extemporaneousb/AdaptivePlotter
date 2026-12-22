@@ -658,8 +658,8 @@ struct PortraitStudioShellTests {
   }
 
   private func clickLine(_ canvas: PortraitLineEditorNSView, through window: NSWindow) throws -> StrokeID {
-    let program = try #require(canvas.program)
-    let geometry = PortraitLineSelectionGeometry(program: program, size: canvas.bounds.size)
+    let artwork = try #require(canvas.model?.canvasArtwork)
+    let geometry = PortraitLineSelectionGeometry(artwork: artwork, size: canvas.bounds.size)
     let point = try #require(geometry.lines.first?.points.first)
     let id = try #require(geometry.hit(point, excluding: []))
     for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {

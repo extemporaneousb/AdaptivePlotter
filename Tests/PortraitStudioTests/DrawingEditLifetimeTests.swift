@@ -102,6 +102,8 @@ struct DrawingEditLifetimeTests {
     await editor.load()
     editor.remove([try #require(base.program.strokes.first).id])
     if artwork { editor.addStroke(points: try [.init(x: 7, y: 20), .init(x: 18, y: 27)]) }
+    let reviewed = try #require(editor.displayProgram)
+    let compilationCount = editor.draftCompilationCount
     try await library.editFault(boundary)
     #expect(await editor.save() == false)
     #expect(editor.savedDrawing == nil)
@@ -116,7 +118,8 @@ struct DrawingEditLifetimeTests {
     #expect(Set(try await library.drawings().entries.map(\.reference)) == Set(recovered))
     #expect(Array(child.program.strokes.prefix(2)) == Array(base.program.strokes.dropFirst()))
     #expect(child.program.strokes.count == (artwork ? 3 : 2))
-    #expect(editor.draftCompilationCount == (artwork ? 2 : 0))
+    #expect(child.program == reviewed)
+    #expect(editor.draftCompilationCount == compilationCount)
     #expect(await editor.save())
     #expect(Set(try await library.drawings().entries.map(\.reference)) == Set(recovered))
     await sketches.shutdown(); await library.closeLibrary()

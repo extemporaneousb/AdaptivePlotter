@@ -220,8 +220,8 @@ struct DrawingBrowserTests {
     view.layoutSubtreeIfNeeded(); view.window?.displayIfNeeded(); view.displayIfNeeded()
   }
   private func eraseFirstLine(_ canvas: PortraitLineEditorNSView) throws {
-    let program = try #require(canvas.program)
-    let geometry = PortraitLineSelectionGeometry(program: program, size: canvas.bounds.size)
+    let artwork = try #require(canvas.model?.canvasArtwork)
+    let geometry = PortraitLineSelectionGeometry(artwork: artwork, size: canvas.bounds.size)
     let line = try #require(geometry.lines.first)
     let start = try #require(line.points.first), end = try #require(line.points.last)
     let point = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)

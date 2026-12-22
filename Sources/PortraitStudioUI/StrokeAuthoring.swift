@@ -114,6 +114,7 @@ package enum StrokeAuthoring {
       guard record.count <= ExchangeJSON.maximumRecordBytes else { throw FileError.receiptLimit }
       let producer = try DrawingProducerReceipt(id: producerID, version: result.provenance.identity.revision, recordJSON: record)
       let drawing = try Drawing(program: program, input: .none, parent: .none, producer: producer)
+      _ = try ArtistArtwork(drawing: drawing)
       return try StudioArtistDraft(drawing: drawing, artifacts: (), provenance: result.provenance, use: result.use)
     }
   }
@@ -237,7 +238,7 @@ private struct StrokeFilePreview: View {
       Text("Stroke preview").font(.title2)
       if let drawing {
         StudioSavedPlotEstimate(drawing: drawing)
-        StudioArtworkCanvas(reference: drawing)
+        StudioArtworkCanvas(drawing: drawing)
       } else if let error {
         Text(error).foregroundStyle(.red).textSelection(.enabled)
       } else {

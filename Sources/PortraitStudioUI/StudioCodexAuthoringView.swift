@@ -89,7 +89,7 @@ struct StudioCodexAuthoringView: View {
           }
         }.frame(maxWidth: .infinity, alignment: .leading)
         if draft.guideKind == .revision, let previous = draft.previous {
-          StudioArtworkPreview(drawing: previous.drawing, recipe: previous.preview)
+          StudioArtworkCanvas(drawing: previous.drawing, target: previous.target)
             .frame(width: 148, height: 148).accessibilityLabel("Drawing to revise")
         } else if let ref = draft.photoReference, draft.usePhoto {
           Group {
@@ -172,13 +172,17 @@ struct StudioCodexAuthoringView: View {
             Text(guide.kind.rawValue).font(.caption)
           }
         }
-        StudioArtworkPreview(drawing: drawing, recipe: value.preview).frame(height: 286)
+        if let artwork = candidate.artwork {
+          StudioArtworkCanvas(artwork: artwork).frame(height: 286)
+        }
       }
       if let revise, draft.message == nil {
         HStack {
           Button("Revise…", action: revise).disabled(draft.busy)
             .accessibilityIdentifier("drawing.agent.revise")
-          Text("Use this draft as the next guide. This replaces the unsaved result.")
+          Text(candidate.artwork != nil
+            ? "Use this draft as the next guide. This replaces the unsaved result."
+            : "Revise from Stroke coordinates and diagnostics. No drawing image will be sent.")
             .font(.caption).foregroundStyle(.secondary)
         }
       }

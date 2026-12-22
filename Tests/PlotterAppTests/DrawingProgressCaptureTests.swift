@@ -59,9 +59,11 @@ struct DrawingProgressCaptureTests {
     #expect(throws: DrawingRunEvidenceError.invalidAttemptContext) {
       try DrawingRunProgressFrame.validate([attempt.progressFrames[0], attempt.progressFrames[0]], intent: attempt.intent, baselines: attempt.baselines)
     }
-    let stageGeometry = try #require(DrawingReviewGeometry.resolve(plan: plan.plan, sourceProgram: plan.program, completedStrokeCount: 2))
-    #expect(stageGeometry.preview.plannedStrokes == Array(plan.plan.strokes.prefix(2)))
-    #expect(stageGeometry.preview.evidence?.planContentHash == plan.plan.contentHash.description)
+    let stage = attempt.progressFrames[1]
+    #expect(stage.progress.completedStrokeIDs == plan.plan.strokes.prefix(2).map(\.logicalStrokeID))
+    let historical = try #require(DrawingReviewGeometry.resolve(plan: plan.plan, sourceProgram: plan.program)?.plotPreview)
+    #expect(historical.plan?.contentHash == plan.plan.contentHash)
+    #expect(try historical.schedule() == nil)
     await gate.release()
     let result = await running.value
     let published = await publications.value

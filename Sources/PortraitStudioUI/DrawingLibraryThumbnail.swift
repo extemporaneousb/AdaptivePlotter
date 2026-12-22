@@ -14,24 +14,24 @@ package struct DrawingLibraryThumbnail: View {
   private let identity: String
   package init(library: DrawingLibrary, source: Source, maximumDimension: Int = 160) {
     self.library = library; self.source = source; self.maximumDimension = maximumDimension
+    let scope = "library:" + library.directoryURL.path + ":"
     switch source {
-    case .photo(let ref): identity = "photo:" + ref.digest.description
-    case .input(let ref): identity = "input:" + ref.digest.description
-    case .drawing(let ref): identity = "drawing:" + PortraitDrawingPreview.rendererRevision + ":" + ref.digest.description
+    case .photo(let ref): identity = scope + "photo:" + ref.digest.description
+    case .input(let ref): identity = scope + "input:" + ref.digest.description
+    case .drawing(let ref): identity = scope + "drawing:" + PortraitDrawingPreview.artworkRenderer + ":" + ref.digest.description
     }
   }
   @State private var pixels: Data?
-  @State private var loaded: Source?
+  @State private var loaded: String?
   package var body: some View {
-    PortraitAuthoringImage(data: loaded == source ? pixels : nil, identity: identity, maximumDimension: maximumDimension)
+    PortraitAuthoringImage(data: loaded == identity ? pixels : nil, identity: identity, maximumDimension: maximumDimension)
       .background(.white, in: RoundedRectangle(cornerRadius: 3))
       .accessibilityLabel("Thumbnail")
-      .task(id: source) {
+      .task(id: identity) {
         pixels = nil; loaded = nil
         do {
           let library = library, requested = source
-          let key = "library:" + library.directoryURL.path + ":" + identity
-          let data = try await StudioThumbnailCache.shared.load(key: key) {
+          let data = try await StudioThumbnailCache.shared.load(key: identity) {
             switch requested {
             case .photo(let ref):
               let photo = try await library.photo(ref)
@@ -43,12 +43,11 @@ package struct DrawingLibraryThumbnail: View {
               return try Self.displayPixels(asset)
             case .drawing(let ref):
               let drawing = try await library.drawing(ref)
-              try drawing.capabilities.require(.preview)
               return try PortraitDrawingPreview.png(drawing)
             }
           }
           guard !Task.isCancelled else { return }
-          pixels = data; loaded = source
+          pixels = data; loaded = identity
         } catch { /* An unavailable original remains an explicit empty thumbnail. */ }
       }
   }

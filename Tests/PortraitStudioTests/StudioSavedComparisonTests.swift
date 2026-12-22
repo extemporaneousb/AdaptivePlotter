@@ -69,6 +69,52 @@ struct StudioSavedComparisonTests {
     await library.closeLibrary()
   }
 
+  @Test("Both comparison positions enforce the same physical limits and render the requested size")
+  func matchedSize() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let photo = try await crop(4, in: library)
+    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+    let input = photo.frozen
+    let reference = try StudioComparisonContext(input: input, field: photo.field, style: style, requestedSize: nil)
+    let small = try StudioComparisonContext(input: input, field: photo.field, style: style,
+      requestedSize: .init(width: photo.field.width / 2, height: photo.field.height / 2))
+    let saved = try await save(40, crop: photo, style: style, in: library, size: small.requestedSize)
+    let anchor = try await library.drawing(saved)
+    let attempt = UUID()
+    let baseline = StudioPresentation.Candidate(id: attempt, attempt: attempt,
+      source: .flow(revision: "fixture"), priorPreview: false)
+    let retained = StudioPresentation.Candidate(id: saved.revision, attempt: UUID(),
+      source: .saved(saved), priorPreview: true)
+    func candidate(length: Double) throws -> DrawingProgram {
+      var builder = try StrokeDocumentBuilder(id: ProgramID(), fieldExtent: photo.field,
+        source: .init(kind: "fixture", sourceIdentifier: "stroke"))
+      try builder.appendStroke([.init(x: 10, y: 10), .init(x: 10 + length, y: 10)], style: style)
+      return try StrokeCompiler.compile(builder.document())
+    }
+    let short = try candidate(length: 0.6)
+    _ = try StudioPresentation.geometry(short, context: reference)
+    #expect(throws: ArtistArtwork.Refusal.detail(1)) {
+      try StudioPresentation.geometry(short, context: small)
+    }
+    for first in [false, true] {
+      #expect(throws: ArtistArtwork.Refusal.detail(1)) {
+        try StudioPresentation.make(context: small, epoch: UUID(),
+          candidates: first ? [baseline, retained] : [retained, baseline],
+          programs: first ? [short, anchor.program] : [anchor.program, short], inputs: [input, input])
+      }
+    }
+    let safe = try candidate(length: 50)
+    let rendered = try StudioPresentation.make(context: small, epoch: UUID(),
+      candidates: [baseline, retained], programs: [safe, anchor.program], inputs: [input, input])
+    let expected = try ArtistArtwork(safe, heightMM: photo.field.height / 2)
+    #expect(try rendered.images[0] == expected.referencePNG())
+    #expect(try rendered.images[0] != ArtistArtwork(safe).referencePNG())
+    #expect(try rendered.images[1] == ArtistArtwork(drawing: anchor).referencePNG())
+    await library.closeLibrary()
+  }
+
   @Test("A saved local drawing can anchor a matched Flow comparison through cold replay")
   func matchedFlow() async throws {
     let root = DrawingEditFixture.root()

@@ -241,8 +241,10 @@ additional testimony. The shared planner reconstructs
 the original framed or unframed plan from the pinned authored Stroke program
 and options, then verifies the existing ticket's exact plan asset, revision
 and hash. The bounded observation travels only in the local control protocol.
-A reference-only preview or a Prepare outside the proof limits omits the
-observation. Studio can explicitly reuse its constraints as authoring input.
+A reference-only Prepare response or a Prepare outside the proof limits omits
+the observation. Plotter can report the missing requirements, but only a
+checked device schedule supplies artwork to the panel and camera. Studio can
+explicitly reuse the observation's constraints as authoring input.
 The execution ticket and issuance digest authorize the original operation
 only. A newly authored Drawing requires its own Prepare.
 
@@ -471,9 +473,15 @@ raw payload. The fingerprint index provides continuity within its Library.
 The offline verifier takes the manifest digest from a trusted receipt. It rejects
 extra, missing or linked files, verifies selected record and drawing proof bytes,
 recompiles typed candidates, checks supported canonical text, and re-renders
-applicable preview recipes and presentation geometry with the current renderer.
-Frozen exact images without a reproducible recipe remain inspectable with the
-recorded reason. The Drawing proof pins exact record, compiled-program and
+applicable preview recipes and presentation geometry with their recorded
+renderers. Historical verification returns a match decision. The app never
+paints those replay buffers. Live corpus review requires an ordered compiled
+program, current mark checks at the recorded scale and pen, and equality
+between the new reference PNG and the retained bytes. New Studio recipes
+use `studio-artwork/2` and retain both dimensions when a size was declared.
+A frozen image without a matching admitted program remains evidence in its
+record and export. Live review withholds the image.
+The Drawing proof pins exact record, compiled-program and
 producer bytes. Full producer or raw execution replay uses the original DX
 closure and its owner-specific validators. Excluded entries carry no payload.
 Unsupported corpus schemas require an explicit reader or migration. Older Studio

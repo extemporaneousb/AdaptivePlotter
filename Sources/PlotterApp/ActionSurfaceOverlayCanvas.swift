@@ -52,45 +52,10 @@ struct ActionSurfaceOverlayCanvas: View, Equatable {
     in context: inout GraphicsContext,
     transform: CameraPixelToViewTransform
   ) {
-    let color: Color = target.status == .ready ? .cyan : .orange
-    if let geometry = target.renderGeometry {
-      let viewport = DrawingViewportGeometry(geometry, point: transform.point, widthScale: transform.scale,
-        clipRect: transform.visibleViewRect)
-      DrawingViewportPaint(viewport).draw(in: context, color: color)
-    } else {
-      var artwork = context
-      artwork.clip(to: Path(transform.visibleViewRect))
-      // Diagnostic overlays can show a camera path without an admitted artwork style.
-      for stroke in target.strokes {
-        var path = Path()
-        path.addLines(stroke.points.map(transform.point))
-        artwork.stroke(path, with: .color(color), lineWidth: 2)
-      }
-    }
-    if target.showsStrokeBounds, let bounds = target.bounds,
-      let minimum = try? Point2<CameraPixelSpace>(x: bounds.minX, y: bounds.minY),
-      let maximum = try? Point2<CameraPixelSpace>(x: bounds.maxX, y: bounds.maxY)
-    {
-      let minimumView = transform.point(minimum)
-      let maximumView = transform.point(maximum)
-      context.stroke(
-        Path(CGRect(
-          x: minimumView.x,
-          y: minimumView.y,
-          width: maximumView.x - minimumView.x,
-          height: maximumView.y - minimumView.y
-        )),
-        with: .color(color),
-        style: SwiftUI.StrokeStyle(lineWidth: 1, dash: [5, 4])
-      )
-      context.draw(
-        Text("TARGET DRAWING · PLANNED")
-          .font(.caption2.monospaced().bold())
-          .foregroundStyle(color),
-        at: minimumView,
-        anchor: .bottomLeading
-      )
-    }
+    guard let geometry = target.renderGeometry else { return }
+    let viewport = DrawingViewportGeometry(geometry, point: transform.point, widthScale: transform.scale,
+      clipRect: transform.visibleViewRect)
+    DrawingViewportPaint(viewport).draw(in: context, color: target.status == .ready ? .cyan : .orange)
   }
 
   private func drawCollectedClick(

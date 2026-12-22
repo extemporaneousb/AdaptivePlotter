@@ -351,7 +351,6 @@ struct DrawingRunHistoryDetail: View {
           }
         } else {
           Text(geometry.title).font(.headline)
-          PortraitPlaneProgramPreview(preview: geometry.preview).frame(minHeight: 220)
         }
         Text(geometry.explanation).font(.caption).foregroundStyle(.secondary)
       } else { Text(DrawingReviewGeometry.unavailableExplanation).foregroundStyle(.secondary) }

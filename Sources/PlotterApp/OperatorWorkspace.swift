@@ -2841,15 +2841,7 @@ final class PlotterApplicationRuntime:
       : nil
   }
 
-  private struct DrawingCameraRenderKey: Equatable {
-    let plan: Digest
-    let optics: DrawingCameraGeometry?
-    let material: DrawingTarget.Material?
-    let unknownAuthoredWidth: Bool
-    let frameIDs: Set<StrokeID>
-  }
-  @ObservationIgnored private var drawingCameraRenderCache:
-    (key: DrawingCameraRenderKey, geometry: DrawingRenderGeometry<CameraPixelSpace>)?
+  @ObservationIgnored private var drawingCameraRenderCache: DrawingStudioPreview.Camera?
 
   var drawingStudioPresentation: DrawingStudioPresentation {
     let draft = drawingDraftSnapshot
@@ -2870,13 +2862,13 @@ final class PlotterApplicationRuntime:
     let drawingPreview = DrawingStudioPreview.resolve(draftProgram: draft.program, draftPlan: draft.plan,
       retainedPlan: run?.retainedExecutionPlan, runOwnsPlan: runOwnsPlan, preparation: preparation,
       retainedIntent: run?.retainedIntent, draftMaterial: draftMaterial, unknownAuthoredWidth: unknownAuthoredWidth,
-      referenceHeightMM: units?.intendedPhysicalFieldMM?.height, draftFrameIDs: draft.frameStrokeIDs,
+      draftFrameIDs: draft.frameStrokeIDs,
       retainedWithoutActivePreparation: runOwnsPlan && run?.ownsWorkflow != true,
       retainedWidthUnknown: run?.terminal?.record.program.source?.kind == StrokeAuthoring.producerID)
     let frameIDs = drawingPreview?.frameIDs ?? []
     let overlaySource: PlotterDrawingDraftPreview?
     if runOwnsPlan {
-      // Only reuse points backed by the retained attempt's actual optics.
+      // Only project the retained schedule through the original camera optics.
       if let registration = drawingPreview?.cameraRegistration,
         let optics = draft.preview?.projectionOptics, optics.cameraFromMachine == registration.cameraFromMachine,
         draft.projection.externalFacts.opticalConfiguration == registration.applicability.opticalConfiguration {
@@ -2896,9 +2888,7 @@ final class PlotterApplicationRuntime:
       canvas: DrawingStudioCanvasPresentation(
         draftProjection: draft.projection,
         placement: placement,
-        targetPreview: drawingStudioTargetPreview(from: overlaySource, matching: drawingPreview?.plan,
-          material: drawingPreview?.material, unknownAuthoredWidth: drawingPreview?.unknownAuthoredWidth ?? true,
-          frameIDs: frameIDs), frame: draft.frame
+        targetPreview: drawingStudioTargetPreview(from: overlaySource, matching: drawingPreview), frame: draft.frame
       ),
       editingIsEnabled: editingIsEnabled && !drawingRunRequiresNewPlan,
       runProjection: run?.projection,
@@ -3101,6 +3091,8 @@ final class PlotterApplicationRuntime:
     material: DrawingTarget.Material?) -> PlotterDrawingPreparedPlot? {
     guard let plot = drawingRunSnapshot?.preparation.preparedPlot,
       plot.plan.contentHash == draft.plan?.contentHash, plot.placementID == draft.placementID,
+      plot.frameStrokeIDs == draft.frameStrokeIDs,
+      plot.preparation.capture.target.acceptedMovementBounds == (try? SparseTipBatchMarkPlan.boundaryEnvelope(for: acceptedBoundaryAggregates)),
       plot.preparation.capture.target.material == material,
       plot.registration == tipCameraRegistration,
       plot.preparation.isCurrent(machineSnapshot?.machine),
@@ -3137,12 +3129,11 @@ final class PlotterApplicationRuntime:
   }
 
   func drawingStudioTargetPreview(
-    from preview: PlotterDrawingDraftPreview?, matching plan: ExecutionPlanRevision?, material: DrawingTarget.Material?,
-    unknownAuthoredWidth: Bool, frameIDs: Set<StrokeID>
+    from preview: PlotterDrawingDraftPreview?, matching drawing: DrawingStudioPreview?
   ) -> DrawingStudioTargetPreview? {
     guard let preview else { return nil }
-    if !preview.strokes.isEmpty {
-      guard let plan, plan.revisionID == preview.planRevisionID,
+    if let revision = preview.planRevisionID {
+      guard let plan = drawing?.plan, plan.revisionID == revision,
         plan.sourceProgramContentHash == preview.programContentHash else { return nil }
     }
     let status: DrawingStudioTargetPreviewStatus = switch preview.status {
@@ -3152,35 +3143,23 @@ final class PlotterApplicationRuntime:
       .diagnosticOnly(reason: tipApplicabilityDiagnosticDetail(limitation))
     case .ready: .ready
     }
-    let geometry: DrawingRenderGeometry<CameraPixelSpace>?
-    if let plan, plan.revisionID == preview.planRevisionID,
-      plan.strokes.count == preview.strokes.count {
-      let optics = preview.projectionOptics
-      let key = DrawingCameraRenderKey(plan: plan.contentHash, optics: optics, material: material,
-        unknownAuthoredWidth: unknownAuthoredWidth, frameIDs: frameIDs)
-      if let cache = drawingCameraRenderCache, cache.key == key {
-        geometry = cache.geometry
-      } else {
-        // Draft already projected these points through accepted tip calibration.
-        let projected = DrawingRenderGeometry(paths: zip(plan.strokes, preview.strokes).map { stroke, pixels in
-          let appearance: DrawingStrokeAppearance = optics == nil ? .unknown
-            : .placed(stroke.style, targetMaterial: material, unknownAuthoredWidth: unknownAuthoredWidth)
-          let width = optics.flatMap { optics in appearance.widthMM.map { $0 * optics.maximumPixelsPerControllerUnit } }
-          return DrawingRenderPath(id: stroke.logicalStrokeID, points: pixels.points, appearance: appearance,
-            width: width, isFrame: frameIDs.contains(stroke.logicalStrokeID))
-        })
-        if optics != nil { drawingCameraRenderCache = (key, projected) }
-        geometry = projected
-      }
-    } else { geometry = nil }
-    return DrawingStudioTargetPreview(
-      provenance: ExactFrameOverlayProvenance(preview.displayedFrame),
-      strokes: preview.strokes,
-      bounds: preview.bounds,
-      programContentHash: preview.programContentHash.description,
-      executionPlanContentHash: preview.planRevisionID?.description,
-      status: status, showsStrokeBounds: false, renderGeometry: geometry
-    )
+    var target = DrawingStudioTargetPreview(provenance: ExactFrameOverlayProvenance(preview.displayedFrame),
+      programContentHash: preview.programContentHash.description, status: status)
+    switch status {
+    case .outsideDrawableRegion, .unavailable: return target
+    case .diagnosticOnly, .ready: break
+    }
+    guard let drawing, preview.planRevisionID != nil, let key = drawing.scheduledRenderKey,
+      let optics = preview.projectionOptics, drawing.cameraRegistration?.cameraFromMachine == optics.cameraFromMachine
+    else { return target }
+    if let cached = drawingCameraRenderCache, cached.key == key, cached.optics == optics {
+      target.camera = cached
+    } else if let schedule = try? drawing.schedule(),
+      let camera = try? DrawingStudioPreview.Camera(schedule, optics: optics) {
+      drawingCameraRenderCache = camera
+      target.camera = camera
+    }
+    return target
   }
 
   func currentDrawingRunFacts(
@@ -10908,7 +10887,7 @@ final class PlotterApplicationRuntime:
     startupState = .started
     // Archive decoding validates every retained physical attempt and can be
     // expensive. Until it settles, drawingArchiveIsAvailable remains false in
-    // execution facts. Camera and immutable reference preview need no archive.
+    // execution facts. The camera and newly prepared draft need no archive.
     drawingHistoryRecoveryTask = Task { [weak self] in
       guard let self else { return }
       await self.loadDrawingEvidenceArchive()

@@ -140,10 +140,10 @@ struct DrawingOverlayLifecycleTests {
 
       try await f.submit(.showTarget)
       let shown = try #require(ActionSurfaceOverlayContent(presentation: app.testActionSurfacePresentation).targetPreview)
-      #expect(shown.strokes == beforePreview.strokes)
+      #expect(shown.renderGeometry == beforePreview.renderGeometry)
       assertReferenceFrames(app.testActionSurfacePresentation)
       #expect(referenceFrameGeometry(app.testActionSurfacePresentation) == guidesBeforeHide)
-      #expect(shown.executionPlanContentHash == plan.revisionID.description)
+      #expect(shown.executionPlanContentHash == plan.contentHash.description)
       #expect(!app.testActionSurfacePresentation.overlays.contains { $0.provenance.kind == .intendedPath })
       #expect(await f.machine.requestedFeeds == feeds)
       #expect(await f.machine.requestedPenCommands == penCommands)

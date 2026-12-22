@@ -149,7 +149,7 @@ import Testing
     guard case .loaded(let archive) = await reopened.load() else { throw NativeResultTestError.missing }
     let record = try #require(archive.records.first { $0.runID == intent.runID })
     let review = try #require(DrawingReviewGeometry.resolve(record)?.plotPreview)
-    let reopenedGeometry = try review.scheduledGeometry()
+    let reopenedGeometry = try review.schedule()?.geometry
     let historyAppearance = try #require(reopenedGeometry?.paths.first?.appearance)
     switch mode {
     case .unknown:
@@ -174,7 +174,7 @@ import Testing
       #expect(decoded.context.authoredWidth == nil)
       let legacyReview = try #require(DrawingReviewGeometry.resolve(plan: decoded.plan, sourceProgram: nil,
         intent: decoded)?.plotPreview)
-      let legacyGeometry = try legacyReview.scheduledGeometry()
+      let legacyGeometry = try legacyReview.schedule()?.geometry
       #expect(legacyGeometry?.paths.first?.appearance == .unknown)
       #expect(legacyGeometry?.paths.first?.points == reopenedGeometry?.paths.first?.points)
     }

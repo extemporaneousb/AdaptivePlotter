@@ -414,7 +414,11 @@ package struct StudioCorpusReview: View {
           case .attempt(let value):
             if let model = value.provenance?.identity.modelRevision { Text("Model \(model)") }
             if let program = value.program { Text("\(program.strokes.count) strokes") }
-            if let preview = value.preview { image(preview.bytes, label: "Drawing preview") }
+            if let preview = value.preview {
+              StudioArtworkCanvas(record: value.program, recipe: value.previewRecipe,
+                target: value.provenance?.target, pixels: preview.bytes)
+                .frame(height: 150).accessibilityLabel("Drawing preview")
+            }
             ForEach(value.missing, id: \.fact) { fact in
               Text(fact.reason).font(.callout).foregroundStyle(.secondary)
             }
@@ -430,7 +434,11 @@ package struct StudioCorpusReview: View {
             }
             ForEach(Array(value.candidates.enumerated()), id: \.element.id) { index, candidate in
               Text("Alternative \(index + 1)")
-              if let preview = candidate.preview { image(preview.bytes, label: "Alternative \(index + 1)") }
+              if let preview = candidate.preview {
+                StudioArtworkCanvas(record: candidate.program, recipe: candidate.previewRecipe,
+                  target: value.matched?.target, pixels: preview.bytes)
+                  .frame(height: 150).accessibilityLabel("Alternative \(index + 1)")
+              }
               else if let missing = candidate.missing { Text(missing).foregroundStyle(.secondary) }
               if let attemptUnavailable = candidate.attemptUnavailable { Text(attemptUnavailable).foregroundStyle(.secondary) }
             }
@@ -535,12 +543,6 @@ package struct StudioCorpusReview: View {
     case .included(let split): return "Snapshot split " + split.rawValue
     case .inspection(let reason): return reason
     case .excluded(let reason): return reason
-    }
-  }
-
-  @ViewBuilder private func image(_ data: Data, label: String) -> some View {
-    if let image = NSImage(data: data) {
-      Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 150).accessibilityLabel(label)
     }
   }
 

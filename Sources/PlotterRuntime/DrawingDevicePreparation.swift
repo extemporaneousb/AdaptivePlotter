@@ -2,6 +2,12 @@ import Foundation
 import PlotterModel
 import PortraitCore
 
+private extension DrawingTarget.Material {
+  var preparationWidthMM: Double? {
+    DrawingStrokeAppearance(material: self).widthMM ?? nominalWidthMM ?? minimumUsefulLengthMM
+  }
+}
+
 /// Durable inputs to ordinary drawing admission. A retained capture is evidence
 /// for that preparation only. Dispatch must confirm the current configuration.
 public struct DrawingDeviceCapture: Codable, Hashable, Sendable {
@@ -11,6 +17,13 @@ public struct DrawingDeviceCapture: Codable, Hashable, Sendable {
   public let capability: DrawingDeviceCapabilities
   public let target: DrawingTarget
   public let belowStepSegmentCount: Int
+
+  /// A motion inspection may omit a pen policy. Its wire coordinates are
+  /// useful for diagnostics but cannot supply a drawable preview.
+  package var hasCurrentMaterialPolicy: Bool {
+    guard revision == Self.policyRevision, let width = target.material.preparationWidthMM else { return false }
+    return width.isFinite && width > 0
+  }
 
   func isCurrent(_ machine: MachineSnapshot?) -> Bool {
     revision == Self.policyRevision && capability.isCurrent(machine)
@@ -96,6 +109,8 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
   package func scheduledRenderGeometry(plan: ExecutionPlanRevision, unknownAuthoredWidth: Bool,
     frameIDs: Set<StrokeID>) throws -> DrawingRenderGeometry<MachineSpace> {
     guard capture.planHash == plan.contentHash else { throw Refusal.programPlanMismatch }
+    guard capture.hasCurrentMaterialPolicy else { throw Refusal.materialAnalysisIncomplete }
+    try validateNominalTravel()
     return try DrawingRenderGeometry(paths: zip(plan.strokes, schedule.strokes).map { nominal, wire in
       let appearance = DrawingStrokeAppearance.placed(nominal.style, targetMaterial: capture.target.material,
         unknownAuthoredWidth: unknownAuthoredWidth)
@@ -297,8 +312,7 @@ extension DrawingDevicePreparation {
     let material = target.material
     // Pure motion inspections may have no pen policy. Ordinary preparation
     // always binds either the selected material or the program reference.
-    guard let width = DrawingStrokeAppearance(material: material).widthMM
-      ?? material.nominalWidthMM ?? material.minimumUsefulLengthMM else {
+    guard let width = material.preparationWidthMM else {
       guard material.profileKey == nil, material.minimumClearGapMM == nil,
         material.minimumCenterlineSpacingMM == nil else { throw Refusal.materialAnalysisIncomplete }
       return

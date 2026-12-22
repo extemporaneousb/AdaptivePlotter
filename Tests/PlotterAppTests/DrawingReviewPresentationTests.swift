@@ -14,7 +14,7 @@ struct DrawingReviewPresentationTests {
     #expect(status.statusTitle == "Drawing finished · result photo unavailable")
   }
 
-  @Test("retained plan wins over source and remains renderable without program or photographs")
+  @Test("Retained plans and source programs remain inspectable without inventing a schedule")
   func retainedPlan() throws {
     let program = try DrawingProgramCatalog.program(for: .rectangle,
       style: StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID()))
@@ -28,19 +28,14 @@ struct DrawingReviewPresentationTests {
     for source in [program, nil] {
       let resolved = try #require(DrawingReviewGeometry.resolve(plan: plan, sourceProgram: source))
       #expect(resolved.title == "Retained execution plan")
-      #expect(resolved.preview.plannedStrokes == plan.strokes)
-      #expect(resolved.preview.evidence?.planContentHash == plan.contentHash.description)
-      #expect(resolved.preview.evidence?.placement == plan.placement)
-      #expect(resolved.preview.program == nil)
-      #expect(resolved.preview.geometry(in: CGSize(width: 400, height: 300)) != nil)
-      #expect(resolved.explanation.contains("not evidence of observed ink"))
+      let preview = try #require(resolved.plotPreview)
+      #expect(preview.plan == plan)
+      #expect(preview.scheduledRenderKey == nil)
+      #expect(try preview.schedule() == nil)
     }
     let reference = try #require(DrawingReviewGeometry.resolve(plan: nil, sourceProgram: program))
-    #expect(reference.title == "Source reference")
-    #expect(reference.preview.evidence?.mode == .reference)
-    #expect(reference.preview.plannedStrokes == nil)
-    let sourceGeometry = try #require(reference.preview.geometry(in: CGSize(width: 400, height: 300)))
-    #expect(sourceGeometry.viewport.lines.allSatisfy { $0.appearance == .unknown })
+    #expect(reference.title == "Source only")
+    #expect(reference.plotPreview == nil)
     #expect(DrawingReviewGeometry.resolve(plan: nil, sourceProgram: nil) == nil)
     #expect(DrawingReviewGeometry.unavailableExplanation.contains("neither an execution plan nor its source program"))
   }

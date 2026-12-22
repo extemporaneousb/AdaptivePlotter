@@ -1038,17 +1038,10 @@ private struct LibraryDrawingRevisionPreview: View {
   @State private var showsSource = false
 
   var body: some View {
-    if drawing.capabilities.supported.contains(.preview) {
-      StudioArtworkPreview(drawing: drawing, recipe: CorpusPreviewRecipe(drawing))
-        .frame(minWidth: 250, minHeight: 220)
-      if drawing.usesComparisonPreview {
-        Text("Reference pen · Plotter checks the selected size and device in Prepare.")
-          .font(.caption).foregroundStyle(.secondary)
-      } else {
-        let preview = PortraitPlanePreview.reference(drawing.program,
-          physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height, appearance: drawing.referenceAppearance)
-        Text(preview.inkDescription).font(.caption).foregroundStyle(.secondary)
-      }
+    if drawing.capabilities.supportsArtworkReview {
+      StudioArtworkCanvas(drawing: drawing).frame(minWidth: 250, minHeight: 220)
+      Text("Plotter checks the selected size and device in Prepare.")
+        .font(.caption).foregroundStyle(.secondary)
       StudioSavedPlotEstimate(drawing: drawing).id(drawing.reference)
       if PortraitLineEditModel.canShowSource(drawing) {
         DisclosureGroup("Source Photo Alignment", isExpanded: $showsSource) {

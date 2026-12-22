@@ -89,27 +89,54 @@ public struct CorpusDiagnostic: Codable, Equatable, Sendable {
 public struct CorpusPreviewRecipe: Codable, Equatable, Sendable {
   public let renderer: String
   public let physicalHeightMM: Double
+  // Historical recipes captured only the height. Preserve both axes when declared.
+  public let physicalWidthMM: Double?
   public let appearance: DrawingStrokeAppearance?
 
-  public init(physicalHeightMM: Double, appearance: DrawingStrokeAppearance? = nil) {
-    renderer = PortraitDrawingPreview.rendererRevision
+  public init(physicalHeightMM: Double, physicalWidthMM: Double? = nil, appearance: DrawingStrokeAppearance? = nil) {
+    renderer = PortraitDrawingPreview.artworkRenderer
     self.physicalHeightMM = physicalHeightMM
+    self.physicalWidthMM = physicalWidthMM
     self.appearance = appearance
   }
 
   public init(_ drawing: Drawing) {
-    renderer = drawing.usesComparisonPreview ? PortraitDrawingPreview.comparisonRenderer : PortraitDrawingPreview.rendererRevision
-    physicalHeightMM = drawing.units.intendedPhysicalFieldMM?.height ?? 100
-    appearance = drawing.referenceAppearance
+    self.init(physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height ?? 100,
+      physicalWidthMM: drawing.units.intendedPhysicalFieldMM?.width,
+      appearance: drawing.units.nominalPenWidthMM.map { DrawingStrokeAppearance(source: .nominal, widthMM: $0) })
   }
 
   public func render(_ program: DrawingProgram) throws -> Data {
-    if renderer == PortraitDrawingPreview.comparisonRenderer, physicalHeightMM == 100, appearance == nil {
-      return try PortraitDrawingPreview.referencePNG(program)
+    try artwork(program).referencePNG()
+  }
+
+  package func artwork(_ program: DrawingProgram, target: DrawingTarget? = nil) throws -> ArtistArtwork {
+    guard [PortraitDrawingPreview.artworkRenderer, PortraitDrawingPreview.rendererRevision,
+      PortraitDrawingPreview.comparisonRenderer].contains(renderer) else {
+      throw CorpusError.invalid("Unsupported preview recipe.")
     }
-    guard renderer == PortraitDrawingPreview.rendererRevision,
-      physicalHeightMM.isFinite, physicalHeightMM > 0 else { throw CorpusError.invalid("Unsupported preview recipe.") }
-    return try PortraitDrawingPreview.png(program, physicalHeightMM: physicalHeightMM, appearance: appearance)
+    if let physicalWidthMM {
+      let size = try Size2<FieldSpace>(width: physicalWidthMM, height: physicalHeightMM)
+      return try ArtistArtwork(program, units: .init(nominalPenWidthMM: appearance?.widthMM,
+        intendedPhysicalFieldMM: size), target: target)
+    }
+    return try ArtistArtwork(program, heightMM: physicalHeightMM, target: target, nominalPenWidthMM: appearance?.widthMM)
+  }
+
+  /// A forensic replay may need the exact bytes of a discontinued renderer.
+  /// These bytes do not represent permission to display the archived image.
+  func verifyPixels(_ program: DrawingProgram, bytes: Data) throws -> Bool {
+    if renderer == PortraitDrawingPreview.comparisonRenderer, physicalHeightMM == 100, appearance == nil {
+      let extent = program.fieldExtent
+      let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: extent.width, maxY: extent.height)
+      let geometry = DrawingRenderGeometry.authored(program, physicalHeightMM: 100)
+      return try PortraitDrawingPreview.verifiesReference(bytes, field: field, geometry: geometry)
+    }
+    if renderer == PortraitDrawingPreview.rendererRevision, physicalHeightMM.isFinite, physicalHeightMM > 0 {
+      return try PortraitDrawingPreview.verifiesLegacy(bytes, program: program, physicalHeightMM: physicalHeightMM, appearance: appearance)
+    }
+    guard renderer == PortraitDrawingPreview.artworkRenderer else { return false }
+    return try render(program) == bytes
   }
 }
 
@@ -364,7 +391,7 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
     }
     if let preview { try preview.verifyPNG() }
     if let previewRecipe {
-      guard let program, let preview, try previewRecipe.render(program) == preview.bytes else {
+      guard let program, let preview, try previewRecipe.verifyPixels(program, bytes: preview.bytes) else {
         throw CorpusError.invalid("Preview does not replay from its pinned render inputs.")
       }
     }

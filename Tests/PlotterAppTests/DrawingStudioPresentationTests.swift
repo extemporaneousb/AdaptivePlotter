@@ -358,15 +358,7 @@ struct DrawingStudioPresentationTests {
       ),
       targetPreview: DrawingStudioTargetPreview(
         provenance: ExactFrameOverlayProvenance(frame),
-        strokes: [try Polyline(points: [
-          Point2<CameraPixelSpace>(x: 100, y: 100),
-          Point2<CameraPixelSpace>(x: 140, y: 140),
-        ])],
-        bounds: try AxisAlignedBounds<CameraPixelSpace>(
-          minX: 100, minY: 100, maxX: 140, maxY: 140
-        ),
         programContentHash: "program-hash",
-        executionPlanContentHash: "plan-hash",
         status: .ready
       )
     )

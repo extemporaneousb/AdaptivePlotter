@@ -9,42 +9,38 @@ import PlotterModel
 @Suite("Portrait preview reuse", .serialized)
 @MainActor
 struct PortraitPlanePreviewCacheTests {
-  @Test("unchanged geometry reuses paths while viewport, source, placement, progress and width invalidate")
-  func invalidation() throws {
+  @Test("The viewport, scheduled ink, placement and camera invalidate otherwise reusable paths")
+  func invalidation() async throws {
+    let device = try await DrawingRunEpisodeFixtureCache.load()
+    func schedule(_ source: PreviewCacheFixture, unknownWidth: Bool = false) throws -> DrawingStudioPreview.Schedule {
+      let prepared = try preparedPlotPreviewFixture(source.program, plan: source.plan,
+        registration: device.registration, unknownWidth: unknownWidth)
+      return try #require(try prepared.schedule())
+    }
     let fixture = try PreviewCacheFixture()
+    let original = try schedule(fixture)
     let cache = PortraitPlanePreviewCache()
     let size = CGSize(width: 600, height: 500)
-    let reference = PortraitPlanePreview.reference(fixture.program)
-    let first = try #require(cache.resolve(reference, size: size))
+    let first = try #require(cache.resolve(original.plane, size: size))
     for _ in 0..<10 {
-      let recreated = PortraitPlanePreview.reference(fixture.program)
-      let reused = try #require(cache.resolve(recreated, size: size))
+      let reused = try #require(cache.resolve(original.plane, size: size))
       #expect(reused.paths == first.paths)
     }
     #expect(cache.buildCount == 1)
     #expect(cache.hitCount == 10)
 
-    let differentProgram = try previewCacheProgram(strokes: 3, points: 6)
-    let material = DrawingStrokeAppearance(source: .nominal, widthMM: 1.2, materialRevision: "wide-pen")
     let camera = try DrawingCameraGeometry(cameraFromMachine: .init(
       m11: -1.7, m12: 0.2, m21: 0.04, m22: -1.34, tx: 1600, ty: 280))
-    let rotated = try PreviewCacheFixture(program: fixture.program, rotation: 37)
-    let cameraFixture = try PreviewCacheFixture(program: fixture.program, camera: camera)
-    let historicalContext = try #require(reference.presentationContext)
-    let scheduled = DrawingRenderGeometry<MachineSpace>.planned(fixture.plan)
-    let changed = DrawingRenderGeometry<MachineSpace>(paths: Array(scheduled.paths.reversed()))
+    let unknown = try schedule(fixture, unknownWidth: true)
+    #expect(unknown.key.scheduleIdentity == original.key.scheduleIdentity)
+    #expect(unknown.geometry.paths.first?.appearance.source == .unknown)
+    let rotated = try schedule(PreviewCacheFixture(program: fixture.program, rotation: 37))
+    let projected = try schedule(PreviewCacheFixture(program: fixture.program, camera: camera))
+    let different = try schedule(PreviewCacheFixture(program: previewCacheProgram(strokes: 3, points: 6)))
     let cases: [(PortraitPlanePreview, CGSize)] = [
-      (reference, CGSize(width: 800, height: 500)),
-      (.reference(differentProgram), size),
-      (.reference(fixture.program, appearance: material), size),
-      (.planned(fixture.plan), size),
-      (.planned(fixture.plan, completedStrokeCount: 1), size),
-      (.planned(fixture.plan, completedStrokeCount: 2), size),
-      (.planned(rotated.plan), size),
-      (.planned(cameraFixture.plan), size),
-      (.historical(program: fixture.program, presentation: historicalContext), size),
-      (.planned(fixture.plan, renderGeometry: scheduled, scheduleIdentity: "fixture"), size),
-      (.planned(fixture.plan, renderGeometry: changed, scheduleIdentity: "fixture"), size)
+      (original.plane, CGSize(width: 800, height: 500)),
+      (original.plane, size), (unknown.plane, size), (original.plane, size),
+      (rotated.plane, size), (projected.plane, size), (different.plane, size)
     ]
     for (preview, viewport) in cases {
       let before = cache.buildCount
@@ -57,37 +53,32 @@ struct PortraitPlanePreviewCacheTests {
       _ = cache.resolve(preview, size: viewport)
       #expect(cache.buildCount == before + 1)
     }
-    #expect(cache.resolve(reference, size: .zero) == nil)
+    #expect(cache.resolve(original.plane, size: .zero) == nil)
     #expect(cache.retainedPointCount == 0)
-    let unavailable = PortraitPlanePreview.historical(program: differentProgram, presentation: historicalContext)
-    #expect(cache.resolve(unavailable, size: size) == nil)
   }
 
-  @Test("oversized previews paint every point without retaining their paths")
-  func retentionBound() throws {
-    for (strokes, points) in [(2, PortraitPlanePreviewCache.maximumPoints / 2 + 1),
-      (PortraitPlanePreviewCache.maximumStrokes + 1, 2)] {
-      let program = try previewCacheProgram(strokes: strokes, points: points)
-      let preview = PortraitPlanePreview.reference(program)
-      let cache = PortraitPlanePreviewCache()
-      let size = CGSize(width: 600, height: 500)
-      let drawing = try #require(cache.resolve(preview, size: size))
-      #expect(drawing.pointCount == strokes * points)
-      #expect(drawing.paths.count == strokes)
-      #expect(cache.retainedPointCount == 0)
-      _ = cache.resolve(preview, size: size)
-      #expect(cache.buildCount == 2)
-      let renderer = ImageRenderer(content: PortraitPlaneProgramPreview(preview: preview, cache: cache)
-        .frame(width: size.width, height: size.height))
-      let image = try #require(renderer.cgImage)
-      let point = points / 2
-      let x = 75 + 4.5 * (5 + 90 * Double(point) / Double(points - 1))
-      let y = 475 - 4.5 * (5 + 88 * Double(strokes - 1) / Double(strokes) + sin(Double(point) * 0.3))
-      let patch = try #require(image.cropping(to: CGRect(x: floor(x), y: floor(y), width: 1, height: 1)))
-      let pixel = try #require(NSBitmapImageRep(cgImage: patch).colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
-      #expect(pixel.redComponent < 0.55)
-      #expect(cache.retainedPointCount == 0)
-      print("PORTRAIT_OVERSIZE strokes=\(strokes) points=\(drawing.pointCount) retained=\(cache.retainedPointCount) lastStrokeSample=\(pixel.redComponent)")
+  @Test("Cache limits discard buffers without truncating the scheduled drawing")
+  func retentionBound() async throws {
+    let device = try await DrawingRunEpisodeFixtureCache.load()
+    let fixture = try PreviewCacheFixture()
+    let prepared = try preparedPlotPreviewFixture(fixture.program, plan: fixture.plan,
+      registration: device.registration)
+    let schedule = try #require(try prepared.schedule())
+    let size = CGSize(width: 600, height: 500)
+    let exact = try #require(PortraitPlaneDrawing(preview: schedule.plane, size: size))
+    let strokes = schedule.geometry.paths.count
+    let points = schedule.geometry.paths.reduce(0) { $0 + $1.points.count }
+    for (maxPoints, maxStrokes) in [(points - 1, strokes), (points, strokes - 1), (points, strokes)] {
+      let cache = PortraitPlanePreviewCache(maximumPoints: maxPoints, maximumStrokes: maxStrokes)
+      let fits = maxPoints == points && maxStrokes == strokes
+      for _ in 0..<2 {
+        let drawing = try #require(cache.resolve(schedule.plane, size: size))
+        #expect(drawing.pointCount == points)
+        #expect(drawing.paths.count == strokes)
+        #expect(drawing.paths == exact.paths)
+        #expect(cache.retainedPointCount == (fits ? points : 0))
+      }
+      #expect(cache.buildCount == (fits ? 1 : 2))
     }
   }
 
@@ -95,7 +86,21 @@ struct PortraitPlanePreviewCacheTests {
     .enabled(if: ProcessInfo.processInfo.environment["PORTRAIT_PREVIEW_BENCHMARK"] == "1"))
   func nativeRepaint() async throws {
     _ = NSApplication.shared
-    let program = try previewCacheProgram(strokes: 800, points: 80)
+    // 18,400 segments fit the 20,000-segment material verification budget.
+    let program = try previewCacheProgram(strokes: 800, points: 24, columns: 5)
+    // Give the synthetic machine enough room for the dense workload to meet
+    // the same pen-clearance check as every other mounted schedule.
+    let region = try DrawableMachineRegion(bounds: .init(minX: 0, minY: 0, maxX: 150, maxY: 150))
+    let placement = try DrawingPlacement(fieldAnchor: .init(x: 0, y: 0),
+      machineAnchor: .init(x: 0, y: 0), uniformScale: 1.5)
+    let hash = program.contentHash
+    let plan = try DrawingPlanner.plan(program: program, placement: placement, drawableRegion: region,
+      provenance: .init(modelRevisionID: .init(), modelContentHash: hash,
+        registrationRevisionID: .init(), registrationContentHash: hash))
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    let prepared = try preparedPlotPreviewFixture(program, plan: plan, registration: fixture.registration)
+    let schedule = try #require(try prepared.schedule())
+    let preview = schedule.plane
     let size = CGSize(width: 800, height: 650)
     let cache = PortraitPlanePreviewCache()
     let baseline = PreviewBaselineCounter()
@@ -122,11 +127,10 @@ struct PortraitPlanePreviewCacheTests {
     for index in 0..<26 {
       for cached in index.isMultiple(of: 2) ? [false, true] : [true, false] {
         let (window, host) = cached ? cachedHost : uncachedHost
-        let preview = PortraitPlanePreview.reference(program)
         let started = ContinuousClock.now
         let baselineBuildsBefore = baseline.buildCount
         host.rootView = cached
-          ? AnyView(PortraitPlaneProgramPreview(preview: preview, cache: cache)
+          ? AnyView(PortraitPlaneProgramPreview(schedule: schedule, cache: cache)
             .accessibilityValue("Update \(index)"))
           : AnyView(UncachedPreview(preview: preview, counter: baseline, update: index))
         host.layoutSubtreeIfNeeded()
@@ -171,7 +175,7 @@ struct PortraitPlanePreviewCacheTests {
     let configuration = "release"
     #endif
     var report: [String: Any] = [
-      "workload": "800 strokes, 64000 points, 800x650 native NSHostingView repaint",
+      "workload": "800 scheduled strokes, 19200 points, 800x650 native NSHostingView repaint",
       "uncachedMedianMS": median(samples["uncached"]!),
       "cachedMedianMS": median(samples["cached"]!),
       "samplesMS": samples, "coldMS": coldSamples,
@@ -248,12 +252,16 @@ private struct PreviewCacheFixture {
   }
 }
 
-private func previewCacheProgram(strokes: Int, points: Int) throws -> DrawingProgram {
+private func previewCacheProgram(strokes: Int, points: Int, columns: Int = 1) throws -> DrawingProgram {
   let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
   let paths = try (0..<strokes).map { index in
+    let rows = strokes / columns
+    let xOffset = Double(index / rows) * 100
     let samples = try (0..<points).map { point in
-      try Point2<FieldSpace>(x: 5 + 90 * Double(point) / Double(points - 1),
-        y: 5 + 88 * Double(index) / Double(strokes) + sin(Double(point) * 0.3))
+      let x = (xOffset + 5 + 90 * Double(point) / Double(points - 1)) / Double(columns)
+      let phase = (Double(point) - Double(points - 1) / 2) * 0.3
+      let wave = columns == 1 ? sin(Double(point) * 0.3) : cos(phase)
+      return try Point2<FieldSpace>(x: x, y: 5 + 88 * Double(index % rows) / Double(rows) + wave)
     }
     return LogicalStroke(id: StrokeID(), path: try Polyline(points: samples), style: style, ordering: UInt32(index))
   }

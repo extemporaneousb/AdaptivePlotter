@@ -30,13 +30,13 @@ public struct CorpusPresentedCandidate: Codable, Equatable, Sendable, Identifiab
     }
     if let preview { try preview.verifyPNG() }
     if let previewRecipe {
-      guard let program, let preview, try previewRecipe.render(program) == preview.bytes else {
+      guard let program, let preview, try previewRecipe.verifyPixels(program, bytes: preview.bytes) else {
         throw CorpusError.invalid("Presented preview does not replay from its recorded recipe.")
       }
     }
     if let displayGeometry {
       guard previewRecipe == nil, let preview, program.map({ displayGeometry.matchesArtwork(of: $0) }) ?? true,
-        try displayGeometry.render() == preview.bytes else {
+        try displayGeometry.verifyPixels(preview.bytes) else {
         throw CorpusError.invalid("Presented preview differs from the exact display geometry.")
       }
     }

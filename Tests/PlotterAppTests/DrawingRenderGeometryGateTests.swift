@@ -1,9 +1,10 @@
 import AppKit
 import Foundation
+@testable import Drawing
 import DrawingLibrary
 import ImageIO
 import PlotterEpisodeModel
-import PlotterEpisodeRuntime
+@testable import PlotterEpisodeRuntime
 import PlotterRuntime
 import PlotterModel
 import PortraitArtists
@@ -19,13 +20,18 @@ import Testing
 @MainActor
 struct DrawingRenderGeometryGateTests {
   @Test("Production Studio, Plotter and bitmap paths agree at two sizes, viewports and pixel densities")
-  func productionPaint() throws {
-    let program = try mixedProgram()
+  func productionPaint() async throws {
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    #expect(throws: ArtistArtwork.Refusal.penOrRole) { try ArtistArtwork(mixedProgram()) }
     var rows = [String]()
     let output = ProcessInfo.processInfo.environment["DRAWING_RENDER_GATE_OUTPUT"].map {
       URL(fileURLWithPath: $0, isDirectory: true)
     }
     for height in [50.0, 100.0] {
+      let width = height == 50 ? 0.4 : 1.1
+      let program = try mixedProgram(singlePen: width)
+      let artwork = try ArtistArtwork(program, heightMM: height)
+      let reference = try artwork.referenceImage()
       let region = try DrawableMachineRegion(bounds: .init(minX: 0, minY: 0, maxX: 220, maxY: 150))
       let placement = try DrawingPlacement(fieldAnchor: .init(x: 90, y: 60),
         machineAnchor: .init(x: 116, y: 81), uniformScale: height / 120)
@@ -33,14 +39,12 @@ struct DrawingRenderGeometryGateTests {
       let plan = try DrawingPlanner.plan(program: program, placement: placement, drawableRegion: region,
         provenance: .init(modelRevisionID: .init(), modelContentHash: hash,
           registrationRevisionID: .init(), registrationContentHash: hash))
-      let plotter = try #require(DrawingStudioPreview.resolve(draftProgram: program, draftPlan: plan,
-        retainedPlan: nil, runOwnsPlan: false))
+      let plotter = try preparedPlotPreviewFixture(program, plan: plan, registration: fixture.registration)
+      let schedule = try #require(try plotter.schedule())
       for size in [CGSize(width: 620, height: 320), CGSize(width: 410, height: 570)] {
         let authoredScale = min(size.width / 180, size.height / 120)
         let machineScale = min(size.width / 220, size.height / 150)
-        let studio = PortraitPlanePreview.reference(program, physicalHeightMM: height)
-        let geometry = try #require(studio.geometry(in: size))
-        let editor = PortraitLineSelectionGeometry(program: program, size: size, physicalHeightMM: height)
+        let editor = PortraitLineSelectionGeometry(artwork: artwork, size: size)
         let transform = try #require(editor.transform)
         let disjoint = CGPoint(x: size.width / 2, y: size.height / 2)
         #expect(editor.hit(disjoint, excluding: [], tolerance: 0.2) == nil)
@@ -51,17 +55,16 @@ struct DrawingRenderGeometryGateTests {
           #expect(editor.hit(screen, excluding: [], tolerance: 0) == program.strokes[index].id)
           #expect(editor.hit(screen, excluding: [program.strokes[index].id]) == nil)
         }
-        #expect(geometry.viewport.lines.map(\.id) == program.strokes.map(\.id))
-        #expect(geometry.viewport.lines.map(\.appearance.source) == [.nominal, .nominal])
+        #expect(editor.lines.map(\.id) == program.strokes.map(\.id))
+        #expect(editor.lines.map(\.appearance.source) == [.unknown, .unknown])
 
         for density in [1.0, 2.0] {
-          let studioPixels = try render(PortraitPlaneProgramPreview(preview: studio), size: size, density: density)
-          // The production Drawing Studio resolves the sealed plan before handing it
-          // to the same native artwork view inside its card.
-          let plotterPixels = try render(PortraitPlaneProgramPreview(preview: plotter.plane), size: size, density: density)
-          let bitmap = try PortraitDrawingPreview.image(program, viewport: size, backingScale: density,
+          let studioPixels = try render(Image(decorative: reference, scale: 1)
+            .resizable().scaledToFit().background(.white), size: size, density: density)
+          let plotterPixels = try render(PortraitPlaneProgramPreview(schedule: schedule), size: size, density: density)
+          let bitmap = try PortraitDrawingPreview.legacyImage(program, viewport: size, backingScale: density,
             physicalHeightMM: height)
-          for (name, image, scale) in [("studio", studioPixels, authoredScale * 0.9),
+          for (name, image, scale) in [("studio", studioPixels, min(size.width, size.height) * 624 / 640 / 180),
             ("plotter", plotterPixels, machineScale * height / 120), ("bitmap", bitmap, authoredScale)] {
             let xBias = name == "plotter" ? 6 * machineScale : 0
             let yBias = name == "plotter" ? -6 * machineScale : 0
@@ -70,8 +73,8 @@ struct DrawingRenderGeometryGateTests {
             let wide = CGPoint(x: x + 42 * scale, y: y + 11 * scale)
             let measuredThin = try crossSection(image, about: thin, vertical: true, density: density)
             let measuredWide = try crossSection(image, about: wide, vertical: false, density: density)
-            let expectedThin = 0.4 * 120 / height * scale * density
-            let expectedWide = 1.1 * 120 / height * scale * density
+            let expectedThin = width * 120 / height * scale * density
+            let expectedWide = width * 120 / height * scale * density
             #expect(abs(measuredThin.width - expectedThin) < 0.85)
             #expect(abs(measuredWide.width - expectedWide) < 0.85)
             #expect(abs(measuredThin.center - thin.y * density) < 0.65)
@@ -149,7 +152,10 @@ struct DrawingRenderGeometryGateTests {
       styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     defer { window.close() }
-    let host = NSHostingView(rootView: PortraitPlaneProgramPreview(preview: .reference(program)))
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    let initial = try preparedPlotPreviewFixture(program, plan: plan, registration: fixture.registration)
+    let first = try #require(try initial.schedule())
+    let host = NSHostingView(rootView: PortraitPlaneProgramPreview(schedule: first))
     host.frame = CGRect(origin: .zero, size: size)
     window.contentView = host
     window.orderFront(nil)
@@ -157,9 +163,9 @@ struct DrawingRenderGeometryGateTests {
       URL(fileURLWithPath: $0, isDirectory: true)
     }
 
-    func sample(_ name: String, preview: PortraitPlanePreview, centerY: Double, width: Double,
+    func sample(_ name: String, schedule: DrawingStudioPreview.Schedule, centerY: Double, width: Double,
       ink: DrawingStrokeAppearance, qualifier: String) async throws -> Double {
-      host.rootView = PortraitPlaneProgramPreview(preview: preview)
+      host.rootView = PortraitPlaneProgramPreview(schedule: schedule)
       host.layoutSubtreeIfNeeded()
       window.displayIfNeeded()
       CATransaction.flush()
@@ -184,10 +190,10 @@ struct DrawingRenderGeometryGateTests {
 
     var actual = [String: Double]()
     for control in controls {
-      let draw = try #require(DrawingStudioPreview.resolve(draftProgram: program, draftPlan: plan,
-        retainedPlan: nil, runOwnsPlan: false, draftMaterial: control.targetMaterial,
-        unknownAuthoredWidth: control.unknown))
-      let preview = draw.plane
+      let draw = try preparedPlotPreviewFixture(program, plan: plan, registration: fixture.registration,
+        material: control.targetMaterial, unknownWidth: control.unknown)
+      let schedule = try #require(try draw.schedule())
+      let preview = schedule.plane
       let line = try #require(preview.geometry(in: size)?.viewport.lines.first)
       let label = try #require(draw.materialStatus)
       #expect(label.contains(control.label))
@@ -197,10 +203,10 @@ struct DrawingRenderGeometryGateTests {
       #expect(line.appearance.measurementEvidenceID == control.measurement)
       if control.unknown {
         #expect(line.projectedWidth == nil)
-        #expect(preview.evidence?.widthSource == .unknown)
+        #expect(schedule.key.unknownAuthoredWidth)
       }
       let expectedViewWidth = control.widthMM.map { 5 * $0 } ?? 1
-      actual[control.name] = try await sample("plotter-" + control.name, preview: preview, centerY: 165,
+      actual[control.name] = try await sample("plotter-" + control.name, schedule: schedule, centerY: 165,
         width: expectedViewWidth, ink: line.appearance, qualifier: label)
     }
     let nominal = try #require(actual["nominal"])
@@ -226,14 +232,13 @@ struct DrawingRenderGeometryGateTests {
     for (unknown, units, ref) in storedDrawings {
       let reopened = try await coldLibrary.drawing(ref)
       #expect(reopened.units == units && reopened.program == program)
-      let preview = PortraitPlanePreview.reference(reopened.program, physicalHeightMM: reopened.units.intendedPhysicalFieldMM?.height,
-        appearance: reopened.units.nominalPenWidthMM == nil ? .unknown : nil)
-      let line = try #require(preview.geometry(in: size)?.viewport.lines.first)
-      #expect(line.appearance.source == (unknown ? .unknown : .nominal))
-      #expect(line.appearance.widthMM == units.nominalPenWidthMM)
-      _ = try await sample(unknown ? "studio-unknown-reopen" : "studio-nominal-reopen",
-        preview: preview, centerY: 137, width: unknown ? 1 : 3, ink: line.appearance,
-        qualifier: preview.inkDescription)
+      let artwork = try ArtistArtwork(drawing: reopened)
+      let reference = try artwork.referenceImage()
+      let center = 320 - 14.0 * 624 / 120
+      let observed = try crossSection(reference, about: .init(x: 320, y: center), vertical: true, density: 1)
+      #expect(abs(observed.width - 0.4 * (80 / 48.0) * 624 / 120) < 0.85)
+      #expect(artwork.geometry.paths.first?.appearance == .unknown)
+      #expect(artwork.estimate.details.contains(unknown ? "reference pen width" : "nominal pen width"))
     }
     await coldLibrary.closeLibrary()
   }
@@ -284,46 +289,38 @@ struct DrawingRenderGeometryGateTests {
       LogicalStroke(id: .init(), path: .init(points: [.init(x: 42, y: 22), .init(x: 60, y: 22)]),
         style: style, ordering: 1)], source: .init(kind: "test", sourceIdentifier: "edge"))
     let size = CGSize(width: 350, height: 274)
-    let bitmap = try PortraitDrawingPreview.image(program, viewport: size, backingScale: 2, physicalHeightMM: 30)
+    let bitmap = try PortraitDrawingPreview.legacyImage(program, viewport: size, backingScale: 2, physicalHeightMM: 30)
     #expect(try rgb(bitmap, x: 180, y: 428).0 == 1)
     #expect(try rgb(bitmap, x: 180, y: 414).0 < 0.01)
     #expect(try rgb(bitmap, x: 350, y: 314).0 == 1)
   }
 
-  @Test("Historical plane contexts replay their recorded uniform appearance and new contexts preserve mixed styles")
+  @Test("Historical width records still validate without authorizing mixed-pen artwork")
   func historicalContext() throws {
     let program = try mixedProgram()
     let evidence = try PortraitDisplayEvidence(mode: .reference,
       programContentHash: program.contentHash.description, widthSource: .nominalProgram)
     let old = try PortraitPresentationContext(inkWidthMM: 0.8, displayEvidence: evidence)
-    let size = CGSize(width: 500, height: 300)
     let encoded = try JSONEncoder().encode(old)
     let retained = try JSONDecoder().decode(PortraitPresentationContext.self, from: encoded)
-    let legacy = try #require(PortraitPlanePreview.historical(program: program,
-      presentation: retained).geometry(in: size))
-    #expect(legacy.viewport.lines.map(\.appearance.widthMM) == [0.8, 0.8])
-
-    let latest = PortraitPlanePreview.reference(program, physicalHeightMM: 50)
-    let current = try #require(latest.presentationContext)
+    try retained.validateDisplayEvidence(program: program)
+    #expect(retained.inkWidthMM == 0.8)
+    let current = try PortraitPresentationContext(drawingHeightMM: 50, inkWidthMM: 0.4,
+      displayEvidence: evidence, usesSharedPlane: true)
+    try current.validateDisplayEvidence(program: program)
     #expect(current.rendererRevision == PortraitPresentationContext.sharedPlaneRendererRevision)
-    #expect(current.drawingHeightMM == 50)
-    let replay = try #require(PortraitPlanePreview.historical(program: program,
-      presentation: current).geometry(in: size))
-    #expect(replay.viewport.lines.map(\.appearance.widthMM) == [0.4, 1.1])
-    let visible = try #require(latest.geometry(in: size))
-    #expect(replay.paths == visible.paths)
-    #expect(replay.viewport.lines.map(\.projectedWidth) == visible.viewport.lines.map(\.projectedWidth))
-
-    let unknown = PortraitPlanePreview.reference(program, appearance: .unknown)
-    #expect(unknown.presentationContext?.displayEvidence?.widthSource == .unknown)
-    #expect(unknown.presentationContext?.inkWidthMM == nil)
-    #expect(unknown.inkDescription.contains("width unknown"))
+    let unknown = try PortraitPresentationContext(inkWidthMM: nil, displayEvidence: .init(mode: .reference,
+      programContentHash: program.contentHash.description, widthSource: .unknown),
+      usesSharedPlane: true, strokeAppearance: .unknown)
+    try unknown.validateDisplayEvidence(program: program)
+    #expect(unknown.inkWidthMM == nil)
+    #expect(throws: ArtistArtwork.Refusal.penOrRole) { try ArtistArtwork(program, heightMM: current.drawingHeightMM) }
   }
 
   @Test("A raw EXIF photograph uses the retained crop transform once and declines unverifiable mappings")
   func sourcePhotoProjection() async throws {
     let bytes = try rotatedSource()
-    let program = try mixedProgram()
+    let program = try mixedProgram(singlePen: 0.4)
     let photo = try PortraitDrawingImages.photo(data: bytes, issuer: UUID(), captureID: UUID(),
       capturedAt: nil, importedAt: .now)
     let extent = try PortraitSourceCropExtent(widthPixels: 60, heightPixels: 80)
@@ -460,7 +457,7 @@ struct DrawingRenderGeometryGateTests {
   }
 
   @Test("Camera artwork uses the focused image transform and redraws width changes exactly")
-  func cameraArtwork() throws {
+  func cameraArtwork() async throws {
     let config = CameraConfigurationID()
     let source = FrameSourceIdentity.live(CameraDeviceID(rawValue: "drawing-render-gate"))
     func frame(_ configuration: CameraConfigurationID) throws -> DisplayedFrame {
@@ -473,14 +470,23 @@ struct DrawingRenderGeometryGateTests {
     let draft = PlotterDrawingDraftSnapshot.initial(environment: .live,
       toolAssemblyRevision: ToolAssemblyRevision(), paper: PaperRevisionContext(
         instance: PaperInstanceRevision(), contactPlane: PaperContactPlaneRevision()))
-    let id = StrokeID()
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
     let cameraPath = try Polyline<CameraPixelSpace>(points: [.init(x: 32, y: 25), .init(x: 101, y: 25)])
-    func content(_ displayed: DisplayedFrame, width: Double) -> ActionSurfaceOverlayContent {
-      let geometry = DrawingRenderGeometry(paths: [DrawingRenderPath(id: id, points: cameraPath.points,
-        appearance: .init(source: .nominal, widthMM: 0.4), width: width)])
-      let target = DrawingStudioTargetPreview(provenance: provenance, strokes: [cameraPath], bounds: nil,
-        programContentHash: "fixture-authored", executionPlanContentHash: "fixture-placed",
-        status: .ready, renderGeometry: geometry)
+    let optics = try DrawingCameraGeometry(cameraFromMachine: .init(m11: 1, m12: 0, m21: 0, m22: 1, tx: 0, ty: 0))
+    func content(_ displayed: DisplayedFrame, width: Double) throws -> ActionSurfaceOverlayContent {
+      var builder = try StrokeDocumentBuilder(id: .init(), fieldExtent: .init(width: 160, height: 100),
+        source: .init(kind: "test", sourceIdentifier: "camera"))
+      try builder.appendStroke([.init(x: 32, y: 25), .init(x: 101, y: 25)],
+        style: .init(nominalLineWidth: width, penProfileID: .init()))
+      let program = try StrokeCompiler.compile(builder.document())
+      let plan = try DrawingPlanner.plan(program: program, placement: .init(fieldAnchor: .init(x: 0, y: 0),
+        machineAnchor: .init(x: 0, y: 0), uniformScale: 1), drawableRegion: .init(bounds: .init(
+          minX: 0, minY: 0, maxX: 160, maxY: 100)), provenance: fixture.plan.plan.provenance)
+      let prepared = try preparedPlotPreviewFixture(program, plan: plan, registration: fixture.registration)
+      let schedule = try #require(try prepared.schedule())
+      let target = DrawingStudioTargetPreview(provenance: provenance,
+        programContentHash: program.contentHash.description, status: .ready,
+        camera: try DrawingStudioPreview.Camera(schedule, optics: optics))
       let canvas = DrawingStudioCanvasPresentation(draftProjection: draft.projection, placement:
         .init(centerCameraPixel: nil, uniformScale: 1, allowedScale: 0.1...5,
           rotationDegrees: 0, placementIsEnabled: false), targetPreview: target)
@@ -490,9 +496,9 @@ struct DrawingRenderGeometryGateTests {
     let size = CGSize(width: 240, height: 360)
     let transform = try #require(CameraPixelToViewTransform(frameWidth: 160, frameHeight: 100, viewWidth: size.width,
       viewHeight: size.height, focusRegion: .init(x: 40, y: 20, width: 80, height: 60)))
-    let narrow = content(camera, width: 1), wide = content(camera, width: 3)
+    let narrow = try content(camera, width: 1), wide = try content(camera, width: 3)
     #expect(narrow != wide)
-    #expect(content(try frame(.init()), width: 1).targetPreview == nil)
+    #expect(try content(frame(.init()), width: 1).targetPreview == nil)
     let cache = ActionSurfaceOverlayContentCache()
     _ = cache.resolve(narrow, transform: transform)
     #expect(cache.resolve(wide, transform: transform) == wide)
@@ -507,13 +513,13 @@ struct DrawingRenderGeometryGateTests {
     #expect(croppedPoint.x < 0)
   }
 
-  private func mixedProgram() throws -> DrawingProgram {
+  private func mixedProgram(singlePen: Double? = nil) throws -> DrawingProgram {
     let pen = PenProfileID()
     let strokes = try [
       LogicalStroke(id: .init(), path: .init(points: [.init(x: 20, y: 90), .init(x: 104, y: 90)]),
-        style: .init(nominalLineWidth: 0.4, penProfileID: pen), ordering: 0),
+        style: .init(nominalLineWidth: singlePen ?? 0.4, penProfileID: pen), ordering: 0),
       LogicalStroke(id: .init(), path: .init(points: [.init(x: 132, y: 26), .init(x: 132, y: 72)]),
-        style: .init(nominalLineWidth: 1.1, penProfileID: pen), ordering: 1),
+        style: .init(nominalLineWidth: singlePen ?? 1.1, penProfileID: pen), ordering: 1),
     ]
     return try DrawingProgram(id: .init(), fieldExtent: .init(width: 180, height: 120),
       strokes: strokes, source: .init(kind: "test", sourceIdentifier: "asymmetric-mixed-width"))
@@ -566,4 +572,19 @@ struct DrawingRenderGeometryGateTests {
     try #require(CGImageDestinationFinalize(encoder))
     return output as Data
   }
+}
+
+@MainActor
+func preparedPlotPreviewFixture(_ program: DrawingProgram, plan: ExecutionPlanRevision, registration: TipCameraRegistration,
+  material: DrawingTarget.Material? = nil, unknownWidth: Bool = false) throws -> DrawingStudioPreview {
+  let machine = try drawingRunReadySnapshot(position: MachinePosition(x: 10, y: 10)).machine
+  let policy = material ?? DrawingRunAttemptContext.targetMaterial(profile: nil, applicability: nil,
+    paperStock: nil, registration: registration, drawingFeed: 500, pen: .initialDefaults, referenceProgram: program)
+  let device = try DrawingDevicePreparation(program: program, plan: plan, machine: machine,
+    acceptedMovementBounds: plan.drawableRegion.bounds, material: policy,
+    travelFeedMMPerMinute: 500, drawingFeedMMPerMinute: 500, penActuationProfile: .initialDefaults)
+  let plot = PlotterDrawingPreparedPlot(program: program, plan: plan, placementID: UUID(), registration: registration,
+    frameStrokeIDs: [], preparation: device)
+  return try #require(DrawingStudioPreview.resolve(draftProgram: program, draftPlan: plan, retainedPlan: nil,
+    runOwnsPlan: false, preparation: .prepared(plot), unknownAuthoredWidth: unknownWidth))
 }

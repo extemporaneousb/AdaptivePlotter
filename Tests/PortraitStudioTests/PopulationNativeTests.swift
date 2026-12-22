@@ -1,5 +1,5 @@
 import CoreGraphics
-import DrawingLibrary
+@testable import DrawingLibrary
 import Foundation
 import ImageIO
 import PlotterModel
@@ -97,11 +97,11 @@ struct PopulationNativeTests {
       paths: paths, style: style)
     #expect(program.fieldExtent.width == 50 && program.fieldExtent.height == 100)
     #expect(program.strokes[0].path.start.x == 5 && program.strokes[0].path.start.y == 90)
-    let png = try PortraitDrawingPreview.png(program)
+    let png = try PortraitDrawingPreview.referencePNG(program)
     let data = try #require(CGImageSourceCreateWithData(png as CFData, nil))
     let image = try #require(CGImageSourceCreateImageAtIndex(data, 0, nil))
     let w = image.width, h = image.height
-    #expect(w * 2 == h)
+    #expect(w == 640 && h == w)
     var bytes = [UInt8](repeating: 0, count: w * h)
     try bytes.withUnsafeMutableBytes { buffer in
       let context = try #require(CGContext(data: buffer.baseAddress, width: w, height: h,
@@ -138,7 +138,7 @@ struct PopulationNativeTests {
       let sheet = try PopulationSheet(record, profile: style.penProfileID)
       let displayed = try #require(sheet.geometry(for: member))
       #expect(sheet.artwork(for: member)?.program == draft.drawing.program)
-      let reference = try CorpusPresentedGeometry(reference: draft.drawing.program).render()
+      let reference = try #require(sheet.artwork(for: member)).referencePNG()
       #expect(try PortraitDrawingPreview.png(draft.drawing) == reference)
       #expect(try CorpusPreviewRecipe(draft.drawing).render(draft.drawing.program) == reference)
       #expect(draft.artifacts.pool == record.poolDigest && draft.artifacts.candidateID == member.id)

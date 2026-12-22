@@ -85,12 +85,12 @@ extension StudioRanking {
     try features(image: image, paths: artwork.program.strokes.map(\.path.points), field: artwork.program.fieldExtent)
   }
 
-  package static func features(raster: PortraitRaster, paths: [[Point2<FieldSpace>]], field: Size2<FieldSpace>)
+  static func features(raster: PortraitRaster, paths: [[Point2<FieldSpace>]], field: Size2<FieldSpace>)
     throws -> Features {
     try features(image: Image(raster: raster), paths: paths, field: field)
   }
 
-  package static func features(image: Image, paths: [[Point2<FieldSpace>]], field: Size2<FieldSpace>)
+  static func features(image: Image, paths: [[Point2<FieldSpace>]], field: Size2<FieldSpace>)
     throws -> Features {
     try Task.checkCancellation()
     let diagonal = hypot(field.width, field.height)

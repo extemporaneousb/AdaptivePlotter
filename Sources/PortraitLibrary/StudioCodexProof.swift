@@ -90,10 +90,9 @@ package struct StudioCodexProof: Codable, Sendable {
     let receipt = try Self.receipt(drawing)
     let payload = try DrawingArtifactCoding.encoder().encode(self)
     let program = drawing.program
-    let size = try context.requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }
     guard receipt.reasoningEffort == reasoningEffort, receipt.approval == .hash(payload), receipt.model + "/" + receipt.modelRevision == modelRevision,
       contextDigest == (try context.digest), drawing.input == .present(input),
-      drawing.units == (try DrawingUnits(intendedPhysicalFieldMM: size)),
+      drawing.units == (try context.units),
       program.source == CodexStrokeProfile.source, program.contentHash.description == programHash,
       program.fieldExtent == context.field, !program.strokes.isEmpty,
       program.strokes.count <= context.budget.maximumStrokes,

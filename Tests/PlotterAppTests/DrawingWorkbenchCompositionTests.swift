@@ -22,8 +22,9 @@ struct DrawingWorkbenchCompositionTests {
     #expect(await app.projectDrawing(try drawingTestValue(program: program)) == nil)
     try await f.submit(.fitInDrawableRegion)
     #expect(app.drawingTargetIsVisible)
+    try await waitUntil { app.drawingStudioPresentation.canvas.targetPreview?.renderGeometry != nil }
     let target = try #require(app.testPlotterUIProjection().actionSurface.drawingStudioCanvas?.targetPreview)
-    #expect(!target.strokes.isEmpty)
+    #expect(target.renderGeometry?.paths.isEmpty == false)
     let fitScale = app.drawingDraftSnapshot.uniformScale
     try await f.submit(.setUniformScale(floor(fitScale * 80) / 100))
     try await f.submit(.setRotationDegrees(0))

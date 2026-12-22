@@ -29,14 +29,14 @@ struct DrawingPreparedPlotTests {
       retainedPlan: nil, runOwnsPlan: false, preparation: ready.preparation))
     #expect(preview.title == "Prepared plot")
     #expect(preview.materialStatus?.contains("Substituted material") == true)
-    let scheduleGeometry = try preview.scheduledGeometry()
-    let scheduled = try #require(scheduleGeometry)
+    let schedule = try #require(try preview.schedule())
+    let scheduled = schedule.geometry
     #expect(scheduled.paths.map(\.points) == plot.preparation.scheduledStrokes.map(\.points))
     #expect(scheduled.paths.allSatisfy { $0.appearance.source == .substituted && $0.width == 0.8 })
     for size in [CGSize(width: 300, height: 140), CGSize(width: 180, height: 480)] {
-      let plane = preview.plane(scheduled: scheduled)
+      let plane = schedule.plane
       #expect(plane.geometry(in: size) != nil)
-      let renderer = ImageRenderer(content: PortraitPlaneProgramPreview(preview: plane)
+      let renderer = ImageRenderer(content: PortraitPlaneProgramPreview(schedule: schedule)
         .frame(width: size.width, height: size.height))
       renderer.scale = 2
       let pixels = try #require(renderer.cgImage)
@@ -60,7 +60,7 @@ struct DrawingPreparedPlotTests {
     #expect(intent.context.deviceCapture?.target.resolutionEvidence.source == .simulation)
     let history = try #require(DrawingReviewGeometry.resolve(record)?.plotPreview)
     #expect(history.capturedRecipe == plot.preparation.motionRecipe)
-    #expect(try history.scheduledGeometry() == scheduled)
+    #expect(try history.schedule()?.geometry == scheduled)
     // Same recipe and plan, different material must invalidate the scheduled
     // paint and cannot override any retained Run's appearance.
     let newWidth = DrawingTarget.Material(profileKey: "synthetic-new", paperStock: nil, nominalWidthMM: 1.4,
@@ -80,8 +80,15 @@ struct DrawingPreparedPlotTests {
       retainedPlan: nil, runOwnsPlan: false, preparation: changed))
     #expect(modified.scheduleIdentity == preview.scheduleIdentity)
     #expect(modified.scheduledRenderKey != preview.scheduledRenderKey)
-    #expect(try stillHistorical.scheduledGeometry() == scheduled)
-    let modifiedSchedule = try modified.scheduledGeometry()
+    let staleMaterial = try #require(DrawingStudioPreview.resolve(draftProgram: plan.program, draftPlan: plan.plan,
+      retainedPlan: nil, runOwnsPlan: false, preparation: ready.preparation, draftMaterial: newWidth))
+    #expect(try staleMaterial.schedule() == nil)
+    let refused = try #require(DrawingStudioPreview.resolve(draftProgram: plan.program, draftPlan: plan.plan,
+      retainedPlan: plan.plan, runOwnsPlan: true, preparation: .refused(.programPlanMismatch), retainedIntent: intent))
+    #expect(refused.scheduledRenderKey == nil)
+    #expect(try refused.schedule() == nil)
+    #expect(try stillHistorical.schedule()?.geometry == scheduled)
+    let modifiedSchedule = try modified.schedule()?.geometry
     let modifiedPaths = try #require(modifiedSchedule)
     #expect(modifiedPaths.paths.allSatisfy { $0.width == 1.4 })
 
@@ -96,8 +103,9 @@ struct DrawingPreparedPlotTests {
     #expect(fromPlanOnly.plan == plan.plan)
     #expect(fromPlanOnly.scheduleIdentity == nil)
     #expect(fromPlanOnly.capturedRecipe == nil)
+    #expect(try fromPlanOnly.schedule() == nil)
     #expect(fromPlanOnly.materialStatus == "Stored nominal stroke styles")
-    #expect(fromPlanOnly.preparationStatus?.contains("No captured device recipe") == true)
+    #expect(fromPlanOnly.preparationStatus?.contains("verified schedule") == true)
     #expect(await harness.runtime.devicePreparationBuildCount == 1)
     await harness.destination.close()
   }
@@ -137,7 +145,7 @@ struct DrawingPreparedPlotTests {
 
   @Test("A superseded scheduled projection winds down before the latest projection starts")
   func scheduleProjectionSupersession() async throws {
-    let loader = DrawingScheduledGeometryLoader()
+    let loader = DrawingScheduledGeometryLoader<DrawingRenderGeometry<MachineSpace>>()
     let first = DrawingRunHoldGate(), cancelled = DrawingRunHoldGate()
     let retired = OSAllocatedUnfairLock(initialState: false)
     let old = Task {
@@ -289,35 +297,82 @@ struct DrawingPreparedPlotTests {
     let optics = try DrawingCameraGeometry(cameraFromMachine: transform)
     let native = try projection(optics)
     let app = makeCausalSimulatorAppFixture().workspace
-    let matching = try #require(app.drawingStudioTargetPreview(from: native, matching: plan,
-      material: nil, unknownAuthoredWidth: false, frameIDs: []))
-    #expect(matching.renderGeometry?.paths.map(\.points) == native.strokes.map(\.points))
-    let originalWidth = try #require(matching.renderGeometry?.paths.first?.width)
+    let harness = await drawingRunHarness(fixture: fixture)
+    let run = await harness.runtime.synchronize(environment: .live)
+    let preview = try #require(DrawingStudioPreview.resolve(draftProgram: fixture.plan.program, draftPlan: plan,
+      retainedPlan: nil, runOwnsPlan: false, preparation: run.preparation))
+    let schedule = try #require(try preview.schedule())
+    let expected = try schedule.geometry.paths.map { try $0.points.map(transform.applying(to:)) }
+    let matching = try #require(app.drawingStudioTargetPreview(from: native, matching: preview))
+    #expect(matching.renderGeometry?.paths.map(\.points) == expected)
+    #expect(matching.camera?.key == schedule.key)
+
+    // A Draft projection is a registration and placement witness, never a source of ink.
+    let substituted = PlotterDrawingDraftPreview(displayedFrame: fixture.previewFrame,
+      strokes: [try Polyline(points: [.init(x: 1, y: 1), .init(x: 2, y: 2)])],
+      bounds: nil, programContentHash: plan.sourceProgramContentHash, planRevisionID: plan.revisionID,
+      status: .ready, projectionOptics: optics)
+    let other = makeCausalSimulatorAppFixture().workspace
+    #expect(other.drawingStudioTargetPreview(from: substituted, matching: preview)?.renderGeometry == matching.renderGeometry)
+
     let magnified = try DrawingCameraGeometry(cameraFromMachine: .init(
       m11: 2 * transform.m11, m12: 2 * transform.m12, m21: 2 * transform.m21, m22: 2 * transform.m22,
       tx: transform.tx, ty: transform.ty))
-    let samePlanNewOptics = try projection(magnified)
-    let updated = try #require(app.drawingStudioTargetPreview(from: samePlanNewOptics, matching: plan,
-      material: nil, unknownAuthoredWidth: false, frameIDs: []))
-    #expect(updated.renderGeometry?.paths.map(\.points) == samePlanNewOptics.strokes.map(\.points))
-    #expect(updated.renderGeometry?.paths.map(\.points) != matching.renderGeometry?.paths.map(\.points))
-    #expect(updated.renderGeometry?.paths.first?.width == originalWidth * 2)
-    var missingOptics = samePlanNewOptics
+    let newerOptics = try projection(magnified)
+    #expect(app.drawingStudioTargetPreview(from: newerOptics, matching: preview)?.renderGeometry == nil)
+    var missingOptics = native
     missingOptics.projectionOptics = nil
-    let hairline = try #require(app.drawingStudioTargetPreview(from: missingOptics, matching: plan,
-      material: nil, unknownAuthoredWidth: false, frameIDs: []))
-    #expect(hairline.renderGeometry?.paths.first?.appearance == .unknown)
-    #expect(hairline.renderGeometry?.paths.first?.width == nil)
-    let newer = try fixture.makePlan(catalogItemID: .rectangle).plan
-    try #require(plan.contentHash != newer.contentHash)
-    #expect(app.drawingStudioTargetPreview(from: native, matching: newer,
-      material: nil, unknownAuthoredWidth: false, frameIDs: []) == nil)
-    #expect(app.drawingStudioTargetPreview(from: native, matching: nil,
-      material: nil, unknownAuthoredWidth: false, frameIDs: []) == nil)
+    #expect(app.drawingStudioTargetPreview(from: missingOptics, matching: preview)?.renderGeometry == nil)
+    let newer = try fixture.makePlan(catalogItemID: .rectangle)
+    let changed = DrawingStudioPreview.resolve(draftProgram: newer.program, draftPlan: newer.plan,
+      retainedPlan: nil, runOwnsPlan: false, preparation: run.preparation)
+    #expect(changed?.scheduledRenderKey == nil)
+    #expect(app.drawingStudioTargetPreview(from: native, matching: changed) == nil)
+    #expect(app.drawingStudioTargetPreview(from: native, matching: nil) == nil)
+    for preparation: PlotterDrawingPreparationProjection in [.unavailable, .refused(.insufficientMaterialDetail)] {
+      let declined = try #require(DrawingStudioPreview.resolve(draftProgram: fixture.plan.program,
+        draftPlan: plan, retainedPlan: nil, runOwnsPlan: false, preparation: preparation))
+      #expect(try declined.schedule() == nil)
+      #expect(declined.scheduledRenderKey == nil)
+      let placementOnly = try #require(app.drawingStudioTargetPreview(from: native, matching: declined))
+      #expect(placementOnly.renderGeometry == nil)
+      #expect(placementOnly.executionPlanContentHash == nil)
+    }
+    let mismatched = try #require(DrawingStudioPreview.resolve(draftProgram: newer.program, draftPlan: plan,
+      retainedPlan: nil, runOwnsPlan: false, preparation: run.preparation))
+    #expect(try mismatched.schedule() == nil)
+    await harness.destination.close()
   }
 
-  @Test("Staged camera transforms preserve painted width and the raw fallback", arguments: [true, false])
-  func stagedCameraOverlay(painted: Bool) async throws {
+  @Test("Motion-only preparations cannot supply artwork even when their nominal travel is valid")
+  func requiresMaterialPolicy() async throws {
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    let plan = fixture.plan.plan
+    let program = fixture.plan.program
+    let machine = try drawingRunReadySnapshot(position: MachinePosition(x: 10, y: 10)).machine
+    let motion = try DrawingDevicePreparation(program: program, plan: plan, machine: machine,
+      acceptedMovementBounds: plan.drawableRegion.bounds, material: .unknown,
+      travelFeedMMPerMinute: 500, drawingFeedMMPerMinute: 500, penActuationProfile: .initialDefaults)
+    try motion.validateNominalTravel()
+    #expect(!motion.capture.hasCurrentMaterialPolicy)
+    #expect(throws: DrawingDevicePreparation.Refusal.materialAnalysisIncomplete) {
+      try motion.scheduledRenderGeometry(plan: plan, unknownAuthoredWidth: true, frameIDs: [])
+    }
+    let plot = PlotterDrawingPreparedPlot(program: program, plan: plan, placementID: UUID(),
+      registration: fixture.registration, frameStrokeIDs: [], preparation: motion)
+    let inspection = try #require(DrawingStudioPreview.resolve(draftProgram: program, draftPlan: plan,
+      retainedPlan: nil, runOwnsPlan: false, preparation: .prepared(plot)))
+    #expect(inspection.scheduledRenderKey == nil)
+    #expect(try inspection.schedule() == nil)
+    // A missing declaration can still use a checked reference pen policy.
+    let eligible = try preparedPlotPreviewFixture(program, plan: plan, registration: fixture.registration, unknownWidth: true)
+    let verified = try #require(try eligible.schedule())
+    #expect(verified.key.capture.hasCurrentMaterialPolicy)
+    #expect(verified.geometry.paths.allSatisfy { $0.appearance.source == .unknown })
+  }
+
+  @Test("Staged placement keeps the editable frame but hides the previous wire paths")
+  func stagedCameraOverlay() async throws {
     let fixture = try await DrawingRunEpisodeFixtureCache.load()
     let plan = fixture.plan.plan
     let affine = fixture.registration.cameraFromMachine
@@ -326,13 +381,14 @@ struct DrawingPreparedPlotTests {
     let center = original.geometry.placement.machineAnchor
     let next = original.replacing(geometry: try original.geometry.replacing(
       center: .init(x: center.x + 0.5, y: center.y + 1), scale: plan.placement.uniformScale * 0.5))
-    let sourceGeometry = try DrawingRenderGeometry<MachineSpace>.planned(plan).projected(
-      using: affine.applying(to:), widthScale: 2)
-    let raw = try sourceGeometry.paths.map { try Polyline(points: $0.points) }
+    let harness = await drawingRunHarness(fixture: fixture)
+    let run = await harness.runtime.synchronize(environment: .live)
+    let preview = try #require(DrawingStudioPreview.resolve(draftProgram: fixture.plan.program, draftPlan: plan,
+      retainedPlan: nil, runOwnsPlan: false, preparation: run.preparation))
+    let schedule = try #require(try preview.schedule())
     let source = DrawingStudioTargetPreview(provenance: ExactFrameOverlayProvenance(fixture.previewFrame),
-      strokes: raw, bounds: nil, programContentHash: plan.sourceProgramContentHash.description,
-      executionPlanContentHash: plan.revisionID.description, status: .ready, showsStrokeBounds: false,
-      renderGeometry: painted ? sourceGeometry : nil)
+      programContentHash: plan.sourceProgramContentHash.description, status: .ready,
+      camera: try DrawingStudioPreview.Camera(schedule, optics: DrawingCameraGeometry(cameraFromMachine: affine)))
     let draft = makeCausalSimulatorAppFixture().workspace.drawingDraftSnapshot
     let canvas = DrawingStudioCanvasPresentation(draftProjection: draft.projection,
       placement: .init(centerCameraPixel: nil, uniformScale: plan.placement.uniformScale,
@@ -340,19 +396,12 @@ struct DrawingPreparedPlotTests {
       targetPreview: source, frame: original)
     let surface = ActionSurfacePresentation(displayedFrame: fixture.previewFrame, overlays: [], drawingStudioCanvas: canvas)
     let projected = try #require(ActionSurfaceOverlayContent(presentation: surface, stagedFrame: next).targetPreview)
-    let originalCenter = try original.cameraCenter, newCenter = try next.cameraCenter
-    let expected = try sourceGeometry.projected(using: { point -> Point2<CameraPixelSpace> in
-      try Point2(x: newCenter.x + (point.x - originalCenter.x) * 0.5,
-        y: newCenter.y + (point.y - originalCenter.y) * 0.5)
-    }, widthScale: 1)
-    if painted {
-      #expect(projected.renderGeometry == expected)
-      #expect(projected.strokes.isEmpty)
-    } else {
-      #expect(projected.renderGeometry == nil)
-      #expect(projected.strokes.map(\.points) == expected.paths.map(\.points))
-    }
+    #expect(projected.renderGeometry == nil)
     #expect(projected.executionPlanContentHash == nil)
+    let restored = try #require(ActionSurfaceOverlayContent(presentation: surface).targetPreview)
+    #expect(restored.camera?.key == schedule.key)
+    #expect(restored.renderGeometry?.paths.isEmpty == false)
+    await harness.destination.close()
   }
 
   @Test("Frame membership survives composition ordering and never follows marker text", arguments: [false, true])

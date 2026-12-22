@@ -1675,21 +1675,20 @@ through their captured input or registration transforms. Borders, hit regions
 and selection decoration belong to the UI. Viewport changes repaint geometry,
 while changes to placement and target inputs go through Draw preparation.
 
-The Draw preview uses `DrawingRenderGeometry` for intended and nominally
-scheduled paths. Each scheduled point is an accumulated serialized offset from
-the nominal origin. Each command retains its exact inclusive source segment range.
-The optional drawing frame is marked by the compositor's stroke membership.
-A retained v1 device capture is checked against reconstructed wire and material
-evidence and the nominal observation travel route. History can render the
-retained execution plan without attempt metadata. A missing capture leaves
-device preparation unknown. While Start revalidates the lower controller
-snapshot, Preview retains the previously projected plot for the exact submitted
-plan and placement. Effect admission still requires fresh matching inputs.
-Scheduled display builds points directly from the verified wire moves. It cancels
-and joins superseded work before starting a new projection, with cancellation
-checks during point accumulation. Draft camera projections retain the optics
-that produced the points through compatible frame updates. Draw binds camera
-paint to those optics and to the retained attempt's plan and registration.
+The Draw panel and camera accept a checked [schedule](../Sources/PlotterApp/DrawingStudioPreview.swift).
+The [plane projection](../Sources/PlotterApp/PortraitPlanePreview.swift) takes this
+value directly. Its initializer cannot pair an arbitrary path array with a
+schedule identifier. Motion-only inspections without a material policy cannot
+produce this value. Preparation must also pass nominal travel checks.
+Each displayed machine point is an accumulated serialized offset from the nominal
+origin. Each command retains its inclusive source segment range. The compositor's
+stroke membership identifies the optional frame. The cache key includes the
+recipe digest, complete device capture, width provenance and frame membership.
+The camera projection also binds the optics. A change of placement, material,
+current device policy or compatible optics invalidates the corresponding image.
+During a frame gesture, only placement controls move. Artwork returns when the
+new placement has passed preparation. An explicit refusal prevents reuse of a
+prior schedule. The lower controller still revalidates the exact submission before motion.
 The attempt context validates its own fields on construction and decode. The
 intent separately checks the bindings to the plan, recipe, device and
 observation route. Requests without a recipe retain isolated execution.
@@ -2656,8 +2655,8 @@ moving it does not invalidate unchanged working-region paper coverage or mutate
 Learning artifacts. A changed accepted registration rebuilds the
 placement through the existing derivation key; invalid response geometry refuses
 planning rather than reverting ordinary artwork to equal controller travel.
-Registration/configuration mismatch is unavailable. Ordinary preview uses the
-exact admitted plan; unavailable planning has no planned preview. All Draft
+Registration/configuration mismatch is unavailable. Artwork requires the
+wire schedule for the exact admitted plan. All Draft
 targets refuse outside-region geometry; outside-applicability projection is diagnostic-only.
 None is camera/ink or physical evidence.
 
@@ -2704,9 +2703,25 @@ type of its settings describes configuration. Its only output is a StrokeDocumen
 [StudioArtists](../Sources/PortraitArtists/StudioArtists.swift) binds the four
 built-in UI actions to typed handlers. New local artists use the same host
 without joining that list. [ArtistArtwork](../Sources/Drawing/ArtistArtwork.swift)
-carries the compiled program and checked estimate into reference evaluation.
-The reference renderer derives geometry and a PNG from that program. Placement
-and scheduled motion retain their own admission in PlotterRuntime. Both Drawing command surfaces use
+binds the compiled program to its validated pen and scale. The Stroke compiler
+owns structural validity. Review additionally requires ordinary drawing strokes,
+a single pen, the request budget, an aspect-preserving scale, useful path lengths,
+resolvable spans and a complete material clearance check. The default reference
+height is 100 mm. A retained or requested size changes both the check and
+the displayed stroke width. A target can impose stronger restrictions.
+
+[StudioArtworkCanvas](../Sources/PortraitStudioUI/StudioArtworkCanvas.swift)
+projects admitted artwork. Library thumbnails, direct Stroke previews, agent
+guides, comparisons and ranking use the same admission. Both alternatives
+pass before rasterization. A saved appearance or historical bitmap alone
+cannot supply live artwork. Corpus verification can reproduce historical bytes
+offline. The review view requires a matching rendering from the checked program.
+A failed agent proposal can supply diagnostic text for an approved repair.
+The editor rechecks the actual surviving stroke set after a change. A failed
+edit leaves Undo available. Source overlays and picking use the admitted paths.
+Plotter separately verifies the placed and quantized execution schedule.
+
+Both Drawing command surfaces use
 `StudioDraftActions`. The packaged guide enumerates the same registrations.
 Reading availability never loads an image, runs a worker or submits a request.
 
@@ -2817,11 +2832,11 @@ tool, optics, map revision and guide geometry determine applicability; submissio
 still binds the exact displayed frame. Same-plane replacement clears sheet
 assertions while preserving compatible geometry.
 
-The shared Drawing panel uses `DrawingStudioView` for the same canonical Draft/Run
-requests regardless of drawing producer. Its plan preview selects the sealed
-`PlotterDrawingRunSnapshot.retainedExecutionPlan` during active/terminal review,
-otherwise the admitted Draft plan. That value is derived from existing owner/record
-geometry, never a second mutable plan. The global status retains terminal outcomes
+The shared Drawing panel uses `DrawingStudioView` for every producer. During
+active and terminal review, the retained plan from `PlotterDrawingRunSnapshot`
+identifies the run. Otherwise the draft supplies the plan identity.
+The exact plan, program and preparation must agree before showing any paths.
+The global status retains terminal outcomes
 and exact reason until the existing RunID-bound new-run handoff. Material setup and paper coverage remain
 before Draw. `DrawingExecutionHistoryView` lists retained runs by RunID and
 opens the selected run’s evidence, including runs that lack a DrawingRef.
@@ -2844,11 +2859,10 @@ its immutable records and original media remain retained. `DrawingReviewNote`
 stores drawing/run/media annotations through that owner. Those tombstones do not restore/reset runtime or change paper facts. Missing
 result pixels affect availability, not raw run admission.
 
-`DrawingReviewGeometry` only projects retained evidence: exact record execution plan
-first, explicit source-program reference second, unavailable reason otherwise.
-`PortraitPlanePreview.planned` renders retained machine paths without current Draft
-or calibration. Missing photographs never become geometry or substitute media.
-Selecting a run in Execution History exposes its retained geometry, stage photographs and annotations.
+`DrawingReviewGeometry` identifies the recorded run. A preview requires the
+original intent and a reconstructible current-policy capture. A bare source
+program or execution plan supplies metadata only. Stage photographs and
+annotations remain available independently of schedule reconstruction.
 The run owner captures and installs a completion photograph before optional matched-pose
 observation travel; unbound photo references assert no controller pose or ink result.
 Their optional `completionCaptureAfterNanoseconds` distinguishes fresh completion
@@ -2923,19 +2937,16 @@ manifest and program provenance. Source pixel metric stays distinct from sample
 resolution; absent optional fields preserve old hashes. Historical hatch/combined
 renderers remain available for exact recipes.
 
-`PortraitPlaneProgramPreview` is the production preview; it consumes the existing
-Draft artwork plan without invoking another planner. Matching program, region and
-placement are required for planned presentation. Camera placements project exact
-planned points through the saved affine with a conservative width envelope. Missing
-admission is explicitly reference presentation; its normalized field is not a
-physical-size claim. Feasibility checks actual transformed segments. Retained
-`PortraitDisplayEvidence` binds the displayed plan and width source; old encodings
-and physical evidence remain interpretable.
+`PortraitPlaneProgramPreview` mounts the prepared machine paths. Camera
+placements project the scheduled points through the saved affine with a
+conservative width envelope. Geometric reconstructions in diagnostic tests
+and retained `PortraitDisplayEvidence` do not authorize on-screen plotting paths.
 
-The Plotter destination receives a Prepare request and resolves its exact DrawingRef
-in `ReceivedDrawingStore`. It can present a reference preview before a motion plan
-is available. The Draft owner admits placement, material and paper setup. The Run
-owner controls execution and evidence for the selected revision.
+A Prepare request resolves its exact DrawingRef in `ReceivedDrawingStore`.
+The existing `referencePreview` reply can select an unplaced revision and
+show setup guidance. Until there is an admitted schedule, the drawing itself
+stays hidden in Plotter. The Draft owner admits placement, material and paper
+setup. The Run owner controls execution and evidence for the selected revision.
 
 The Active Learning panel exposes archived ordinary/training records through
 `.selectResidualRecord` and `.analyzeSelectedResiduals`. The existing draft owner

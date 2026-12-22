@@ -63,6 +63,20 @@ struct StudioStudyTests {
     }
     let first = try await submit(pair, .preferFirst, nil)
     let task = try await service.freeze(in: record, style: input.style, trial: id, support: [first])
+    // A compiled but sub-pen line in a proposed slate must be rejected before
+    // computing an alias or ranking it against an approved alternative.
+    var builder = try StrokeDocumentBuilder(id: ProgramID(), fieldExtent: task.context.field,
+      source: .init(kind: "fixture", sourceIdentifier: "short-query"))
+    try builder.appendStroke([.init(x: 10, y: 10), .init(x: 10.1, y: 10)], style: input.style)
+    let short = try StrokeCompiler.compile(builder.document())
+    let grouping = StudioGrouping(registry: task.registry, selected: [input.photo: task.group],
+      groups: task.groups, edges: task.edges)
+    let proposed = [short, pair.programs[0]]
+    #expect(throws: ArtistArtwork.Refusal.detail(1)) {
+      try StudioRankingTask(context: task.context, grouping: grouping, events: task.events, image: task.image,
+        programs: [first: pair.programs], trial: id, origin: task.origin, support: [first],
+        slate: [proposed.map { $0.id.rawValue }], slatePrograms: [proposed], seed: task.seed, curation: task.curation)
+    }
     let output = ProcessInfo.processInfo.environment["STUDIO_RANKING_FIXTURE_OUTPUT"].map { URL(fileURLWithPath: $0) } ?? root
     let directory = output.appendingPathComponent("task")
     let pin = try task.export(to: directory)

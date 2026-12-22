@@ -39,6 +39,9 @@ package struct PortraitVectorOptions: Codable, Hashable, Sendable {
   package var flowSupportScale: Double? = nil
   package var flowSeedIrregularity: Double? = nil
   package var flowMarks: FlowArtistMarks? = nil
+  // Absence is the original authoring recipe, including archived Flow receipts.
+  enum FlowSelection: String, Codable, Sendable { case physical = "physical-v1" }
+  var flowSelection: FlowSelection? = nil
   package var regionalTreatment: PortraitRegionalParameters? = nil
   /// Ordered regional state; historical repeated scopes remain readable.
   package var regionalAdjustments: [PortraitRegionalParameters]? = nil
@@ -426,20 +429,38 @@ package enum PortraitVectorizer {
       provenance += "|requestedSizeMM=\(requestedSize.width),\(requestedSize.height)"
     }
     let extent = try fieldExtent(for: raster)
-    let strokes = try paths.enumerated().map { index, path in
+    // CGContext samples are pixel centers inside the source crop. Preserve the
+    // previous lattice convention only for unknown legacy crops.
+    let sourceMetric = raster.sourceCropExtent != nil
+    var proposed = try paths.map { path in
+      try Task.checkCancellation()
+      return path.map { point in
+        let x = sourceMetric ? (Double(point.x) + 0.5) / Double(raster.width)
+          : Double(point.x) / Double(raster.width - 1)
+        let y = sourceMetric ? (Double(point.y) + 0.5) / Double(raster.height)
+          : Double(point.y) / Double(raster.height - 1)
+        return CGPoint(x: x, y: 1 - y)
+      }
+    }
+    // Flow's raster spacing precedes warps and cannot establish clearance of
+    // the final marks at a smaller size. Select before assigning any stroke IDs.
+    if style == .flowEdges, let selection = options.flowSelection {
+      guard let policy = PortraitPlotEstimate.Policy(target: target, requestedHeightMM: requestedSize?.height,
+        requestedWidthMM: requestedSize?.width, penWidthMM: nominalPenWidthMM,
+        referencePenWidthMM: strokeStyle.nominalLineWidth) else { throw PortraitCandidateError.invalidPresentation }
+      let selected = try PopulationGeometry.resolve(proposed, aspect: extent.width / extent.height, policy: policy)
+      guard !selected.isEmpty else { throw PortraitDrawingError.noLines }
+      if selected != proposed {
+        provenance += "|flowSelection=\(selection.rawValue)"
+        proposed = selected
+      }
+    }
+    let strokes = try proposed.enumerated().map { index, path in
       try Task.checkCancellation()
       return LogicalStroke(
         id: StrokeID(stableID("\(provenance)|stroke=\(index)")),
         path: try Polyline(points: path.map { point in
-          // CGContext samples are pixel centers inside the source crop. Using
-          // width-1/height-1 would stretch the two sample axes independently.
-          // Preserve the previous lattice convention only for unknown legacy crops.
-          let sourceMetric = raster.sourceCropExtent != nil
-          let x = sourceMetric ? (Double(point.x) + 0.5) / Double(raster.width)
-            : Double(point.x) / Double(raster.width - 1)
-          let y = sourceMetric ? (Double(point.y) + 0.5) / Double(raster.height)
-            : Double(point.y) / Double(raster.height - 1)
-          return try Point2<FieldSpace>(x: x * extent.width, y: (1 - y) * extent.height)
+          try Point2<FieldSpace>(x: point.x * extent.width, y: point.y * extent.height)
         }),
         style: strokeStyle, ordering: UInt32(index))
     }

@@ -121,17 +121,33 @@ struct StrokeDestinationWorkflowTests {
       try await fixture.submit(.assertPaperCoverage)
       try await waitUntil { app.drawingRunSnapshot?.readiness == .ready }
 
-      // This nonzero path is valid text and valid artwork. Its placed X span
-      // is below the controller's resolution, which only the target can decide.
-      let tiny = try await author("FIELD 100 100\nSTROKE 40 40 40.004 40\n")
-      _ = try await handoff(tiny)
-      #expect(app.drawingDraftSnapshot.artworkPlan?.strokes.first?.logicalStrokeID == tiny.program.strokes.first?.id)
-      try await fixture.submit(.assertPaperCoverage)
-      let substep = "A complete stroke spans less than one configured controller step at this size."
+      // A syntactically valid but sub-pen mark fails in Studio. It must
+      // neither replace the selected occurrence nor reach the destination.
+      let tiny = try #require(browser.beginStrokeAuthoring())
+      tiny.edit("FIELD 100 100\nSTROKE 40 40 40.004 40\n")
+      await browser.saveStroke(tiny, route: source).value
+      #expect(browser.strokeDraft === tiny)
+      #expect(tiny.error == ArtistArtwork.Refusal.detail(1).localizedDescription)
+      #expect(studio.selected?.reference == edited.reference)
+      #expect(sourceRoute.drawing == edited.reference)
+      #expect(app.drawingDraftSnapshot.plan == execution)
+      browser.dismissStrokeAuthoring()
+
+      // Change only the simulated controller readback. The same accepted
+      // program and placement now span less than one configured step.
+      let readyPreview = try #require(app.drawingStudioPresentation.drawingPreview)
+      #expect(try readyPreview.schedule() != nil)
+      await fixture.machine.setDrawingStepsPerMM(0.001)
+      await submitControllerSession(app, .requestPassiveProbe)
       try await waitUntil {
-        guard case .unavailable(let issue) = app.drawingRunSnapshot?.readiness else { return false }
-        return issue.reason == .drawingDeviceAdmissionRefused && issue.detail.contains(substep)
+        guard case .refused(.unrepresentableStroke) = app.drawingRunSnapshot?.preparation else { return false }
+        return true
       }
+      #expect(app.drawingDraftSnapshot.plan == execution)
+      #expect(app.drawingRunSnapshot?.readiness != .ready)
+      let refused = app.drawingStudioPresentation
+      #expect(refused.drawingPreview?.scheduledRenderKey == nil)
+      #expect(refused.canvas.targetPreview?.renderGeometry == nil)
       #expect(await fixture.planGate.request == nil)
       #expect(try await app.receivedDrawings.library.records(kind: "adaptiveplotter.destination.job").isEmpty)
       #expect(await fixture.machine.requestedPenCommands == beforePen)
@@ -563,20 +579,34 @@ struct StrokeDestinationWorkflowTests {
     window.isReleasedWhenClosed = false
     window.contentView = host
     defer { window.close() }
-    host.layoutSubtreeIfNeeded()
-    await Task.yield()
-    window.display()
-    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
-    let image = try #require(bitmap.cgImage)
-    let text = VNRecognizeTextRequest()
-    text.recognitionLevel = .accurate
-    try VNImageRequestHandler(cgImage: image).perform([text])
-    let recognized = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-    for label in ["Prepared plot", "Intended", "Scheduled"] {
-      #expect(recognized.localizedCaseInsensitiveContains(label), Comment(rawValue: recognized))
-    }
-    #expect(try #require(preview.plane.geometry(in: CGSize(width: 560, height: 320))).paths.count >= 2)
+    // Schedule validation runs off the main actor. Wait for the actual
+    // caption so the loading indicator cannot satisfy this assertion.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+    var recognized = ""
+    var mounted: NSBitmapImageRep?
+    repeat {
+      try await Task.sleep(for: .milliseconds(40))
+      host.layoutSubtreeIfNeeded()
+      window.display()
+      host.display()
+      let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+      host.cacheDisplay(in: host.bounds, to: bitmap)
+      let image = try #require(bitmap.cgImage)
+      let text = VNRecognizeTextRequest()
+      text.recognitionLevel = .accurate
+      try VNImageRequestHandler(cgImage: image).perform([text])
+      recognized = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+      if recognized.localizedCaseInsensitiveContains("Scheduled paths start") {
+        mounted = bitmap
+        break
+      }
+    } while ContinuousClock.now < deadline
+    let bitmap = try #require(mounted, Comment(rawValue: "Schedule did not mount. Recognized \(recognized)"))
+    #expect(recognized.localizedCaseInsensitiveContains("Prepared plot"), Comment(rawValue: recognized))
+    #expect(!recognized.localizedCaseInsensitiveContains("Loading scheduled paths"))
+    let schedule = try #require(try preview.schedule())
+    let plane = try #require(schedule.plane.geometry(in: CGSize(width: 536, height: 320)))
+    #expect(plane.paths.count == schedule.geometry.paths.count && plane.paths.count >= 2)
     if let output = ProcessInfo.processInfo.environment["STUDIO_CODEX_FIXTURE_OUTPUT"] {
       let url = URL(fileURLWithPath: output).appendingPathComponent("AdaptivePlotterCodexPrepared.png")
       try #require(bitmap.representation(using: .png, properties: [:])).write(to: url)
@@ -668,11 +698,15 @@ struct StrokeDestinationWorkflowTests {
       #expect(try await library.drawing(baseRef).program == base.program)
       #expect(try await library.input(input.reference).record.originalJSON == input.record.originalJSON)
 
-      // Request a distinct placement size. The authored size and geometry stay
-      // exact while the normal target preparation derives its own dimensions.
-      try await fixture.submit(.setUniformScale(45 / child.program.fieldExtent.height))
+      // The current Flow redraw already checks clearance at the requested
+      // 38 mm. Shrinking to 10 mm makes the same marks too close for this pen.
+      try await fixture.submit(.setUniformScale(10 / child.program.fieldExtent.height))
       try await fixture.submit(.assertPaperCoverage)
-      try await waitUntil { app.drawingRunSnapshot?.preparation == .refused(.insufficientMaterialDetail) }
+      let small = try #require(app.drawingDraftSnapshot.plan)
+      try await waitUntil { app.drawingRunSnapshot?.preparationPlanID == small.revisionID }
+      #expect(app.drawingRunSnapshot?.preparation == .refused(.insufficientMaterialDetail))
+      #expect(app.drawingStudioPresentation.drawingPreview?.scheduledRenderKey == nil)
+      #expect(app.drawingStudioPresentation.canvas.targetPreview?.renderGeometry == nil)
       #expect(app.drawingDraftSnapshot.authoredProgram == child.program)
       #expect(!app.preparedDrawingIsCurrent(ticket))
       #expect(await fixture.planGate.request == nil)
@@ -680,8 +714,11 @@ struct StrokeDestinationWorkflowTests {
       let placedHeight = 60.0
       try await fixture.submit(.setUniformScale(placedHeight / child.program.fieldExtent.height))
       try await fixture.submit(.assertPaperCoverage)
-      try await waitUntil { app.drawingRunSnapshot?.preparation.preparedPlot != nil }
+      let large = try #require(app.drawingDraftSnapshot.plan)
+      try await waitUntil { app.drawingRunSnapshot?.preparationPlanID == large.revisionID }
       let plot = try #require(app.drawingRunSnapshot?.preparation.preparedPlot)
+      let restored = try #require(app.drawingStudioPresentation.drawingPreview)
+      #expect(try restored.schedule()?.key.capture == plot.preparation.capture)
       let target = plot.preparation.capture.target
       #expect(plot.program == child.program && plot.plan == app.drawingDraftSnapshot.plan)
       #expect(target.resolutionEvidence.source == .simulation)

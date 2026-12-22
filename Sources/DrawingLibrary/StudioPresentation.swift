@@ -79,6 +79,28 @@ package struct StudioComparisonContext: Codable, Equatable, Sendable {
       throw CorpusError.invalid("The prepared image does not match this comparison.")
     }
   }
+
+  package var units: DrawingUnits {
+    get throws {
+      let size = try requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }
+      return try DrawingUnits(intendedPhysicalFieldMM: size)
+    }
+  }
+
+  /// A comparison and its ranking replay have exactly the same pen, scale and limits.
+  /// The context can come from a decoded task, so verify its policy on every entry.
+  package func artwork(_ program: DrawingProgram) throws -> ArtistArtwork {
+    try validatePolicy()
+    guard program.fieldExtent == field, program.strokes.allSatisfy({ $0.style == style }) else {
+      throw CorpusError.invalid("Mismatched field or pen.")
+    }
+    do {
+      try ArtistHost.validateBudget(StrokeCompiler.decompile(program), budget: budget, target: target)
+    } catch is ArtistDiagnostic {
+      throw CorpusError.invalid("Candidate exceeds the comparison budget.")
+    }
+    return try ArtistArtwork(program, units: units, target: target)
+  }
 }
 
 /// Commitments to an ordered, versioned Studio presentation. A decoded digest
@@ -113,6 +135,18 @@ package struct StudioPresentation: Codable, Equatable, Identifiable, Sendable {
     package let preview: ExchangeDigest
     package let strokes: Int
     package let points: Int
+
+    /// Replay uses this same projection to bind the training example to what
+    /// was displayed. Serialized geometry never supplies the pixels.
+    package static func render(_ artwork: ArtistArtwork, input: ImageInputRef) throws -> (proof: Self, image: Data) {
+      let program = artwork.program
+      let geometry = try CorpusPresentedGeometry(artwork: artwork)
+      let image = try artwork.referencePNG()
+      let proof = try Self(input: input, program: ExchangeDigest(program.contentHash),
+        geometry: .hash(DrawingArtifactCoding.encoder().encode(geometry)), preview: .hash(image),
+        strokes: program.strokes.count, points: program.strokes.reduce(0) { $0 + $1.path.points.count })
+      return (proof, image)
+    }
   }
 
   package struct Exposure: Codable, Equatable, Identifiable, Sendable {
@@ -152,9 +186,7 @@ package struct StudioPresentation: Codable, Equatable, Identifiable, Sendable {
   package var aliases: Bool { commitments.count == 2 && commitments[0].preview == commitments[1].preview }
 
   package static func geometry(_ program: DrawingProgram, context: StudioComparisonContext) throws -> CorpusPresentedGeometry {
-    guard program.fieldExtent == context.field, program.strokes.allSatisfy({ $0.style == context.style })
-    else { throw CorpusError.invalid("Mismatched field or pen.") }
-    return try CorpusPresentedGeometry(reference: program)
+    try CorpusPresentedGeometry(artwork: context.artwork(program))
   }
 
   package static func make(context: StudioComparisonContext, epoch: UUID, candidates: [Candidate],
@@ -163,25 +195,23 @@ package struct StudioPresentation: Codable, Equatable, Identifiable, Sendable {
     guard candidates.count == 2, programs.count == 2, inputs.count == 2 else {
       throw CorpusError.invalid("A comparison needs exactly two alternatives.")
     }
-    var commitments: [Commitment] = [], images: [Data] = []
-    for index in candidates.indices {
+    // Admit both sides before rasterizing either side. This also covers a fresh
+    // matched baseline and a reversed or renewed pair.
+    let artworks = try candidates.indices.map { index in
       try Task.checkCancellation()
       try context.validate(input: inputs[index])
       let program = programs[index]
-      let points = program.strokes.reduce(0) { $0 + $1.path.points.count }
-      guard program.fieldExtent == context.field, program.strokes.count <= context.budget.maximumStrokes,
-        points <= context.budget.maximumPoints, program.strokes.allSatisfy({ $0.style == context.style }) else {
-        throw CorpusError.invalid("Candidate field, pen or drawing budget differs from the question.")
-      }
       if case .member(_, let member, _, _) = candidates[index].source, program.id.rawValue != member {
         throw CorpusError.invalid("Wrong population occurrence.")
       }
-      let geometry = try geometry(program, context: context)
-      let image = try geometry.render()
-      images.append(image)
-      commitments.append(.init(input: inputs[index].reference, program: ExchangeDigest(program.contentHash),
-        geometry: .hash(try DrawingArtifactCoding.encoder().encode(geometry)), preview: .hash(image),
-        strokes: program.strokes.count, points: points))
+      return try context.artwork(program)
+    }
+    var commitments: [Commitment] = [], images: [Data] = []
+    for (index, artwork) in artworks.enumerated() {
+      try Task.checkCancellation()
+      let rendered = try Commitment.render(artwork, input: inputs[index].reference)
+      images.append(rendered.image)
+      commitments.append(rendered.proof)
     }
     let facts = Facts(version: 2, id: id, epoch: epoch, purpose: purpose, rubric: questionRevision, question: wording,
       renderer: CorpusPresentedGeometry.renderer, context: context, candidates: candidates, commitments: commitments)

@@ -104,7 +104,7 @@ struct StudioPopulationPresentation: Sendable {
   struct Alternative: Sendable {
     let member: PopulationMember
     let drawing: DrawingRef?
-    let program: DrawingProgram?
+    let artwork: ArtistArtwork?
   }
 
   init(id: UUID = UUID(), sheet: PopulationSheet, review: PopulationReview?, members: [PopulationMember],
@@ -116,7 +116,7 @@ struct StudioPopulationPresentation: Sendable {
     appearance = sheet.appearance
     alternatives = members.map { member in
       .init(member: member, drawing: review?.savedDrawing(for: member.id),
-        program: sheet.artwork(for: member)?.program)
+        artwork: sheet.artwork(for: member))
     }
     self.prompt = prompt
     self.conditions = conditions.merging([
@@ -150,10 +150,10 @@ struct StudioPopulationPresentation: Sendable {
     let captured = await Task.detached(priority: .userInitiated) {
       alternatives.map { alternative in
         let sourceAttempt = alternative.drawing.flatMap { retained[$0] }
-        let geometry = alternative.program.flatMap { try? CorpusPresentedGeometry(reference: $0) }
-        let preview = geometry.flatMap { try? $0.render() }
+        let geometry = alternative.artwork.flatMap { try? CorpusPresentedGeometry(artwork: $0) }
+        let preview = alternative.artwork.flatMap { try? $0.referencePNG() }
         return CorpusPresentedCandidate(id: alternative.member.id, attempt: sourceAttempt,
-          drawing: alternative.drawing, program: alternative.program, previewPNG: preview,
+          drawing: alternative.drawing, program: alternative.artwork?.program, previewPNG: preview,
           missing: preview == nil ? "The comparison canvas could not produce a reference bitmap." : nil,
           displayGeometry: preview == nil ? nil : geometry)
       }

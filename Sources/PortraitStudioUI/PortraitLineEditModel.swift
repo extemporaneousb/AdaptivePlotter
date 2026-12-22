@@ -42,7 +42,29 @@ package final class PortraitLineEditModel: Identifiable {
 
   package let base: Drawing
   package private(set) var original: Drawing?
-  package private(set) var displayProgram: DrawingProgram?
+  // The full editing universe includes hidden strokes. Only individually
+  // admitted snapshots may cross into the editor, overlay and save paths.
+  private var workingProgram: DrawingProgram?
+  private var draft: ArtistArtwork?
+  private var originalArtwork: ArtistArtwork?
+  private var restoreArtwork: ArtistArtwork?
+  private var refusal: String?
+  package var displayProgram: DrawingProgram? { draft?.program }
+  package var canvasArtwork: ArtistArtwork? {
+    guard !isClosed else { return nil }
+    if showsOriginal { return originalArtwork }
+    if refusal != nil { return nil }
+    if tool == .restore, !showsPhoto, !restorable.isEmpty { return restoreArtwork ?? draft }
+    return draft
+  }
+  var reviewIssue: String? {
+    if showsOriginal { return originalArtwork == nil ? "The original cannot be drawn at this size." : nil }
+    if let refusal { return canUndo ? "\(refusal) Undo this edit to continue." : refusal }
+    if tool == .restore, !showsPhoto, !restorable.isEmpty, restoreArtwork == nil {
+      return "The removed strokes cannot be drawn together with this edit. Undo the change to restore them."
+    }
+    return nil
+  }
   package private(set) var isBusy = false
   package private(set) var savedDrawing: Drawing?
   package private(set) var draftCompilationCount = 0
@@ -64,7 +86,6 @@ package final class PortraitLineEditModel: Identifiable {
   private var redoOperations: [Operation] = []
   private var historyCost = 0
   private var editID = UUID()
-  private var cachedEdit: PortraitSketchCollection.StrokeEdit?
   private let parentIntentID = UUID()
   private let corpusCaptureStatus: PortraitCorpusCaptureStatus?
   @ObservationIgnored private var corpusAdmission: (edit: UUID, writer: StudioCorpusWriter?)?
@@ -99,18 +120,20 @@ package final class PortraitLineEditModel: Identifiable {
     let waiters = saveSettlementWaiters; saveSettlementWaiters = []
     for waiter in waiters { waiter.resume() }
   }
-  package static func supports(_ drawing: Drawing) -> Bool { drawing.capabilities.supported.contains(.edit) }
+  package static func supports(_ drawing: Drawing) -> Bool {
+    drawing.capabilities.supportsArtworkReview && drawing.capabilities.supported.contains(.edit)
+  }
   package static func canShowSource(_ drawing: Drawing) -> Bool {
-    guard drawing.reference != nil, drawing.capabilities.supported.contains(.preview),
+    guard drawing.reference != nil, drawing.capabilities.supportsArtworkReview,
       case .present = drawing.input else { return false }
     return true
   }
 
-  // A reopened membership child starts with its own mask. Previously hidden
-  // ancestors remain available through the separate Restore tool.
+  // Source comparison always uses the actual visible subset, even while the
+  // Restore tool has a separate, admitted proposal with ghost strokes.
   package var sourceArtwork: DrawingSourceArtwork? {
-    guard let displayProgram else { return nil }
-    return .init(program: displayProgram, excluded: restorable, draftRevision: editID)
+    guard !isClosed, let draft else { return nil }
+    return .init(artwork: draft, basis: base.reference, basisDigest: base.programDigest, draftRevision: editID)
   }
 
   package var removed: Set<StrokeID> { hidden.intersection(baseIDs) }
@@ -123,14 +146,14 @@ package final class PortraitLineEditModel: Identifiable {
   package var canRedo: Bool { !redoOperations.isEmpty && !isBusy && !isClosed && !sketches.isClosing }
   package var hasUnsavedChanges: Bool {
     guard original != nil else { return false }
-    if let savedDrawing, let displayProgram {
-      return savedDrawing.program.fieldExtent != displayProgram.fieldExtent || savedDrawing.program.strokes != visibleStrokes
+    if let savedDrawing, let workingProgram {
+      return savedDrawing.program.fieldExtent != workingProgram.fieldExtent || savedDrawing.program.strokes != visibleStrokes
     }
     return stretchTo != nil || hidden.intersection(baseIDs).count > 0
       || hidden.count != universeByID.count - baseIDs.count
       || additions.contains { !hidden.contains($0.id) } || paths.keys.contains { !hidden.contains($0) }
   }
-  package var canSave: Bool { original != nil && Self.supports(base) && remainingCount > 0 && !isBusy && !isClosed && !sketches.isClosing }
+  package var canSave: Bool { draft != nil && Self.supports(base) && remainingCount > 0 && !isBusy && !isClosed && !sketches.isClosing }
   package var editingUnavailableReason: String? {
     if isClosed || sketches.isClosing { return "The drawing editor is closing." }
     if isBusy { return "Saving this drawing…" }
@@ -155,13 +178,18 @@ package final class PortraitLineEditModel: Identifiable {
     universe = program
     universeByID = Dictionary(uniqueKeysWithValues: program.strokes.map { ($0.id, $0) })
     hidden = Set(universeByID.keys).subtracting(baseIDs)
-    displayProgram = program
+    workingProgram = program
     original = base
+    do {
+      draft = try ArtistArtwork(drawing: base)
+      originalArtwork = draft
+    } catch { refusal = error.localizedDescription }
+    restoreArtwork = hidden.isEmpty ? draft : try? ArtistArtwork(program, units: base.units)
   }
 
   package func remove(_ ids: Set<StrokeID>) {
-    guard canEdit, let displayProgram else { return }
-    let changes = Set(displayProgram.strokes.lazy.map(\.id).filter { ids.contains($0) }).subtracting(hidden)
+    guard canEdit, let workingProgram else { return }
+    let changes = Set(workingProgram.strokes.lazy.map(\.id).filter { ids.contains($0) }).subtracting(hidden)
     if !changes.isEmpty { commit(.membership(changes, hide: true)) }
   }
 
@@ -172,18 +200,18 @@ package final class PortraitLineEditModel: Identifiable {
   }
 
   package func addStroke(points: [Point2<FieldSpace>]) {
-    guard canEdit, let displayProgram, let style = displayProgram.strokes.first?.style else { return }
+    guard canEdit, let workingProgram, let style = workingProgram.strokes.first?.style else { return }
     do {
       let path = try Polyline(points: points)
       let ordering: UInt32
-      if let last = displayProgram.strokes.last, last.ordering < UInt32.max {
+      if let last = workingProgram.strokes.last, last.ordering < UInt32.max {
         ordering = last.ordering + 1
       } else {
         // Existing IDs keep their exact ordering. A historical program may
         // already use UInt32.max, so fill its first unused value.
-        ordering = UInt32(displayProgram.strokes.enumerated().first {
+        ordering = UInt32(workingProgram.strokes.enumerated().first {
           $0.element.ordering != UInt32($0.offset)
-        }?.offset ?? displayProgram.strokes.count)
+        }?.offset ?? workingProgram.strokes.count)
       }
       commit(.addition(.init(id: StrokeID(), path: path, style: style, ordering: ordering)))
     } catch {
@@ -193,7 +221,7 @@ package final class PortraitLineEditModel: Identifiable {
 
   package func reshapeSelected(points: [Point2<FieldSpace>]) {
     guard canEdit, selection.count == 1, let id = selection.first, !hidden.contains(id),
-      let stroke = displayProgram?.strokes.first(where: { $0.id == id }) else { return }
+      let stroke = workingProgram?.strokes.first(where: { $0.id == id }) else { return }
     do {
       let path = try Polyline(points: points)
       if let change = pathChange(for: stroke, replacing: path) { commit(.paths([change])) }
@@ -203,9 +231,9 @@ package final class PortraitLineEditModel: Identifiable {
   }
 
   package func moveSelected(by displacement: Vector2<FieldSpace>) {
-    guard canEdit, !selection.isEmpty, let displayProgram, displacement.dx != 0 || displacement.dy != 0 else { return }
+    guard canEdit, !selection.isEmpty, let workingProgram, displacement.dx != 0 || displacement.dy != 0 else { return }
     do {
-      let changes = try displayProgram.strokes.compactMap { stroke -> PathChange? in
+      let changes = try workingProgram.strokes.compactMap { stroke -> PathChange? in
         guard selection.contains(stroke.id), !hidden.contains(stroke.id) else { return nil }
         let path = try Polyline<FieldSpace>(points: stroke.path.points.map {
           try Point2<FieldSpace>(x: $0.x + displacement.dx, y: $0.y + displacement.dy)
@@ -254,9 +282,9 @@ package final class PortraitLineEditModel: Identifiable {
     guard let universe else { return }
     if case .membership = operation { return }
     if let stretchTo {
-      displayProgram = try DrawingArtworkRevision.stretch(base.program, to: stretchTo, id: ProgramID(id))
+      workingProgram = try DrawingArtworkRevision.stretch(base.program, to: stretchTo, id: ProgramID(id))
     } else if paths.isEmpty && additions.isEmpty {
-      displayProgram = universe
+      workingProgram = universe
       return
     } else {
       let strokes = (universe.strokes + additions).map { stroke in
@@ -266,23 +294,56 @@ package final class PortraitLineEditModel: Identifiable {
       guard strokes.count <= DrawingExchangeLimits.maximumStrokes,
         strokes.reduce(0, { $0 + $1.path.points.count }) <= DrawingExchangeLimits.maximumPoints
       else { throw DrawingExchangeError.limit("Artwork draft") }
-      displayProgram = try DrawingProgram(id: ProgramID(id), fieldExtent: universe.fieldExtent,
-        strokes: strokes, source: universe.source)
+      workingProgram = try ArtistHost.compileForReview(.init(id: ProgramID(id), fieldExtent: universe.fieldExtent,
+        strokes: strokes, source: universe.source))
     }
     draftCompilationCount += 1
+  }
+
+  /// Recheck once per edit, including mask-only changes. A refused edit
+  /// remains undoable, but its old preview and save permission expire now.
+  private func review(id: UUID, geometryChanged: Bool) {
+    draft = nil
+    refusal = nil
+    guard let workingProgram else { return }
+    do {
+      try base.capabilities.requireArtworkReview()
+      if remainingCount > 0 {
+        if stretchTo == nil, paths.isEmpty, additions.isEmpty,
+          hidden.count == universeByID.count - baseIDs.count, hidden.isDisjoint(with: baseIDs) {
+          draft = try originalArtwork ?? ArtistArtwork(drawing: base)
+        } else {
+          let visible: DrawingProgram
+          if stretchTo != nil || (hidden.isEmpty && workingProgram.id == ProgramID(id)) {
+            visible = workingProgram
+          } else {
+            visible = try ArtistHost.compileForReview(.init(id: ProgramID(id), fieldExtent: workingProgram.fieldExtent,
+              strokes: visibleStrokes, source: workingProgram.source))
+            draftCompilationCount += 1
+          }
+          draft = try ArtistArtwork(visible, units: base.units)
+        }
+      }
+    } catch { refusal = error.localizedDescription }
+
+    if restorable.isEmpty { restoreArtwork = draft }
+    else if geometryChanged {
+      restoreArtwork = try? ArtistArtwork(workingProgram, units: base.units)
+    }
   }
 
   private func transition(_ operation: Operation, forward: Bool) -> Bool {
     let id = UUID()
     let priorSelection = selection
+    let previousHash = workingProgram?.contentHash
     apply(operation, forward: forward)
     do {
       try refreshGeometry(after: operation, id: id)
+      review(id: id, geometryChanged: workingProgram?.contentHash != previousHash)
       if outstandingIntentIDs.remove(editID) != nil {
         supersededChildRelease = sketches.discardRetentionPreparations([editID], after: supersededChildRelease)
       }
       editID = id
-      cachedEdit = nil
       error = nil
       return true
     } catch {
@@ -315,33 +376,16 @@ package final class PortraitLineEditModel: Identifiable {
   }
 
   private var visibleStrokes: [LogicalStroke] {
-    displayProgram?.strokes.filter { stretchTo != nil || !hidden.contains($0.id) } ?? []
+    workingProgram?.strokes.filter { stretchTo != nil || !hidden.contains($0.id) } ?? []
   }
 
   private func editForSave() throws -> PortraitSketchCollection.StrokeEdit {
-    if let cachedEdit { return cachedEdit }
-    guard let displayProgram else { throw DrawingExchangeError.noChange }
-    let edit: PortraitSketchCollection.StrokeEdit
-    if stretchTo != nil {
-      edit = .artwork(.stretch, displayProgram)
-    } else {
-      let kept = visibleStrokes
-      let hasChangedPath = kept.contains { paths[$0.id] != nil || universeByID[$0.id] == nil }
-      if hasChangedPath {
-        let program: DrawingProgram
-        if hidden.isEmpty { program = displayProgram }
-        else {
-          program = try DrawingProgram(id: ProgramID(editID), fieldExtent: displayProgram.fieldExtent,
-            strokes: kept, source: displayProgram.source)
-          draftCompilationCount += 1
-        }
-        edit = .artwork(.paths, program)
-      } else {
-        edit = .membership(kept.map(\.id))
-      }
+    guard let program = draft?.program else { throw DrawingExchangeError.noChange }
+    if stretchTo != nil { return .artwork(.stretch, program) }
+    if program.strokes.contains(where: { paths[$0.id] != nil || universeByID[$0.id] == nil }) {
+      return .artwork(.paths, program)
     }
-    cachedEdit = edit
-    return edit
+    return .membership(program.strokes.map(\.id))
   }
 
   package func drainSupersededPreparations() async {

@@ -4,13 +4,10 @@ import Foundation
 import PlotterModel
 import PlotterRuntime
 
-/// Presentation only: retained planned paths never assert controller completion
-/// or observed ink, and no current Draft or calibration participates.
+/// A historical source or plan is metadata. Artwork needs the retained device capture.
 struct DrawingReviewGeometry {
   let title: String
   let explanation: String
-  private let makePreview: () -> PortraitPlanePreview
-  var preview: PortraitPlanePreview { makePreview() }
   let plotPreview: DrawingStudioPreview?
 
   static let unavailableExplanation = "Geometry unavailable: this historical result retains neither an execution plan nor its source program."
@@ -21,27 +18,19 @@ struct DrawingReviewGeometry {
       retainedWidthUnknown: record.program.source?.kind == StrokeAuthoring.producerID)
   }
 
-  static func resolve(plan: ExecutionPlanRevision?, sourceProgram: DrawingProgram?, completedStrokeCount: Int? = nil,
+  static func resolve(plan: ExecutionPlanRevision?, sourceProgram: DrawingProgram?,
     intent: DrawingRunIntent? = nil, retainedWidthUnknown: Bool = false) -> Self? {
     if let plan {
       let plotPreview = DrawingStudioPreview.resolve(draftProgram: nil, draftPlan: nil,
         retainedPlan: plan, runOwnsPlan: true, retainedIntent: intent,
         retainedWithoutActivePreparation: true, retainedWidthUnknown: retainedWidthUnknown)
-      return Self(title: completedStrokeCount == nil ? "Retained execution plan" : "Planned through this stage",
-        explanation: "Planned paths and placement retained with this result; not evidence of observed ink.",
-        makePreview: {
-          if completedStrokeCount == nil, let plotPreview { return plotPreview.plane }
-          return .planned(plan, completedStrokeCount: completedStrokeCount,
-            targetMaterial: intent.map { DrawingStudioPreview.appearanceMaterial($0.context) },
-            unknownAuthoredWidth: DrawingStudioPreview.retainedAuthoredWidthIsUnknown(intent, fallback: retainedWidthUnknown),
-            frameIDs: DrawingStudioPreview.retainedFrameIDs(intent))
-        }, plotPreview: completedStrokeCount == nil ? plotPreview : nil)
+      return Self(title: "Retained execution plan",
+        explanation: "Any paths shown use this run’s recorded schedule. Use the retained photographs to inspect ink.",
+        plotPreview: plotPreview)
     }
-    guard let sourceProgram else { return nil }
-    return Self(title: "Source reference",
-      explanation: "Source program only; historical execution placement and clipping are unavailable.",
-      makePreview: { .reference(sourceProgram, appearance: .unknown) },
-      plotPreview: nil)
+    guard sourceProgram != nil else { return nil }
+    return Self(title: "Source only",
+      explanation: "No recorded placement or device schedule is available for this program.", plotPreview: nil)
   }
 
   static func photographExplanation(referenceCount: Int?, failed: Bool) -> String {

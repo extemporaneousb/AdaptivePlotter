@@ -83,17 +83,19 @@ package struct DrawingMembershipEditor: View {
   }
 
   @ViewBuilder private var canvas: some View {
-    if model.showsPhoto, let draft = model.sourceArtwork {
-      DrawingSourceOverlayView(drawing: model.base, library: model.library, draft: draft)
-    } else if let original = model.original,
-      let program = model.showsOriginal ? original.program : model.displayProgram,
-      original.capabilities.supported.contains(.preview) {
-      let height = original.units.intendedPhysicalFieldMM?.height
-      let appearance: DrawingStrokeAppearance? = original.referenceAppearance
-      VStack(alignment: .leading, spacing: 4) {
-        PortraitLineEditorCanvas(model: model, program: program, physicalHeightMM: height, appearance: appearance)
-        Text(PortraitPlanePreview.reference(original.program, physicalHeightMM: height, appearance: appearance).inkDescription)
-          .font(.caption).foregroundStyle(.secondary)
+    VStack(alignment: .leading, spacing: 4) {
+      if let issue = model.reviewIssue {
+        Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
+      }
+      if model.showsPhoto {
+        if let draft = model.sourceArtwork {
+          DrawingSourceOverlayView(drawing: model.base, library: model.library, draft: draft)
+        }
+      } else if model.canvasArtwork != nil || (model.remainingCount == 0 && model.canEdit) {
+        PortraitLineEditorCanvas(model: model)
+        if let artwork = model.canvasArtwork {
+          Text(artwork.estimate.summary).font(.caption).foregroundStyle(.secondary)
+        }
       }
     }
   }

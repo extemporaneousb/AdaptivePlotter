@@ -1,31 +1,20 @@
 import AppKit
 import SwiftUI
 import PlotterModel
+import PortraitCore
 
 /// AppKit supplies pointer capture, modifier keys and a canvas-local responder.
 /// The observable edit model remains the sole owner of selection and undo state.
 package struct PortraitLineEditorCanvas: NSViewRepresentable {
   package let model: PortraitLineEditModel
-  package let program: DrawingProgram
-  package let physicalHeightMM: Double?
-  package let appearance: DrawingStrokeAppearance?
-
-  package init(model: PortraitLineEditModel, program: DrawingProgram,
-    physicalHeightMM: Double? = nil, appearance: DrawingStrokeAppearance? = nil) {
-    self.model = model
-    self.program = program
-    self.physicalHeightMM = physicalHeightMM
-    self.appearance = appearance
-  }
+  package init(model: PortraitLineEditModel) { self.model = model }
 
   package func makeNSView(context: Context) -> PortraitLineEditorNSView { PortraitLineEditorNSView() }
   package func updateNSView(_ view: PortraitLineEditorNSView, context: Context) {
     view.model = model
-    view.program = program
-    view.physicalHeightMM = physicalHeightMM
-    view.inkAppearance = appearance
-    // Observe these values in SwiftUI so native redraws follow every edit.
-    view.removed = model.showsOriginal ? [] : model.restorable
+    // Observe the admitted revision in the SwiftUI update. Native drawing
+    // reads it again before painting so an old snapshot cannot survive undo.
+    _ = model.canvasArtwork
     view.selected = model.selection
     view.editingEnabled = model.canEdit
     view.canReshape = model.selection.count == 1
@@ -37,10 +26,8 @@ package struct PortraitLineEditorCanvas: NSViewRepresentable {
 @MainActor
 package final class PortraitLineEditorNSView: NSView {
   package var model: PortraitLineEditModel?
-  package var program: DrawingProgram?
-  package var physicalHeightMM: Double?
-  package var inkAppearance: DrawingStrokeAppearance?
-  package var removed: Set<StrokeID> = []
+  package var program: DrawingProgram? { model?.canvasArtwork?.program }
+  package var removed: Set<StrokeID> { model?.showsOriginal == false ? model?.restorable ?? [] : [] }
   package var selected: Set<StrokeID> = []
   package var editingEnabled = false {
     didSet { if !editingEnabled { cancelGesture() } }
@@ -51,10 +38,12 @@ package final class PortraitLineEditorNSView: NSView {
   }
   package private(set) var geometryBuildCount = 0
   private var geometry: PortraitLineSelectionGeometry?
-  private var cachedHash: Digest?
-  private var cachedSize = CGSize.zero
-  private var cachedPhysicalHeightMM: Double?
-  private var cachedAppearance: DrawingStrokeAppearance?
+  private struct ProjectionKey: Equatable {
+    let editor: UUID
+    let program: Digest?
+    let size: CGSize
+  }
+  private var projectionKey: ProjectionKey?
   private var paths: [StrokeID: NSBezierPath] = [:]
   private var hover: StrokeID?
   private var gesture: [CGPoint] = []
@@ -73,19 +62,19 @@ package final class PortraitLineEditorNSView: NSView {
   required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
   private func prepare() {
-    guard let program else {
-      geometry = nil; cachedHash = nil; paths.removeAll(); cancelGesture()
+    guard let model, !model.isClosed else {
+      geometry = nil; projectionKey = nil; paths.removeAll(); cancelGesture()
       return
     }
-    guard cachedHash != program.contentHash || cachedSize != bounds.size
-      || cachedPhysicalHeightMM != physicalHeightMM || cachedAppearance != inkAppearance else { return }
+    let artwork = model.canvasArtwork
+    let key = ProjectionKey(editor: model.id, program: artwork?.program.contentHash, size: bounds.size)
+    guard projectionKey != key else { return }
     cancelGesture()
     geometryBuildCount += 1
-    let value = PortraitLineSelectionGeometry(program: program, size: bounds.size,
-      physicalHeightMM: physicalHeightMM, appearance: inkAppearance)
-    geometry = value; cachedHash = program.contentHash; cachedSize = bounds.size
-    cachedPhysicalHeightMM = physicalHeightMM
-    cachedAppearance = inkAppearance
+    let value = artwork.map { PortraitLineSelectionGeometry(artwork: $0, size: bounds.size) }
+      ?? PortraitLineSelectionGeometry(blank: model.base.program.fieldExtent, size: bounds.size)
+    geometry = value
+    projectionKey = key
     paths = Dictionary(uniqueKeysWithValues: value.lines.map { line in
       let path = NSBezierPath(cgPath: line.cgPath)
       path.lineWidth = line.paintWidth(); path.lineCapStyle = .round; path.lineJoinStyle = .round
@@ -100,6 +89,7 @@ package final class PortraitLineEditorNSView: NSView {
     NSColor.white.setFill(); geometry.page.fill()
     NSGraphicsContext.saveGraphicsState()
     NSBezierPath(rect: geometry.clipRect).addClip()
+    let removed = self.removed
     for line in geometry.lines where !removed.contains(line.id) || (editingEnabled && tool == .restore) {
       guard let path = paths[line.id] else { continue }
       (removed.contains(line.id) ? NSColor.systemGray.withAlphaComponent(0.45) : NSColor.black).setStroke()
@@ -112,14 +102,14 @@ package final class PortraitLineEditorNSView: NSView {
       }
     }
     NSGraphicsContext.restoreGraphicsState()
-    if gesture.count > 1 && [.lasso, .add, .reshape].contains(tool) {
+    // A lasso is a control. A proposed pen path must finish and pass the
+    // same check as a saved stroke before any of its segments are painted.
+    if gesture.count > 1 && tool == .lasso {
       NSGraphicsContext.saveGraphicsState()
       NSBezierPath(rect: geometry.clipRect).addClip()
       let path = NSBezierPath(); path.move(to: gesture[0])
       for point in gesture.dropFirst() { path.line(to: point) }
-      if tool == .lasso {
-        path.close(); NSColor.selectedControlColor.withAlphaComponent(0.12).setFill(); path.fill()
-      }
+      path.close(); NSColor.selectedControlColor.withAlphaComponent(0.12).setFill(); path.fill()
       NSColor.selectedControlColor.setStroke(); path.lineWidth = 1.5; path.stroke()
       NSGraphicsContext.restoreGraphicsState()
     }

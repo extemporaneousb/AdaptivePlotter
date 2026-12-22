@@ -87,16 +87,45 @@ remain readable in existing records. The separate **Redraw** command requires a
 supported saved Flow recipe and its source. Editing a drawing does not imply
 that its producer supports regeneration or learns from the edit.
 
+### When Studio can show a drawing
+
+Studio previews a drawing only after the Stroke compiler has produced the
+ordered program and Studio has checked whether those paths can be drawn at
+the review size. This applies to Stroke files, artist drafts and guides,
+gallery cards, saved thumbnails, comparisons, edits and archive previews.
+
+- Studio checks one pen style and drawing strokes only. A mixed-pen program
+  or a calibration probe cannot supply a Studio drawing preview.
+- Studio uses the target or requested physical dimensions, or the retained
+  dimensions when reopening a Drawing. Without a size, it checks a **100 mm
+  reference height**. The field and the requested size must have the same
+  aspect ratio.
+- The target's applicable material width takes precedence over the recorded
+  nominal pen width. When neither is available, the stroke style supplies a
+  reference width. That width is an assumption about the pen.
+- A short path, insufficient span, overlapping ink or an incomplete clearance
+  check can block the preview. Studio reports the problem without substituting
+  the raw paths or a previous image. The original photo, retained Drawing and
+  available diagnostics remain accessible.
+
+The standard preview fits the field into a 640 × 640 image with an 8-pixel
+inset. The editor and source overlay project the same checked centerlines
+and pen width into their own viewports. Zooming changes the display size
+only. AdaptivePlotter checks placement and the device schedule separately.
+
 ## Author a Stroke drawing
 
 In **Drawing**, choose **File → New Drawing from Stroke Text…**. In **Photos**,
-choose **Author Stroke**. Type in the scratch
-editor or choose **Open .stroke File…** for an existing source. Choose **Check
-and Save** to validate and retain a new source-free Drawing. Correct a reported
-line and column in the editor and try again. Diagnostics identify the stroke when
-available. Malformed UTF-8 appears as replacement characters in the editor.
-The first validation uses the exact file bytes so its diagnostic points to the
-original source. A validation failure leaves the Library and current selection
+choose **Author Stroke**. Type in the scratch editor or choose **Open .stroke
+File…** for an existing source. **Preview…** runs the same compiler and pen
+checks as **Check and Save** without retaining a Drawing. Correct source
+errors at the reported line and column. If a path fails the mark checks,
+edit the coordinates and try again. **Check and Save** retains a new
+source-free Drawing only after these checks succeed.
+
+Malformed UTF-8 appears as replacement characters in the editor. The first
+validation uses the exact file bytes so its diagnostic points to the original
+source. A validation failure leaves the Library and current selection
 intact. Closing during a save cancels a request still waiting for the Library.
 A save the Library has already accepted can finish after the editor closes.
 If a save reports a Library error, **Retry Save** uses the same save intent.
@@ -123,10 +152,9 @@ style, with fresh program and stroke IDs. Use **Export Drawing** to preserve the
 exact revision, source receipt, ancestry and pen style. It also handles Drawings
 whose styles, roles or size cannot be represented by Studio's Stroke export.
 
-**Send to Plotter** prepares the exact retained revision in AdaptivePlotter.
-Stroke validation checks the artwork in its authored field. AdaptivePlotter
-reports placement and controller-resolution requirements at the chosen size in
-its Drawing preview and Draw readiness.
+**Send to Plotter** requests preparation of the exact retained revision in
+AdaptivePlotter. A successful Studio check does not imply that a different
+plot size, pen or controller can reproduce the drawing.
 
 ## Prompt Agent for a Stroke drawing
 
@@ -160,10 +188,11 @@ the local artist on the exact crop, then asks the agent to preserve the line
 rhythm and omissions while fixing likeness and fragments. This requires a
 Flow-compatible prepared variant. If an older variant is incompatible, start
 from the current crop in Drawing. When a saved drawing has that exact input,
-**Revise previous drawing** also lets you use it as the guide. Studio sends
-the guide as an additional full-field grayscale rendering with coordinates
-limited to 16 KiB. For dense guides the image is complete and the coordinates
-are labeled samples. Changing the input or guide clears approval.
+**Revise previous drawing** also lets you use it as the guide. Studio checks
+a drawing guide before sending a full-field grayscale rendering with up to
+16 KiB of coordinates. For dense guides the image is complete and the
+coordinates are labeled samples. If a Flow guide fails the checks, choose
+another starting point. Changing the input or guide clears approval.
 
 **Prompt** starts on **Ink portrait**. Choose another direction to replace the
 instructions. The artist’s separate system prompt asks it to check proportions,
@@ -239,12 +268,17 @@ submission limit. If they exceed the limit, the draft shows the diagnostics
 and the size limit. Private retention can preserve the exact refused response
 when it was enabled for the attempt.
 
-A compiled result uses the Studio renderer. Check the crop, any guide and
-the new drawing side by side. **Revise…** replaces the unsaved candidate with
-an editable request. It uses the drawing you just saw as the guide, along
-with its prior timing and mark checks. Revise the instructions and approve
-a fresh drawing. No request runs automatically. Each draft has its own
-compiler correction. Save the original first if it needs a permanent revision.
+Once a compiled result passes the mark checks, compare it with the crop and
+any guide. **Revise…** replaces the unsaved candidate with an editable
+request. Save the original first if it needs a permanent revision.
+
+For a result that passes, revision uses the checked drawing as a guide with
+its timing and mark checks. If a compiled drawing fails the mark checks,
+Studio shows the refusal and withholds the drawing image. You can still
+revise from Stroke coordinates or sampled path landmarks and the failure
+notes. Studio sends no image of the refused drawing. The approved source
+crop can still accompany the request. Revise the instructions and approve
+a fresh submission. Each draft has its own compiler correction.
 
 #### Plot time and mark checks
 
@@ -263,13 +297,13 @@ By default a 0.4 mm reference pen requires a 0.4 mm path length and at
 least 0.2 mm span on one axis. The half-width span is a Studio heuristic.
 Width, minimum useful length, wire increments and per-axis steps from a
 selected target can tighten the checks. They measure a whole pen-down path,
-so closely sampled curves remain possible. The first failing path blocks
-an agent save until revision. Studio leaves the authored points intact.
-Studio also checks for retraces, crowded near-parallel runs and collinear
-breaks that round caps could close. A 0.4 mm pen requires 0.6 mm parallel
-centerline spacing. An incomplete check blocks an agent save. AdaptivePlotter
-rechecks the actual placement, clearance and machine resolution before plotting. Local file previews and saved drawings remain inspectable
-independently of these agent checks.
+so closely sampled curves remain possible. Studio also checks for retraces,
+crowded near-parallel runs and collinear breaks that round caps could close.
+A 0.4 mm pen requires 0.6 mm parallel centerline spacing. Ordinary crossings
+and same-path joins are allowed. A failed or incomplete check blocks the
+drawing image and agent save until revision. Studio leaves the authored
+points intact. The same [review rules](#when-studio-can-show-a-drawing)
+apply to local files and retained drawings.
 
 **Save Drawing** opens the result in
 the same editing, source overlay, and export workflow as other retained
@@ -312,10 +346,11 @@ preference leaves saved drawings and the breeding roster untouched.
 
 The pair shares the prepared pixels, mask, transforms, field, requested size,
 display width and reference renderer. Both sides must fit 1,500 strokes and
-20,000 points with zero artist feedback calls. The comparison and unplaced
-previews fit the full field inside a 640 × 640 canvas with an 8 pixel inset.
-They preserve the field aspect ratio and use a 100 mm reference height.
-Physical pen width stays unknown and no device target is assumed. Results with
+20,000 points with zero artist feedback calls. Both programs must pass the
+mark checks at the shared requested size, or at 100 mm reference height if
+no size was requested. Replay rechecks the exact program, crop, pen and
+size before a decision can count. The comparison assumes no device target
+and supplies no physical pen measurement. Results with
 a target, blank-field drafts and earlier Codex drawings lacking a verified
 context stay available for inspection outside this comparison.
 
@@ -360,7 +395,8 @@ submission. **Retry Save** is local and sends no model request. See
 
 In Portrait Studio, open **Photos** and choose **Drawings**, or select a photo
 and follow its prepared inputs to their drawings. A photo can have zero or more
-drawings. Photo rows show their images and drawing rows preview their strokes.
+drawings. Photo rows show their images. Drawing rows show a preview only
+when the selected revision passes the current checks.
 Titles are optional. Titles and training annotations belong to the catalog. The original pixels,
 date facts and photo identity are immutable.
 Studio restores the selected revision by its exact reference.
@@ -368,22 +404,29 @@ Studio restores the selected revision by its exact reference.
 Select a retained drawing and choose **Edit**. **Click to Delete** removes a
 whole stroke. **Select / Lasso** selects strokes for **Delete Selected**,
 **Move Selected**, or **Reshape Selected**. Select one stroke to draw its
-replacement. **Add Stroke** records a new path drawn inside the page. **Restore**
-opens stroke membership from the current revision's restorable geometry.
-**Undo**, **Redo** and **Restore All** remain local until **Done**.
+replacement. **Add Stroke** records a new path inside the page. Release
+the pointer to complete a path. Studio compiles and checks the new set of
+visible strokes before displaying it. A failed edit clears its preview and
+disables **Done**. Use **Undo** to return to the preceding draft.
 
-**Original** shows the opening drawing. **Source Photo** aligns the artwork to
-its verified retained photo and crop when that evidence is available. Both
-comparison views preserve the current edit draft. **Stretch Artwork** changes
-the field dimensions and remaps its points in a separate child revision. Apply
-stretch to a clean draft. Save or undo it before further path editing.
+**Restore** shows removed strokes in gray only if the complete restoration
+would pass the checks. **Undo**, **Redo** and **Restore All** remain local
+until **Done**. Each membership change checks the exact strokes that remain.
+
+**Original** checks the opening revision separately. **Source Photo** aligns
+only the current visible strokes with their verified retained photo and crop,
+even when **Restore** is selected. Both comparisons preserve the draft.
+**Stretch Artwork** changes the field dimensions and remaps its points in a
+separate child revision. A retained physical size still has to match the new
+field proportions. Apply stretch to a clean draft. Save or undo it before
+further path editing.
 
 **Done** saves an immutable child with its exact parent reference. Moved,
 reshaped and stretched strokes keep their IDs. Added strokes receive new IDs
 and unchanged strokes preserve their paths. An unchanged draft reuses the
 opening revision. A saved drawing needs at least one stroke. **Parent Drawing**
-and **Child Drawings** open retained related revisions. The editor accepts
-missing nominal pen width.
+and **Child Drawings** open retained related revisions. If no nominal pen
+width was recorded, the editor uses the stroke style’s reference width.
 
 **Cancel** before saving discards the local draft without writing. During an admitted
 save the button says **Close**: the save can finish, but a closed sheet or changed
@@ -403,10 +446,12 @@ current motion. Changing tabs, photos, regions or revisions cancels stale handof
 publication; the exact selected revision is rechecked across asynchronous work.
 Studio records a Prepare request for the exact revision. It opens the running
 Plotter or the sibling AdaptivePlotter bundle on a cold launch. The destination
-shows the reference drawing and reports any missing tip registration or Drawing
-Boundary. Once placement is available, review the prepared drawing in the
-plotter's Drawing panel. Use **Size** in AdaptivePlotter to change the physical
-placement and prepare the same authored paths again. **Redraw at Size**
+reports missing tip registration, Drawing Boundary or device information.
+The Drawing panel and camera overlay show the paths only when a verified
+device schedule matches the placement. A missing or refused preparation
+leaves the camera feed and available diagnostics visible without the drawing.
+Use **Size** in AdaptivePlotter to change the physical placement and prepare
+the same authored paths again. **Redraw at Size**
 generates a new Flow Edge drawing from the selected drawing's exact retained
 photo, analysis crop and recipe at the requested physical dimensions. Enter the
 height. Studio derives the width from the retained crop and starts with the
@@ -418,8 +463,14 @@ when it reuses a prior geometric verification. A redraw requires the source
 and lineage to remain accessible. A retry before durable Library admission
 rechecks those exact dependencies. The Library reconciles a durably admitted
 save to its original child, including when the commit response was interrupted.
-The artist uses declared pen width to set spacing and minimum detail. Studio shows when that
-width is unavailable. Regeneration can then produce the same stroke geometry.
+Fresh Flow drawings, including matched comparisons and redraws, select marks after warping
+and before Stroke compilation. This selection uses the requested size and
+declared pen width to check spacing and minimum detail. If no width was
+declared, the style supplies a reference width for this check. The saved
+declaration remains unknown. Studio derives the exact width from the crop
+when a supplied size rounds that dimension. A device target stays fixed.
+Earlier Flow recipes replay their recorded selection rules. Merely opening
+a drawing never removes, moves or shortens any marks.
 A successful redraw becomes a new Library child of the selected drawing and uses
 the same retained input. Cancel preserves the current selection. A Library
 save already admitted can finish. AdaptivePlotter determines actual placement
@@ -594,11 +645,13 @@ one chosen member. **Open** reuses its saved revision.
 Choose **File → Flow archive…** to browse the historical session in the open
 Library. Use **Next page** or **First page** to find a candidate. Selecting it
 checks the original source and artwork, then verifies the recorded stroke edits.
-Inspect the preview and the original and removed stroke counts. Choose **Open
-saved Drawing** to reuse the exact retained revision or **Recover Drawing**
-to keep the verified result. Both routes open the ordinary Drawing editor.
-A result without a prepared input mapping appears in the global collection.
-A selection with every stroke removed is available for inspection only.
+Studio compiles and checks the strokes left after those edits. Inspect the
+preview and the original and removed stroke counts. Choose **Open saved
+Drawing** to reuse the exact retained revision or **Recover Drawing** to keep
+the verified result. Both routes open the ordinary Drawing editor. A result
+without a prepared input mapping appears in the global collection. If no
+strokes remain or the surviving paths fail review, the archive keeps the
+record and counts but withholds the drawing image and recovery action.
 
 The reader requires one unambiguous session. A missing referenced edit,
 unverifiable mask or damaged original can block recovery. Studio never silently
@@ -708,14 +761,15 @@ Only an explicitly requested local fit can influence the population.
 ### Author an artist
 
 ```text
-Artist.draw(request, context) → StrokeDocument
-                                 ↓
-                      ArtistHost → StrokeCompiler
-                                        ↓
-                                 DrawingProgram
-                                 ├─ Studio review → preview and ranking
-                                 ├─ Drawing revision → Library → comparison and replay
-                                 └─ Plotter placement → plan → device checks → wire schedule
+Artist.draw(request, context) returns a StrokeDocument
+    ↓
+ArtistHost checks the budget and calls StrokeCompiler
+    ↓
+DrawingProgram
+├─ ArtistArtwork → Studio preview and ranking
+├─ Drawing revision → Library → ArtistArtwork → comparison
+└─ Plotter placement → plan → device checks → wire schedule
+                                               └─ panel and camera overlay
 ```
 
 The compiled program owns the ordered strokes. A Drawing binds the program
@@ -724,9 +778,12 @@ immutable reference. The destination checks the placed program again. A valid
 reference image cannot authorize machine motion.
 
 Implement [Artist](../Sources/Drawing/Artist.swift) with typed, Codable settings.
-Each invocation returns a StrokeDocument. The host compiles it, checks the
-request and applies the reference or target pen policy before evaluation.
-The artist gets no drawing canvas, ranking callback, storage writer or controller.
+Each invocation returns a StrokeDocument. The host enforces the request
+budget and compiles it. [ArtistArtwork](../Sources/Drawing/ArtistArtwork.swift)
+checks the program’s drawing role, single pen, dimensions, minimum detail
+and clearance. Its geometry supplies projections and its reference image
+supplies Studio previews. Saved revisions must pass the same checks on
+reopen. The artist gets no canvas, ranking callback, storage writer or controller.
 
 A new local implementation can call `StudioArtists.draw(_:request:input:host:)`
 with its own namespaced identity and revision, optional verified crop, and
@@ -861,10 +918,10 @@ The gallery and Save use the same receipt, style and stroke IDs. A new save
 must match the displayed program exactly. Ranking before a round exists
 uses the same geometry without a retention receipt.
 
-Population cards, comparisons and unplaced reference previews share a 640 × 640
-reference image with an 8 pixel inset. It uses the compiled field and pen at
-100 mm reference height. This comparison scale supplies no evidence of the
-physical pen or controller. Historical PNG recipes remain replayable.
+Population cards use the [standard preview](#when-studio-can-show-a-drawing)
+at 100 mm reference height. Comparisons with an intended size use that
+size for pen width, detail and clearance. Earlier PNG recipes remain
+available for verification of historical evidence.
 
 Reopening checks the visible and reserve members and ancestry against
 current rules. If the check fails or reaches its work budget, the study
@@ -879,10 +936,11 @@ At final placement AdaptivePlotter checks the complete ordinary drawing
 against current X/Y controller settings, including any selected frame. Each
 stroke must span a configured step on at least one axis after wire rounding and
 coalescing. The check includes vertices of paths that return to their start.
-Small features can remain in an otherwise representable stroke. Missing
-controller readback blocks Draw while authoring and reference preview remain
-available. Draw uses the admitted schedule and checks current configuration
-and settled position before motion. It checks pen-relative length and
+Small features can remain in an otherwise representable stroke. On live
+hardware, missing controller readback blocks device preparation and Draw.
+Studio can still check a drawing at its review size. Draw uses the admitted
+schedule and checks current configuration and settled position before
+motion. It checks pen-relative length and
 clearance on both placed paths and nominal wire moves. Without a selected
 material, the compiled reference pen supplies the limits. Physical width
 remains unknown. Changing size or material can invalidate a Studio preview
@@ -1129,10 +1187,13 @@ Known returned controller outcomes
 and admitted ink observations have separate records and carry their reported
 execution environment. An ink record requires a positive, validated ink frontier.
 
-Review the retained record, its pinned preview when available, and the reason
-for each missing component. Some Model replays have a verified bank receipt but
-lack the original worker response. Native render replay uses the stored program
-or comparison paths, their recorded appearance and a reference viewport.
+Review the retained record and the reasons for any missing components.
+Some Model replays have a verified bank receipt but lack the original worker
+response. For a drawing or comparison image, Studio requires the exact
+compiled program, a successful check at the recorded settings and a byte
+match between the current rendering and the stored PNG. A historical
+preview or set of comparison paths alone cannot supply an image. Unavailable
+images do not erase the retained evidence or earlier judgments.
 
 Choose an **Include through** cutoff and mark any entries to exclude before
 freezing. Studio groups known related inputs and drawings before applying those

@@ -1,5 +1,6 @@
 import AppKit
-import DrawingLibrary
+@testable import Drawing
+@testable import DrawingLibrary
 import Foundation
 import PlotterModel
 import PortraitArtists
@@ -14,7 +15,7 @@ import Vision
 @Suite("Codex authoring uses the Studio drawing workflow", .serialized)
 @MainActor
 struct StudioCodexWorkflowTests {
-  @Test("Flow, correction and visual revision preserve crop, approval boundaries, plot checks and exact guide bytes")
+  @Test("Flow, correction and text-only repair of refused geometry preserve crop, approval boundaries, plot checks and exact guide bytes")
   func guidedRevision() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -60,6 +61,7 @@ struct StudioCodexWorkflowTests {
     await browser.generateCodex(draft, correcting: true, route: navigation).value
     let small = try #require(draft.candidate)
     #expect(small.estimate.firstViolation == 1 && small.estimate.shortStrokeCount == 1)
+    #expect(small.artwork == nil)
     #expect(!draft.canSave && !draft.canSaveAndCompare && draft.beginSave() == nil)
     let repair = try #require(await transport.requests.last)
     #expect(repair.purpose == .correction && repair.images == initial.images)
@@ -74,7 +76,9 @@ struct StudioCodexWorkflowTests {
     let request = try #require(await transport.requests.last)
     let validated = try CodexArtistProtocol.Input(request)
     #expect(validated.images.first == checked.images.first)
-    #expect(validated.images.last != checked.images.last)
+    #expect(validated.images.count == 1)
+    #expect(request.prompt.contains("No drawing image is attached"))
+    #expect(draft.submittedGuide == nil)
     #expect(request.prompt.contains("First failing stroke 1") && request.prompt.contains("Remove fragments"))
     #expect(request.prompt.contains("Start (1.0, 1.0)") && request.prompt.contains("end (1.01, 1.0)"))
     #expect(draft.canSave && draft.canSaveAndCompare && revised.estimate.meetsMinimums)
@@ -83,14 +87,13 @@ struct StudioCodexWorkflowTests {
       name: "StudioRevisionCandidate", labels: ["Timing assumptions", "Save Drawing", "Compare"],
       size: CGSize(width: 640, height: 570))
     let settings = try JSONDecoder().decode(CodexStrokeProfile.Settings.self, from: revised.value.draft.provenance.settingsJSON)
-    #expect(settings.guideKind == .revision)
-    #expect(settings.guidePNG == validated.images.last.map { .hash($0) })
+    #expect(settings.guideKind == nil && settings.guidePNG == nil && settings.guideGeometry == nil)
     #expect(settings.correctionOf == nil)
     await browser.saveCodex(draft, route: navigation).value
     try #require(sketches.selected?.program.contentHash == revised.value.drawing.program.contentHash)
     let ref = try #require(sketches.selected?.reference)
     let verified = try await StudioArtistProof.resolve(in: library, drawing: ref)
-    #expect(verified.guideKind == .revision)
+    #expect(verified.guideKind == nil)
     let revisit = try #require(browser.beginCodexAuthoring(route: route))
     #expect(revisit.usePhoto && revisit.canUsePrevious && !revisit.approval)
     revisit.usePhoto = false
@@ -886,10 +889,11 @@ struct StudioCodexWorkflowTests {
       previewRecipe: .init(physicalHeightMM: height, appearance: candidate.appearance))
     let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: photo.field.width, maxY: photo.field.height)
     let shown = try [flow, saved].enumerated().map { index, drawing in
-      let geometry = CorpusPresentedGeometry(field: field, geometry: .authored(drawing.program,
-        physicalHeightMM: height, appearance: candidate.appearance))
+      let paths = DrawingRenderGeometry.authored(drawing.program, physicalHeightMM: height, appearance: candidate.appearance)
+      let geometry = CorpusPresentedGeometry(field: field, geometry: paths)
+      let bitmap = try PortraitDrawingPreview.referenceImage(field: field, geometry: paths)
       return CorpusPresentedCandidate(id: drawing.program.id.rawValue, attempt: index == 0 ? id : (linked ? candidate.attempt : nil),
-        drawing: drawing.reference, program: drawing.program, previewPNG: try geometry.render(), source: source,
+        drawing: drawing.reference, program: drawing.program, previewPNG: try PortraitDrawingPreview.png(bitmap), source: source,
         displayGeometry: geometry, attemptUnavailable: index == 1 && !linked ? "The exact Codex attempt is unavailable." : nil)
     }
     let match = CorpusMatchedDrawingComparison(input: photo.frozen.reference, referencePNG: photo.png,

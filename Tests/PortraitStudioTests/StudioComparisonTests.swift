@@ -121,8 +121,17 @@ struct StudioComparisonTests {
       data: source, photo: photo, identity: .init(issuer: photo.reference.issuer, revision: record.summary.root)))
     let first = pair.programs[0], second = pair.programs[1]
     let strokes = first.strokes
-    let altered = try DrawingProgram(id: first.id, fieldExtent: first.fieldExtent, strokes: [
+    let retraced = try DrawingProgram(id: first.id, fieldExtent: first.fieldExtent, strokes: [
       .init(id: strokes[0].id, path: strokes[1].path, style: style, ordering: strokes[0].ordering), strokes[1],
+    ], source: first.source)
+    #expect(throws: ArtistArtwork.Refusal.clearance) {
+      try StudioPresentation.make(context: proof.context, epoch: proof.epoch,
+        candidates: proof.candidates, programs: [retraced, second], inputs: [input, input], id: proof.id)
+    }
+    // A physically valid substitution still fails independent source replay.
+    let shifted = try Polyline<FieldSpace>(points: strokes[0].path.points.map { try Point2(x: $0.x, y: $0.y - 2) })
+    let altered = try DrawingProgram(id: first.id, fieldExtent: first.fieldExtent, strokes: [
+      .init(id: strokes[0].id, path: shifted, style: style, ordering: strokes[0].ordering), strokes[1],
     ], source: first.source)
     let substitution = try StudioPresentation.make(context: proof.context, epoch: proof.epoch,
       candidates: proof.candidates, programs: [altered, second], inputs: [input, input], id: proof.id)

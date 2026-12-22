@@ -317,6 +317,7 @@ struct PortraitStudioNativeLayoutTests {
       let selectionOutcome = await application.submitPlotterUIRequest(selectionRequest)
       try #require(selectionOutcome == .accepted(requestID: selectionRequest.id),
         "Synthetic draft selection was refused: \(selectionOutcome).")
+      await application.drawingDraftSynchronizationTask?.value
       for width in [300, 390, 600] {
         try await application.receivedDrawings.sketches.select(firstRef)
         try await inspectPanel(application: application, width: width, alternateSelection: secondRef, requiresAX: requiresAX)
@@ -330,7 +331,13 @@ struct PortraitStudioNativeLayoutTests {
 
   private func inspectPanel(application: PlotterApplicationRuntime, width: Int, alternateSelection: DrawingRef, requiresAX: Bool) async throws {
     let drawingPreview = try #require(application.drawingStudioPresentation.drawingPreview)
-    #expect(drawingPreview.plane.geometry(in: CGSize(width: width - 24, height: 160)) != nil)
+    let schedule = try #require(try drawingPreview.schedule())
+    let plan = try #require(application.drawingDraftSnapshot.plan)
+    #expect(schedule.key.capture.planHash == plan.contentHash)
+    let viewport = CGSize(width: width - 24, height: 160)
+    let projection = try #require(schedule.plane.geometry(in: viewport))
+    #expect(projection.viewport.lines.map(\.id) == schedule.geometry.paths.map(\.id))
+    #expect(!projection.viewport.lines.isEmpty)
     let panel = PlotterApplicationRuntimeView(application: application).panelContent(.drawing)
     let host = NSHostingController(rootView: panel
       .background(Color(nsColor: .windowBackgroundColor))

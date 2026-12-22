@@ -1,5 +1,6 @@
 import CoreGraphics
 import PlotterModel
+import PortraitCore
 
 /// Selection and native paint use the same projected paths and line widths.
 package struct PortraitLineSelectionGeometry {
@@ -11,15 +12,21 @@ package struct PortraitLineSelectionGeometry {
   package var page: CGRect { transform?.rect ?? .zero }
   package var clipRect: CGRect { projected.clipRect }
 
-  package init(program: DrawingProgram, size: CGSize, physicalHeightMM: Double? = nil,
-    appearance: DrawingStrokeAppearance? = nil) {
+  package init(artwork: ArtistArtwork, size: CGSize) {
+    self.init(extent: artwork.program.fieldExtent, size: size, artwork: artwork)
+  }
+
+  init(blank extent: Size2<FieldSpace>, size: CGSize) {
+    self.init(extent: extent, size: size, artwork: nil)
+  }
+
+  private init(extent: Size2<FieldSpace>, size: CGSize, artwork: ArtistArtwork?) {
     let field = try? AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0,
-      maxX: program.fieldExtent.width, maxY: program.fieldExtent.height)
+      maxX: extent.width, maxY: extent.height)
     let margin = max(0, min(16, (min(size.width, size.height) - 1) / 2))
     let area = CGRect(origin: .zero, size: size).insetBy(dx: margin, dy: margin)
     transform = field.flatMap { DrawingViewportTransform(source: $0, in: area, verticalAxis: .up) }
-    let source = DrawingRenderGeometry.authored(program, physicalHeightMM: physicalHeightMM ?? 100,
-      appearance: appearance)
+    let source = artwork?.geometry ?? DrawingRenderGeometry<FieldSpace>(paths: [])
     projected = transform?.project(source) ?? DrawingViewportGeometry(DrawingRenderGeometry<FieldSpace>(paths: []),
       point: { _ in .zero }, widthScale: 1, clipRect: .zero)
   }

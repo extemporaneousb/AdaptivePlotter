@@ -43,10 +43,9 @@ package struct StudioArtistProof: Codable, Sendable {
 
   /// No prompt, artist settings, original image or device configuration belongs in this row.
   private func record(_ drawing: Drawing, reference: DrawingRef) throws -> DrawingLibraryRecord {
-    let size = try context.requestedSize.map { try Size2<FieldSpace>(width: $0.width, height: $0.height) }
     guard drawing.reference == reference, drawing.parent == .none, drawing.requiredFeatures.isEmpty,
       drawing.producer.record == receipt, drawing.input == .present(input),
-      drawing.units == (try DrawingUnits(intendedPhysicalFieldMM: size)),
+      drawing.units == (try context.units),
       ExchangeDigest(drawing.programDigest) == program, drawing.program.fieldExtent == context.field,
       drawing.program.strokes.allSatisfy({ $0.style == context.style && $0.semanticRole == .drawing })
     else { throw Self.invalid }

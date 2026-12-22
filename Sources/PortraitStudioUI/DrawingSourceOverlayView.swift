@@ -8,17 +8,17 @@ import SwiftUI
 package enum DrawingSourcePixelSpace: Sendable {}
 private enum DrawingInputPixelSpace: Sendable {}
 
-/// A read-only snapshot of the current drawing surface. The nonce also
-/// changes for mask-only edits and undo, without recompiling the program.
+/// A checked draft attached to its exact parent. A mask-only edit and
+/// each undo invalidate any in-flight projection of the previous revision.
 package struct DrawingSourceArtwork: Sendable {
-  let program: DrawingProgram
-  let excluded: Set<StrokeID>
-  let draftRevision: UUID?
+  let artwork: ArtistArtwork
+  let basis: DrawingRef?
+  let basisDigest: Digest
+  let draftRevision: UUID
 }
 
-/// Proves only geometric correspondence to the exact admitted source. The
-/// future artist host still needs to admit the crop and preparation semantics
-/// that its producer consumes.
+/// Geometry correspondence is independent of artwork admission. The
+/// overlay requires both the verified source and a reviewed program.
 struct DrawingSourceProjection: Sendable {
   let bounds: AxisAlignedBounds<DrawingSourcePixelSpace>
   private let sourceToInput: AffineTransform2<DrawingSourcePixelSpace, DrawingInputPixelSpace>
@@ -28,7 +28,7 @@ struct DrawingSourceProjection: Sendable {
   private let sourceFieldExtent: Size2<FieldSpace>
 
   init(drawing: Drawing, input: FrozenImageInputRecord) throws {
-    guard drawing.capabilities.supported.contains(.preview),
+    guard drawing.capabilities.supportsArtworkReview,
       case .present(let expected) = drawing.input, expected == input.reference,
       input.record.supportsSourceProjection, input.photo.record.supportsSourceProjection,
       input.record.photo == input.photo.reference
@@ -119,17 +119,22 @@ package struct DrawingSourceOverlay: Sendable {
   package let artwork: DrawingRenderGeometry<DrawingSourcePixelSpace>
 
   package init(drawing: Drawing, input: FrozenImageInputRecord, draft: DrawingSourceArtwork? = nil) throws {
-    try self.init(drawing: drawing, photo: DrawingSourcePhoto(drawing: drawing, input: input),
-      artwork: draft ?? .init(program: drawing.program, excluded: [], draftRevision: nil))
+    try self.init(drawing: drawing, photo: DrawingSourcePhoto(drawing: drawing, input: input), draft: draft)
   }
 
-  fileprivate init(drawing: Drawing, photo: DrawingSourcePhoto, artwork: DrawingSourceArtwork) throws {
+  fileprivate init(drawing: Drawing, photo: DrawingSourcePhoto, draft: DrawingSourceArtwork?) throws {
     self.photo = photo
-    let extent = artwork.program.fieldExtent
+    let reviewed: ArtistArtwork
+    if let draft {
+      guard draft.basis == drawing.reference, draft.basisDigest == drawing.programDigest
+      else { throw DrawingExchangeError.mismatchedParent }
+      reviewed = draft.artwork
+    } else {
+      reviewed = try ArtistArtwork(drawing: drawing)
+    }
+    let extent = reviewed.program.fieldExtent
     fieldExtent = extent
-    let sourceArtwork = DrawingRenderGeometry.authored(artwork.program,
-      physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height ?? 100,
-      appearance: drawing.referenceAppearance, excluding: artwork.excluded)
+    let sourceArtwork = reviewed.geometry
     var projectedPoints = 0
     self.artwork = try sourceArtwork.projected(using: { point in
       projectedPoints += 1
@@ -170,20 +175,20 @@ package struct DrawingSourceOverlayCanvas: View {
 package struct DrawingSourceOverlayView: View {
   package let drawing: Drawing
   package let library: DrawingLibrary
-  private let artwork: DrawingSourceArtwork
+  private let draft: DrawingSourceArtwork?
   @State private var photo: (reference: DrawingRef, value: DrawingSourcePhoto)?
   @State private var failedReference: DrawingRef?
 
   package init(drawing: Drawing, library: DrawingLibrary, draft: DrawingSourceArtwork? = nil) {
     self.drawing = drawing
     self.library = library
-    artwork = draft ?? .init(program: drawing.program, excluded: [], draftRevision: nil)
+    self.draft = draft
   }
 
   package var body: some View {
     Group {
       if let photo, photo.reference == drawing.reference {
-        DrawingSourceArtworkProjectionView(drawing: drawing, photo: photo.value, artwork: artwork).id(photo.reference)
+        DrawingSourceArtworkProjectionView(drawing: drawing, photo: photo.value, draft: draft).id(photo.reference)
       } else if drawing.reference == nil || failedReference == drawing.reference {
         Text("Verified source alignment unavailable").foregroundStyle(.secondary)
       } else {
@@ -217,21 +222,21 @@ package struct DrawingSourceOverlayView: View {
 private struct DrawingSourceArtworkProjectionView: View {
   let drawing: Drawing
   let photo: DrawingSourcePhoto
-  let artwork: DrawingSourceArtwork
+  let draft: DrawingSourceArtwork?
   @State private var result: (draftRevision: UUID?, overlay: DrawingSourceOverlay?)?
 
   var body: some View {
     Group {
-      if let result, result.draftRevision == artwork.draftRevision {
+      if let result, result.draftRevision == draft?.draftRevision {
         if let overlay = result.overlay { DrawingSourceOverlayCanvas(overlay: overlay) }
         else { Text("Verified source alignment unavailable").foregroundStyle(.secondary) }
       } else {
         ProgressView("Aligning artwork…")
       }
-    }.task(id: artwork.draftRevision) {
-      let worker = Task.detached(priority: .userInitiated) { [drawing, photo, artwork] in
+    }.task(id: draft?.draftRevision) {
+      let worker = Task.detached(priority: .userInitiated) { [drawing, photo, draft] in
         try Task.checkCancellation()
-        return try DrawingSourceOverlay(drawing: drawing, photo: photo, artwork: artwork)
+        return try DrawingSourceOverlay(drawing: drawing, photo: photo, draft: draft)
       }
       do {
         let overlay = try await withTaskCancellationHandler {
@@ -240,9 +245,9 @@ private struct DrawingSourceArtworkProjectionView: View {
           worker.cancel()
         }
         try Task.checkCancellation()
-        result = (artwork.draftRevision, overlay)
+        result = (draft?.draftRevision, overlay)
       } catch {
-        if !Task.isCancelled { result = (artwork.draftRevision, nil) }
+        if !Task.isCancelled { result = (draft?.draftRevision, nil) }
       }
     }
   }

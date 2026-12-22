@@ -1,4 +1,5 @@
 import CoreGraphics
+import Drawing
 import Foundation
 import ImageIO
 import PlotterModel
@@ -27,27 +28,38 @@ package struct PortraitFlowDrawingProducer: Sendable {
     package let strokeStyle: StrokeStyle
     package let nominalPenWidthMM: Double?
     package let materialContext: PortraitMaterialContext?
+    // nil is the exact pre-selection receipt. Regeneration of a retained
+    // ancestor must use its own settings, even when new work would omit ink.
+    fileprivate var selection: PortraitVectorOptions.FlowSelection? = nil
     // Matched Flow receives the exact prepared raster. It never re-applies
     // automatic cropping or background removal to those pixels.
-    fileprivate static func matched(_ style: StrokeStyle) -> Self {
-      .init(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false), strokeStyle: style)
+    fileprivate static func matched(_ style: StrokeStyle, selection: PortraitVectorOptions.FlowSelection?) -> Self {
+      var settings = Self(recipe: .standard, analysisOptions: .init(cropToFace: false, removeBackground: false), strokeStyle: style)
+      settings.selection = selection
+      return settings
     }
     fileprivate var redrawNominalWidthMM: Double? {
       nominalPenWidthMM ?? materialContext.map {
         DrawingMaterialGeometryPolicy.selectWidth(profile: $0.profile, measurementIsApplicable: false).width
       }
     }
-    fileprivate var redrawSettings: Self {
-      .init(recipe: recipe, analysisOptions: analysisOptions, strokeStyle: strokeStyle,
+    fileprivate func redrawSettings(selection: PortraitVectorOptions.FlowSelection?) -> Self {
+      var settings = Self(recipe: recipe, analysisOptions: analysisOptions, strokeStyle: strokeStyle,
         nominalPenWidthMM: redrawNominalWidthMM)
+      settings.selection = selection
+      return settings
     }
     package var vectorOptions: PortraitVectorOptions {
-      var value = recipe.vectorOptions; value.materialContext = materialContext; return value
+      var value = recipe.vectorOptions
+      value.materialContext = materialContext
+      value.flowSelection = selection
+      return value
     }
 
     package init(recipe: FlowArtistRecipe, analysisOptions: PortraitAnalysisOptions,
       strokeStyle: StrokeStyle, nominalPenWidthMM: Double? = nil, materialContext: PortraitMaterialContext? = nil) {
       self.recipe = recipe; self.analysisOptions = analysisOptions
+      self.selection = .physical
       self.strokeStyle = strokeStyle; self.nominalPenWidthMM = nominalPenWidthMM; self.materialContext = materialContext
     }
   }
@@ -148,11 +160,13 @@ package struct PortraitFlowDrawingProducer: Sendable {
     let field = try PortraitVectorizer.fieldExtent(for: raster)
     try Self.checkTarget(target, field: field, size: size)
     let expectedWidth = size.height * field.width / field.height
-    // The UI rounds entered physical dimensions. Preserve the original
-    // framing within that rounding tolerance. Stretching is an explicit edit.
-    guard expectedWidth.isFinite, expectedWidth > 0, abs(size.width - expectedWidth) <= min(0.05, expectedWidth * 0.01) else {
+    // A rounded width can describe the original framing. Bind the exact
+    // projection to new standalone drawings. Never change a device target.
+    let tolerance = target == nil ? min(0.05, expectedWidth * 0.01) : 1e-8
+    guard expectedWidth.isFinite, expectedWidth > 0, abs(size.width - expectedWidth) <= tolerance else {
       throw DrawingExchangeError.unsupportedFeature("Flow redraw requires the retained crop aspect ratio")
     }
+    let authoringSize = try target?.intendedSize ?? Size2<MachineSpace>(width: expectedWidth, height: size.height)
     // Compare the current producer's complete input closure, including its
     // mask, recorded operations, preparation asset and EXIF transforms.
     let identity = ExchangeIdentity(issuer: retainedInput.reference.issuer, revision: retainedInput.reference.revision)
@@ -165,22 +179,36 @@ package struct PortraitFlowDrawingProducer: Sendable {
     try Task.checkCancellation()
     let proof = try await verifyRecipeOwner(source, claim: claim, raster: raster, original: original,
       retainedInput: retainedInput, admittedTarget: target, loadDrawing: loadDrawing)
-    let settings = claim.settings.redrawSettings
+    let settings = claim.settings.redrawSettings(selection: .physical)
     let sourceInput = Input(data: original, sourcePixelExtent: claim.sourcePixelExtent,
       input: .present(retainedInput.reference), parent: .present(parentRef), photo: retainedInput.photo)
     let result = try await renderRetained(raster: raster, input: sourceInput, settings: settings,
-      size: size, target: target, workspace: proof.workspace, attempt: attempt, capture: capture)
+      size: authoringSize, target: target, workspace: proof.workspace, attempt: attempt, capture: capture)
     let checked = try PortraitFlowProducerClaim(result: result, input: sourceInput,
       settings: settings, origin: ReceiptOrigin.rendered.rawValue, redrawRecipe: recipeRef)
     return try Self.admitBound(result: result, input: sourceInput, settings: settings, claim: checked,
       dependencies: [parentRef] + editDependencies + proof.ancestors)
   }
 
+  private static var legacyMatchedRevision: String {
+    get throws {
+      let recipe = FlowArtistRecipe.standard
+      let digest = try ExchangeDigest.hash(DrawingArtifactCoding.encoder().encode(recipe))
+      return [PortraitFlowRenderer.revision(for: recipe.vectorOptions), FlowArtistRecipe.revision,
+        digest.description].joined(separator: "|")
+    }
+  }
+
+  package static var matchedRevision: String {
+    get throws { try legacyMatchedRevision + "|" + PortraitVectorOptions.FlowSelection.physical.rawValue }
+  }
+
   /// A fresh matched baseline renders the exact retained prepared raster.
   /// The original image stays local and binds the Photo and ImageInput proof.
   package func matchedFlow(retainedInput: FrozenImageInputRecord, raster: PortraitRaster,
     style: StrokeStyle, size: Size2<MachineSpace>?, target: DrawingTarget?, budget: ArtistBudget,
-    attempt: ArtistAttempt = .replay, capture: ArtistCapture? = nil) async throws -> StudioArtistDraft<PortraitRenderResult> {
+    attempt: ArtistAttempt = .replay, capture: ArtistCapture? = nil, replayRevision: String? = nil)
+    async throws -> StudioArtistDraft<PortraitRenderResult> {
     try Task.checkCancellation()
     try raster.validateAnalysisEvidence()
     guard PortraitImageAnalyzer.cachedRasterIsCompatible(raster, with: .flowEdges),
@@ -196,7 +224,14 @@ package struct PortraitFlowDrawingProducer: Sendable {
       throw DrawingExchangeError.digestMismatch("Matched Flow crop and field")
     }
     let input = Input(data: data, input: .present(retainedInput.reference), photo: retainedInput.photo)
-    let settings = Settings.matched(style)
+    let selection: PortraitVectorOptions.FlowSelection?
+    if let replayRevision, replayRevision != (try Self.matchedRevision) {
+      guard replayRevision == (try Self.legacyMatchedRevision) else {
+        throw DrawingExchangeError.unsupportedFeature("Unknown matched Flow authoring revision")
+      }
+      selection = nil
+    } else { selection = .physical }
+    let settings = Settings.matched(style, selection: selection)
     let result = try await renderRetained(raster: raster, input: input, settings: settings,
       size: size, target: target, workspace: nil, attempt: attempt, capture: capture, budget: budget)
     let claim = try PortraitFlowProducerClaim(result: result, input: input, settings: settings,
@@ -316,13 +351,14 @@ package struct PortraitFlowDrawingProducer: Sendable {
         throw DrawingExchangeError.invalidProducer("Retained Flow source extent")
       }
       if let recipe = expected.redrawRecipe {
-        guard let prior, prior.0 == recipe, prior.1.settings.redrawSettings == expected.settings,
+        guard let prior, prior.0 == recipe,
+          prior.1.settings.redrawSettings(selection: expected.settings.selection) == expected.settings,
           prior.1.sourcePixelExtent == expected.sourcePixelExtent, size != nil else {
           throw DrawingExchangeError.invalidProducer("Retained Flow redraw recipe")
         }
       } else if expected.matched != nil {
         guard expected.origin == ReceiptOrigin.rendered.rawValue, expected.sourcePixelExtent == nil,
-          expected.settings == .matched(expected.settings.strokeStyle) else {
+          expected.settings == .matched(expected.settings.strokeStyle, selection: expected.settings.selection) else {
           throw DrawingExchangeError.invalidProducer("Retained matched Flow recipe")
         }
       } else {
@@ -434,6 +470,9 @@ package struct PortraitFlowDrawingProducer: Sendable {
       producer: receipt, units: DrawingUnits(nominalPenWidthMM: settings.nominalPenWidthMM,
         intendedPhysicalFieldMM: claim.intendedPhysicalField),
       validator: validator)
+    if settings.selection != nil || claim.authoringContext != nil {
+      _ = try ArtistArtwork(drawing: drawing, target: provenance.target)
+    }
     return try StudioArtistDraft(drawing: drawing, artifacts: result, provenance: provenance,
       pendingInput: pendingInput, dependencies: dependencies, use: use)
   }

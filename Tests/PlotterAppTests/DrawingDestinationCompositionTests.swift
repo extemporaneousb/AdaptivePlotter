@@ -95,11 +95,11 @@ import Testing
         let preview = try #require(presentation.drawingPreview)
         #expect(preview.plan == plan)
         #expect(preview.materialStatus == widthLabel)
-        let geometry = try #require(preview.plane.geometry(in: viewport))
+        let geometry = try #require(preview.schedule()?.plane.geometry(in: viewport))
         #expect(!geometry.viewport.lines.isEmpty)
         #expect(geometry.viewport.lines.allSatisfy { matches($0.appearance) && ($0.projectedWidth != nil) == declared })
         let camera = try #require(presentation.canvas.targetPreview)
-        #expect(camera.executionPlanContentHash == plan.revisionID.description)
+        #expect(camera.executionPlanContentHash == plan.contentHash.description)
         let optics = try #require(camera.renderGeometry)
         #expect(!optics.paths.isEmpty)
         #expect(optics.paths.allSatisfy { matches($0.appearance) && ($0.width != nil) == declared })
@@ -135,7 +135,7 @@ import Testing
       }
       let record = try #require(archive.records.first { $0.runID == intent.runID })
       let history = try #require(DrawingReviewGeometry.resolve(record)?.plotPreview)
-      let scheduled = try history.scheduledGeometry()
+      let scheduled = try history.schedule()?.geometry
       let paths = try #require(scheduled?.paths)
       #expect(history.plan == plan && history.materialStatus == widthLabel)
       #expect(!paths.isEmpty && paths.allSatisfy { matches($0.appearance) && $0.width == nominalWidth })

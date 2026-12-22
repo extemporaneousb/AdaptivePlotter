@@ -56,14 +56,15 @@ struct StrokeAuthoringWorkflowTests {
     #expect(firstID == diagnostic.strokeID)
     #expect(try StrokeCompiler.compile(typed.document()) == original.program)
 
-    let preview = PortraitPlanePreview.reference(original.program, physicalHeightMM: original.units.intendedPhysicalFieldMM?.height,
-      appearance: original.units.nominalPenWidthMM == nil ? .unknown : nil)
-    let size = CGSize(width: 200, height: 200)
-    let geometry = try #require(preview.geometry(in: size))
-    #expect(geometry.paths == [[CGPoint(x: 28, y: 172), CGPoint(x: 100, y: 37), CGPoint(x: 172, y: 172)],
+    let artwork = try ArtistArtwork(drawing: original)
+    let extent = original.program.fieldExtent
+    let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: extent.width, maxY: extent.height)
+    let transform = try #require(DrawingViewportTransform(source: field,
+      in: CGRect(x: 10, y: 10, width: 180, height: 180), verticalAxis: .up))
+    #expect(transform.project(artwork.geometry).lines.map(\.points) == [
+      [CGPoint(x: 28, y: 172), CGPoint(x: 100, y: 37), CGPoint(x: 172, y: 172)],
       [CGPoint(x: 136, y: 119.8), CGPoint(x: 64, y: 134.2)]])
-    let renderer = ImageRenderer(content: PortraitPlaneProgramPreview(preview: preview).frame(width: size.width, height: size.height))
-    #expect(renderer.cgImage?.width == 200)
+    #expect(try artwork.referencePNG() == PortraitDrawingPreview.png(original))
 
     let editor = try #require(browser.beginEdit())
     await editor.load()
@@ -137,14 +138,16 @@ struct StrokeAuthoringWorkflowTests {
     let drawing = try await StrokeAuthoring.compile(text: source, exactBytes: nil, id: ProgramID()).drawing
     let stroke = try #require(drawing.program.strokes.first)
     let size = CGSize(width: 800, height: 520)
-    let preview = PortraitPlanePreview.reference(drawing.program, physicalHeightMM: drawing.units.intendedPhysicalFieldMM?.height,
-      appearance: drawing.units.nominalPenWidthMM == nil ? .unknown : nil)
-    let geometry = try #require(preview.geometry(in: size))
-    let displayed = try #require(geometry.paths.first)
-    #expect(geometry.regionRect.width > 0 && geometry.regionRect.height > 0)
-    #expect(geometry.lineWidth.isFinite && geometry.lineWidth > 0)
+    let artwork = try ArtistArtwork(drawing: drawing)
+    let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: width, maxY: height)
+    let transform = try #require(DrawingViewportTransform(source: field,
+      in: CGRect(origin: .zero, size: size), verticalAxis: .up))
+    let line = try #require(transform.project(artwork.geometry).lines.first)
+    let displayed = line.points
+    #expect(transform.rect.width > 0 && transform.rect.height > 0)
+    #expect(line.paintWidth().isFinite && line.paintWidth() > 0)
     #expect(displayed.allSatisfy { $0.x.isFinite && $0.y.isFinite })
-    let editor = PortraitLineSelectionGeometry(program: drawing.program, size: size)
+    let editor = PortraitLineSelectionGeometry(artwork: artwork, size: size)
     let editable = try #require(editor.lines.first)
     #expect(editor.page.width.isFinite && editor.page.height.isFinite)
     #expect(editable.paintWidth().isFinite && editable.paintWidth() > 0 && editable.id == stroke.id)
@@ -512,7 +515,14 @@ struct StrokeAuthoringWorkflowTests {
     let browser = fixture.browser
     await browser.restore(fixture.route)
     let scratch = try #require(browser.beginStrokeAuthoring())
-    let source = "FIELD 1e8 1e8\nSTROKE" + String(repeating: " 1e7 1e7 2e7 2e7", count: 10_000) + "\n"
+    // Exercise the same exponent grammar and point count without
+    // retracing one segment thousands of times.
+    var source = "FIELD 1e8 1e8\n"
+    for row in 1...100 {
+      source += "STROKE"
+      for x in 1...200 { source += " \(x * 4)e5 \(row)e6" }
+      source += "\n"
+    }
     scratch.edit(source)
     await browser.saveStroke(scratch, route: fixture.navigation).value
     let retained = try #require(fixture.sketches.selected, Comment(rawValue: scratch.error ?? scratch.diagnostic?.localizedDescription ?? "Drawing selection is absent"))
@@ -520,7 +530,8 @@ struct StrokeAuthoringWorkflowTests {
     let url = fixture.root.appendingPathComponent("Compact.stroke")
     await browser.exportStroke(try #require(retained.reference), route: fixture.navigation, choose: { url })
     let bytes = try Data(contentsOf: url)
-    #expect(bytes == Data(("VERSION 1\n" + source).utf8))
+    #expect(bytes.starts(with: Data("VERSION 1\nFIELD 1e8 1e8\n".utf8)))
+    #expect(try originalBytes(retained) == Data(source.utf8))
     let style = try #require(retained.program.strokes.first?.style)
     let reparsed = try StrokeText.parse(bytes, id: retained.program.id, source: retained.program.source, style: style)
     #expect(try StrokeCompiler.compile(reparsed) == retained.program)
