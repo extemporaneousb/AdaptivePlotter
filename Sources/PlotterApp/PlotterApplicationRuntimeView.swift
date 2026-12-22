@@ -222,8 +222,9 @@ struct PlotterApplicationRuntimeView: View {
       HStack {
         Text("Pen & material").font(.headline)
         Spacer()
-        Button("Measurement setup", systemImage: "slider.horizontal.3") { materialSettingsPresented = true }
-          .labelStyle(.iconOnly)
+        Button("Setup…") { materialSettingsPresented = true }
+          .accessibilityLabel("Measurement setup")
+          .accessibilityIdentifier("drawing.material.setup")
           .popover(isPresented: $materialSettingsPresented) {
             VStack(alignment: .leading, spacing: 12) {
               Text("Material measurement").font(.headline)
@@ -232,16 +233,17 @@ struct PlotterApplicationRuntimeView: View {
                 Text("Drawing Border before/after").tag(true)
                 Text("Calibration marks").tag(false)
               }
-              StudioHelpButton("Measurement source", text: "Choose the existing images used to estimate deposited ink width. This does not select or change the drawing's source photo.")
+              Text("Select a pen, enter the stock, then use Measure Ink to inspect existing marks. Prefer a matched border pair. Calibration circles use a single image.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(16).frame(width: 320)
           }
       }
       DrawingMaterialControls(library: application.drawingMaterials,
         currentApplicability: application.currentMaterialApplicability,
-        measurementStatus: application.materialMeasurementStatus,
-        canMeasureExistingInk: application.currentMaterialApplicability != nil,
-        canApply: false,
-        measure: { await application.prepareMaterialInspection() }, apply: { _ in "Prepare drawing detail in Portrait Studio." },
+        referencePixelsPerUnit: application.tipCameraRegistration.flatMap {
+          try? DrawingCameraGeometry(cameraFromMachine: $0.cameraFromMachine).referencePixelsPerUnit
+        },
+        measure: { await application.prepareMaterialInspection() },
         verifyMedia: { await application.verifyMaterialMedia($0) })
       .onChange(of: application.drawingMaterials.activeKey) { _, _ in
         application.drawingMaterialSelectionDidChange()

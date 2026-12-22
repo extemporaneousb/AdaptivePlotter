@@ -29,16 +29,14 @@ struct DrawingDeviceProducerGateTests {
     }
     #expect(imported.drawing.program == flow.drawing.program)
 
-    let population = try await PopulationNativeFixture.selection(source: FlowAuthoringFixture.image(4), raster: flow.artifacts.raster,
-      paths: [[CGPoint(x: 0.1, y: 0.2), CGPoint(x: 0.8, y: 0.3)],
-        [CGPoint(x: 0.1, y: 0.4), CGPoint(x: 0.7, y: 0.46)]],
-      style: style, id: UUID(uuidString: "0F51038A-D3C3-4E96-9C91-7A11946D4377")!)
+    let fixed = try await StudioArtists.drawAll[0].draw(photo: FixedArtistFixture.crop(), style: style,
+      size: nil, attempt: UUID()).artifacts.program
     let procedural = try DrawingProgramCatalog.program(for: .circle, style: style)
     let sketch = try SwiftSketchConverter.program(raw: Self.syntheticCubicTensor(),
       fieldWidthMM: 100, fieldHeightMM: 100, nominalPenWidthMM: 0.4, sourceIdentifier: "synthetic-cubic-fixture",
       penProfileID: style.penProfileID)
     let inputs = [("Flow Edge", flow.drawing.program), ("Flow codec round trip", imported.drawing.program),
-      ("Population", population), ("Procedural circle", procedural), ("SwiftSketch converter", sketch)]
+      ("Fixed artist", fixed), ("Procedural circle", procedural), ("SwiftSketch converter", sketch)]
     let machine = Self.machine()
     let start = try MachinePosition(x: 0, y: 0)
     let bounds = try AxisAlignedBounds<MachineSpace>(minX: 0, minY: 0, maxX: 250, maxY: 250)

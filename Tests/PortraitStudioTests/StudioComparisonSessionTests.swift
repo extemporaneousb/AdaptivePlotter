@@ -19,7 +19,7 @@ struct StudioComparisonSessionTests {
     await authoring.open(forFraming: true)
     await authoring.addPhoto(data: FlowAuthoringFixture.image(3), title: "Comparison fixture")
     let photo = try #require(authoring.currentPhotoRef)
-    authoring.population.options = .init(cropToFace: false, removeBackground: false)
+    authoring.gallery.options = .init(cropToFace: false, removeBackground: false)
     let sketches = PortraitSketchCollection(library: library)
     let provider = DrawingToolsTransport()
     let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches, codexTransport: provider)
@@ -62,6 +62,14 @@ struct StudioComparisonSessionTests {
 
     let source = StudioComparisonSession.Source.drawing(ref)
     let session = StudioComparisonSession()
+    let crop = try #require(candidate.value.photo)
+    let local = try await StudioSavedComparisonTests().draft(20, crop: crop, size: candidate.value.requestedSize)
+    await session.prepare(in: library, source: .mixed(saved: ref, draft: local))
+    let mixed = try #require(session.display?.pair, Comment(rawValue: session.issue ?? "Missing mixed comparison"))
+    #expect(mixed.programs == [candidate.value.drawing.program, local.drawing.program])
+    #expect(mixed.referencePNG == crop.png)
+    #expect(try await library.drawings().entries.map(\.reference) == [ref])
+    session.dismiss()
     await session.prepare(in: library, source: source, flowFirst: false)
     let pair = try #require(session.display?.pair, Comment(rawValue: session.issue ?? "Missing pair"))
     #expect(pair.presentation.candidates[0].source == .saved(ref))
@@ -88,9 +96,8 @@ struct StudioComparisonSessionTests {
     let rejected = try #require(history.effective.first)
     #expect(history.events == [rejected] && rejected.vote == .neither && rejected.winner == nil)
     #expect(history.eligible.isEmpty && history.reasons[rejected.id] == .notPreference)
-    #expect(history.seenPairs.isEmpty)
     var previous = rejected
-    for vote in [PopulationVote.skip, .preferFirst, .neither, .clear] {
+    for vote in [StudioVote.skip, .preferFirst, .neither, .clear] {
       await session.prepare(in: cold, source: source, flowFirst: true)
       #expect(session.display?.pair.images == pair.images)
       #expect(session.previous == previous)
@@ -108,9 +115,45 @@ struct StudioComparisonSessionTests {
     await cold.closeLibrary()
   }
 
+  @Test("Reversing drafts preserves the selected artist through clearing and recasting a vote")
+  func reversedChoices() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let (crop, drafts) = try await StudioSavedComparisonTests().sample(library)
+    let session = StudioComparisonSession()
+    await session.prepare(in: library, source: .drafts(drafts))
+    try await answer(.preferFirst, session: session, library: library)
+    await session.prepare(in: library, source: .drafts(Array(drafts.reversed())))
+    #expect(session.previousVote == .preferSecond)
+    try await answer(.clear, session: session, library: library)
+    await session.prepare(in: library, source: .drafts(drafts))
+    #expect(session.previousVote == nil)
+    try await answer(.tie, session: session, library: library)
+    session.dismiss()
+    let history = try await StudioDecisionStore(library: library).history(for: crop.frozen.photo.reference)
+    #expect(history.ballots.map(\.vote) == [.tie])
+    #expect(history.events.map(\.vote) == [.preferFirst, .clear, .tie])
+    #expect(try await library.drawings().entries.isEmpty)
+    let a = try await StudioArtistProof.retain(drafts[0], in: library, title: "A", intent: .init())
+    await session.prepare(in: library, source: .mixed(saved: a, draft: drafts[1]))
+    #expect(session.previousVote == .tie)
+    try await answer(.preferFirst, session: session, library: library)
+    let b = try await StudioArtistProof.retain(drafts[1], in: library, title: "B", intent: .init())
+    await session.prepare(in: library, source: .drawings([b, a]))
+    #expect(session.display?.pair.programs == [drafts[1].drawing.program, drafts[0].drawing.program])
+    #expect(session.previousVote == .preferSecond)
+    try await answer(.preferFirst, session: session, library: library)
+    let revised = try await StudioDecisionStore(library: library).history(for: crop.frozen.photo.reference, verifying: true)
+    #expect(revised.ballots.map(\.vote) == [.preferFirst])
+    #expect(revised.eligible.map(\.winner) == [b.revision])
+    session.dismiss()
+    await library.closeLibrary()
+  }
+
   /// Exercise the session's canvas callback. StudioComparisonWindowTests
   /// separately covers the native window paint that issues this callback.
-  private func answer(_ vote: PopulationVote, session: StudioComparisonSession, library: DrawingLibrary) async throws {
+  private func answer(_ vote: StudioVote, session: StudioComparisonSession, library: DrawingLibrary) async throws {
     let id = try #require(session.display?.pair.presentation.id)
     session.painted(id)
     let deadline = ContinuousClock.now.advanced(by: .seconds(10))

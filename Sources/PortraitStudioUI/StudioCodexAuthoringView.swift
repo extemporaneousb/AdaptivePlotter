@@ -117,7 +117,16 @@ struct StudioCodexAuthoringView: View {
       Toggle("Use target from Prepare (\(observation.evidenceLabel))", isOn: Binding(get: { draft.useTarget }, set: {
         draft.useTarget = $0; draft.approval = false
       })).accessibilityIdentifier("drawing.codex.target")
+        .disabled(!draft.proportionalTarget)
       Text("\(basis) · \(physical)").font(.caption).foregroundStyle(.secondary)
+      if !draft.proportionalTarget {
+        Text("Camera correction changes the controller lengths. Use a uniform height to keep the crop proportions.")
+          .font(.caption).foregroundStyle(.secondary)
+        Button("Use placement height") {
+          draft.useTarget = false
+          draft.requestedHeight = String(field.height * observation.placement.uniformScale)
+        }
+      }
     }
   }
 

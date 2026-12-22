@@ -18,7 +18,6 @@ package final class PortraitAuthoringModel {
   @ObservationIgnored private let owner: DrawingLibrary
   @ObservationIgnored private let ownsLibrary: Bool
   package private(set) var photoStore: StudioPhotoStore?
-  package private(set) var populationStore: StudioPopulationStore?
   package var drawingLibrary: DrawingLibrary? { closed ? nil : owner }
   package internal(set) var loadedPhoto: StudioPhoto?
   package internal(set) var currentPhotoRef: PhotoRef?
@@ -38,16 +37,11 @@ package final class PortraitAuthoringModel {
   @ObservationIgnored package var publicationDidPublish: (@MainActor (PhotoRef?) -> Void)?
   @ObservationIgnored package var publicationBarrier: (@MainActor (StudioPhotoBoundary) async -> Void)?
   package var generationIntentRevision: UInt64 { generationRevision }
-  var generationActive = false
-  var earlierGenerations: DrawingLibraryRecordCursor?
-  var generationIndexRequired = false
-  var loadingGenerations = false
   package internal(set) var regionPreviewPending = false
   @ObservationIgnored let renderer: PortraitAuthoringRenderer
-  package let population: PopulationWorkspace
+  package let gallery = StudioGallery()
   package let corpusCaptureStatus = PortraitCorpusCaptureStatus()
-  nonisolated static let defaultStrokeStyle = try! StrokeStyle(nominalLineWidth: 0.4,
-    penProfileID: PopulationIndex.referenceProfile)
+  nonisolated static let defaultStrokeStyle = StudioArtists.referenceStyle
   package private(set) var strokeStyle: StrokeStyle
   package private(set) var nominalPenWidthMM: Double?
 
@@ -55,7 +49,6 @@ package final class PortraitAuthoringModel {
     strokeStyle: StrokeStyle? = nil, nominalPenWidthMM: Double? = nil) {
     let renderer = PortraitAuthoringRenderer()
     self.renderer = renderer
-    population = PopulationWorkspace(worker: renderer)
     self.directory = library?.directoryURL ?? directory
     owner = library ?? DrawingLibrary(directoryURL: directory)
     ownsLibrary = library == nil
@@ -70,7 +63,7 @@ package final class PortraitAuthoringModel {
   private var closed = false
   var closing = false
   package var acceptsChanges: Bool { !closed && !closing }
-  package var canNavigatePhotos: Bool { acceptsChanges && !needsRecovery && (!isBusy || generationActive) }
+  package var canNavigatePhotos: Bool { acceptsChanges && !needsRecovery && !isBusy }
   package var autosaveStatus: String {
     if needsRecovery { return error ?? "Recover the pending Library write." }
     if let error { return error }
@@ -89,11 +82,9 @@ package final class PortraitAuthoringModel {
       let identity = try await self.owner.recordRevision().identity
       guard self.acceptsChanges else { return }
       self.photoStore = StudioPhotoStore(library: self.owner)
-      self.populationStore = StudioPopulationStore(library: self.owner)
       do { try await self.restoreBookmark(identity: identity) }
       catch {
         self.photoStore = nil
-        self.populationStore = nil
         throw error
       }
     }
@@ -112,38 +103,30 @@ package final class PortraitAuthoringModel {
       let saved = try await photoStore.load(photo)
       guard self.currentPhotoRef == photo, navigation == self.photoSelectionRevision else { return }
       self.loadedPhoto = saved
-      if request == self.generationRevision { self.regionPreviewPending = false; self.population.setup(saved.options ?? options) }
+      if request == self.generationRevision { self.regionPreviewPending = false; self.gallery.setup(saved.options ?? options) }
     }
   }
 
   package func updateStrokeStyle(_ style: StrokeStyle, nominalPenWidthMM: Double? = nil) {
     guard acceptsChanges else { return }
-    if strokeStyle != style {
-      if population.ranking != nil { population.working?.cancel() }
-      population.invalidateRanking("Stroke appearance changed.")
-    }
+    if strokeStyle != style || self.nominalPenWidthMM != nominalPenWidthMM { gallery.discard() }
     strokeStyle = style
     self.nominalPenWidthMM = nominalPenWidthMM
   }
   func invalidateGeneration(includingAcquisition: Bool = true) {
     if includingAcquisition { navigationRevision &+= 1; invalidatePhotoAcquisition() }
-    if population.fitting != nil { population.endRanking("Fit cancelled.") }
-    if population.working != nil { population.invalidateRanking("Birth cancelled.") }
-    population.working?.cancel()
     generationRevision &+= 1
-    generationActive = false
   }
   package func cancel() {
     invalidateGeneration()
-    population.invalidateRanking("Ranking cancelled.")
+    gallery.cancel()
   }
-  package func closeMutationAdmission() { closing = true; population.stopClock() }
+  package func closeMutationAdmission() { closing = true; gallery.cancel() }
   package func prepareForShutdown() async -> Bool {
     if closed { return true }
     closeMutationAdmission()
     cancel()
-    await population.stopSwiftSketch()
-    for fit in population.rankingJobs.values { _ = await fit.result }
+    await gallery.drain()
     await work?.value
     if hasPendingWrites { closing = false; return false }
     return true
@@ -154,7 +137,6 @@ package final class PortraitAuthoringModel {
     blocked.removeAll()
     closed = true
     photoStore = nil
-    populationStore = nil
     return true
   }
 
@@ -223,8 +205,7 @@ package final class PortraitAuthoringModel {
     catch {
       let uncertain: Bool
       switch error {
-      case is StudioDecisionError, is StudioPhotoError, is StudioFlowArchive.BeforeAdmission,
-           StudioPopulationHistoryError.requiresRegeneration:
+      case is StudioDecisionError, is StudioPhotoError, is StudioFlowArchive.BeforeAdmission:
         uncertain = false
       default: uncertain = intent.kind != .read || Self.isOwnershipFailure(error)
       }

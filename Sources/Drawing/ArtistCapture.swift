@@ -4,7 +4,7 @@ import PlotterModel
 /// An optional request-owned sink for private capture. The host and artists
 /// deliver values inline. Capture is excluded from compilation and replay keys.
 public struct ArtistCapture: Sendable {
-  public enum Use: Sendable { case executed, compilerReplay, workerReplay, workerJoin, retainedMarkBankReuse }
+  public enum Use: Sendable { case executed, compilerReplay, workerReplay, workerJoin }
   public enum Artifact: Hashable, Sendable {
     case rawOutput, preparedInput, analysis, workerInput, workerPreview, workerProvenance, workerResponse, modelReceipt, targetObservation
   }
@@ -14,7 +14,6 @@ public struct ArtistCapture: Sendable {
     case candidate(StrokeDocument)
     case evaluated(ArtistResult, use: Use)
     case feedback(ArtistResult)
-    case prepared(StrokeDocument)
     case failed(ArtistInvocationFailure)
     case cancelled
     case reused(Use)

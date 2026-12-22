@@ -1838,28 +1838,23 @@ native tick marks or planning every pointer movement.
 
 ### Independent Portrait Studio and immutable exchange
 
-Portrait Studio owns photo browsing and population authoring. Its destinations
+Portrait Studio owns photo browsing and artwork authoring. Its destinations
 are **Photo Booth**, **Photos** and **Drawing**. **Send to Plotter** appears
-for a selected saved drawing. Imported and captured photos share the same framing and population
-workflow. Selecting an original in Drawing exposes crop controls, previous crops
-and background selection directly. A single pool of ordered, source-derived
-paths supports population artists, controlled comparisons and descendants.
-Existing drawings and judgments retain their original evidence. The sidebar
-counts saved Drawing revisions under the exact photo. Day disclosure is
-independent of photo selection. **History** lists resumable sessions.
-The default action explores varied styles on the selected crop. **Explore Artists**
-previews up to five distinct examples for a registered artist without writing
-history. A requested SwiftSketch preview remains bound to its original photo,
-crop and stroke width across artist, panel and destination changes. Only an
-explicit return can restore that crop. Quitting cancels the pending preview.
-**Use drawing** publishes the displayed panel to history and keeps the
-chosen card selected. Its focused variations retain the artist across reopening.
-**More like this**
-uses only the chosen drawing as the parent and structural baseline for a new
-set. Opening the crop and returning restores the selection and prior settings.
-Choosing a card, exploring and requesting variations create no votes or saved Drawings.
-Only an explicit member save does so. The Flow archive offers individual
-recovery of older candidates through the shared Drawing editor.
+for a selected saved drawing. Imported and captured photos share a workflow.
+Selecting an original in Drawing exposes crop controls, previous crops and
+background selection directly. The sidebar counts only saved Drawing
+revisions for that photo. Day disclosure is independent of photo selection.
+
+**Explore Artists** runs one chosen local artist or **Draw All** on one
+prepared crop. Review defaults to 200 mm high at the crop aspect ratio. Each
+fixed artist submits its own drawing to the same compiler and review checks.
+A refusal is visible on its card. SwiftSketch requires a separate local
+request. The active batch stays bound to its photo, crop, size and style
+across navigation. **Return to gallery** restores that context. Starting a
+new batch requires **Replace** if unsaved drawings would be lost. Closing
+the window ends the batch. **Save** retains the selected drawing and its
+exact dependencies. **View saved** opens that revision. The Flow archive
+offers explicit recovery of individual historical candidates.
 
 Studio accepts Codex instructions on a blank field, a verified current crop or
 a retained variant. Prompt Agent offers models that accept both text and
@@ -1887,14 +1882,13 @@ Studio's effective authoring style. Use Drawing Exchange for the complete
 revision, including its precise identities, ancestry and source. Device
 preparation and explicit Draw use the existing owners.
 
-The Studio Library owns source bytes, prepared inputs, saved Drawings,
-population history and ordinary decisions. A generation commits its source,
-crop, bank, seed, membership, ancestry and selection policy before display.
-A learned birth also pins its training task. The isolated study accounts
-for each attempted proposal.
-Saving a member retains its exact Drawing, dependencies and save event.
-The Library admits a single writer and reconciles uncertain publication before
-retry. A broken archive cannot prevent work on an unrelated photo.
+The Studio Library owns source bytes, prepared inputs, saved Drawings and
+ordinary decisions. It admits a single writer and reconciles uncertain
+publication before retry. A broken archive cannot prevent work on an
+unrelated photo. Each proposed local edit must pass review before it can
+replace the draft. Rejections preserve the last accepted geometry and undo
+history. The editor preserves the field and stroke identities for surviving
+strokes. **Done** retains a changed draft as a child of the opening revision.
 
 Camera acquisition starts only from an explicit live-preview or capture action and
 a deliberately selected Studio device. Repeated live captures share the owned
@@ -1902,7 +1896,7 @@ session; leaving live Photo Booth cancels capture, clears illumination and relea
 that session. An original's manual region uses normalized oriented top-left
 coordinates, supersedes automatic face crop, and creates a new prepared input while
 preserving the original Photo and historical drawings. Dragging is draft-only;
-generation freezes the crop. A later crop change cannot relabel an earlier panel.
+drawing freezes the crop. A later crop change cannot relabel earlier work.
 
 Camera sources retain exact capture identity/time, frame timestamp, measured extent
 and selection provenance; retrying the same identity cannot duplicate a source.
@@ -1910,30 +1904,28 @@ Only the actual acquisition session supplies initial session grouping, never
 inferred subject identity. Required training assets are retained within the library.
 
 Photos are the navigation unit. Manual crop and metadata changes preserve
-the original bytes and prior decisions. Browsing, saving, generating and
-receiving a result supply no preference labels. A/B requires two painted
-drawings in the same verified context. A correction supersedes the effective
-answer, Clear retracts it and Skip leaves prior answers intact. Private
-retention is optional. Erasing it cannot rewrite ordinary decisions.
+the original bytes and prior decisions. Browsing, drawing, saving, editing
+and receiving a result supply no preference labels. A comparison accepts
+two qualified drafts or retained revisions, including a mixed pair. Both
+need the exact prepared crop, review conditions and verified attempts.
+Voting requires the two drawings and the reference to have been painted.
+Identical appearances allow inspection only. The single question asks
+which drawing the human prefers for this crop. A tie and rejection of
+both are distinct. A correction supersedes the effective answer, Clear
+retracts it and Skip leaves prior answers intact.
 
-**Remove** and **Restore** govern the live roster. Every birth must satisfy the same
-geometry and diversity checks. Unscored and fixed ranking remain available.
-A local fit requires an explicit request, replayable operator decisions and a
-matching crop. It can affect future births only. Changing or invalid evidence
-blocks reuse. A failed fit leaves the fixed control available. The separate
-study cannot turn its result into a Studio default. No comparison, inference
-or simulation proves artistic quality or safe physical execution.
+**History** lists effective choices for this photo. Draft ballots retain
+identities and commitments to the displayed work. They never publish
+unsaved drawings. Private retention is optional and erasing it cannot
+rewrite ordinary decisions. Earlier responses retain their original
+questions. No answer changes an artist’s behavior or trains a model.
 
-A new population uses one opaque pen and a single field-space width.
-Only compiled Stroke geometry may supply population artwork or scores.
-Gallery, comparison and saved population previews share a reference renderer.
-A fresh save must match the reviewed program. Historical unverified pools
-remain available for inspection and reframing. Only admitted members display
-ink. Existing Drawing links remain available even if the retained study fails
-current geometry or ancestry checks. Continuing the study requires a separate generation
-from the saved crop. The ordinary drawing preflight applies the same machine
-and material policy to artwork from every producer. Nominal paper-space pen
-width remains optional.
+Studio previews use compiled Stroke geometry, one pen and the same review
+policy for gallery cards, comparisons and saved artwork. A fresh save must
+match the reviewed program. Nominal physical width remains optional.
+AdaptivePlotter independently checks the placed paths, material and device
+schedule before execution. A screen preview or preference supplies no
+physical evidence.
 
 Flow archive recovery is explicit and read-only at the source. Inspect one
 candidate in its original session, resolve its verified materials and effective
@@ -1947,7 +1939,7 @@ for the operator procedure.
 Portrait Studio owns the authoring catalog at
 `~/Library/Application Support/PortraitStudio/DrawingLibrary/`. One absolute
 `--library` argument selects another catalog. Capture starts on explicit request.
-Shutdown joins capture, generation, fitting and admitted writes. A Photo's original
+Shutdown joins capture, drawing work and admitted writes. A Photo's original
 bytes and capture facts remain immutable. A title, group or training exclusion is
 a separate catalog annotation. A photo can be browsed before it has any drawings.
 
@@ -1995,7 +1987,7 @@ work and lower-owner joins finish; canceling quit restores ordinary presentation
 ### Preparing a Studio drawing on the plotter
 
 Studio sends an exact, immutable Drawing revision to AdaptivePlotter. Source
-selection, authoring, pruning, ranking and artist fitting belong to Studio.
+selection, authoring, manual editing and preference review belong to Studio.
 AdaptivePlotter owns the received reference, placement, pen/material and paper
 setup, Draw, Stop and physical result review. During a run or retained terminal
 review it presents the sealed run plan. Later edits and model activation leave
@@ -2046,9 +2038,9 @@ at This Size** combines the existing bounded material feasibility check with
 live device diagnostics for the current plan. Schedule counts and device refusals
 are available even without a selected material profile. Width labels distinguish unknown, nominal,
 applicable material evidence and substituted material. An inapplicable width
-measurement falls back to the selected material's nominal width. A catalog
-Drawing with no width declaration or selected material uses the unknown-width
-hairline throughout preparation, execution preview and review. An exact
+measurement falls back to the selected material's nominal width. A Drawing with
+no declared pen width or selected material uses its reference stroke width
+for clearance and preview. Its actual ink width remains unknown. An exact
 Drawing's declared width remains available while Start validates, including
 when its program comes from Stroke authoring.
 

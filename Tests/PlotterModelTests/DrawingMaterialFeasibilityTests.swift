@@ -187,11 +187,12 @@ struct DrawingMaterialFeasibilityTests {
         let a = try transform.applying(to: stroke.path.points[0])
         let b = try transform.applying(to: stroke.path.points[1])
         return DrawingMaterialPathSegment(DrawingMaterialSegment(CGPoint(x: a.x, y: a.y),
-          CGPoint(x: b.x, y: b.y)), strokeIndex: id, ordinal: 0)
+          CGPoint(x: b.x, y: b.y)), strokeIndex: id, ordinal: 0, openStart: true, openEnd: true)
       }
       let spacing = DrawingMaterialGeometryPolicy.minimumCenterlineSpacing(width: width)
       let expected = segments.indices.reduce(into: 0) { count, i in
-        for j in segments.indices.dropFirst(i + 1) where segments[i].crowding(with: segments[j], spacing: spacing) != nil {
+        for j in segments.indices.dropFirst(i + 1)
+          where segments[i].crowding(with: segments[j], spacing: spacing, capDiameter: width) != nil {
           count += 1
         }
       }
@@ -234,12 +235,54 @@ struct DrawingMaterialFeasibilityTests {
     }
   }
 
-  @Test("near-parallel policy requires longitudinal overlap and distinguishes endpoint continuation")
+  @Test("Round caps protect positive gaps across pen lifts in both diagnostics and admission")
   func finiteSegmentGaps() throws {
-    let drawing = try program([[(1, 1), (11, 1)], [(11.1, 1), (21, 1)]])
-    let report = try DrawingMaterialFeasibility.assess(program: drawing, placement: placement(), profile: profile(width: 1))
-    #expect(report.closeSegmentPairCount == 0)
-    #expect(report.limitations.contains { $0.contains("Other topology") })
+    let material = try profile(width: 0.4)
+    let a = [(10.0, 10.0), (20.0, 10.0)]
+    let cases: [([(Double, Double)], Bool)] = [
+      ([(20.1, 10), (30.1, 10)], true),         // collinear
+      ([(20.1, 10.1), (30.1, 10.1)], true),   // offset, no longitudinal overlap
+      ([(20.1, 10.1), (20.1, 20)], true),     // angled
+      ([(20, 10), (20, 20)], false),           // shared endpoint
+      ([(19.9, 10), (19.9, 20)], false),       // T joint
+      ([(19.9, 9.9), (19.9, 20)], false),      // true crossing
+      ([(20.32, 10.24), (20.32, 20)], false)  // exactly one diameter
+    ]
+    for (b, crowded) in cases {
+      for first in [a, Array(a.reversed())] {
+        for second in [b, Array(b.reversed())] {
+          for paths in [[first, second], [second, first]] {
+            let drawing = try program(paths)
+            for placed in [try placement(), try placement(rotation: 0.73, x: 15, y: -43)] {
+              let report = try DrawingMaterialFeasibility.assess(program: drawing, placement: placed, profile: material)
+              #expect(report.analysisIsComplete)
+              #expect(report.closeSegmentPairCount == (crowded ? 1 : 0))
+            }
+            do {
+              try DrawingMaterialFeasibility.admit(strokes: 2, span: 100, width: 0.4, length: 0.4, spacing: 0.6) { i in
+                paths[i].map { CGPoint(x: $0.0, y: $0.1) }
+              }
+              #expect(!crowded)
+            } catch DrawingMaterialFeasibility.Refusal.crowded {
+              #expect(crowded)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  @Test("Subdivision vertices and closed contours do not acquire open end caps")
+  func capTopology() throws {
+    let material = try profile(width: 0.4)
+    for path: [(Double, Double)] in [
+      [(10, 10), (20, 10), (30, 10)],
+      [(20, 10), (10, 10), (10, 1), (20, 1), (20, 10)]
+    ] {
+      let drawing = try program([path, [(20.1, 10.1), (24, 14)]])
+      let report = try DrawingMaterialFeasibility.assess(program: drawing, placement: placement(), profile: material)
+      #expect(report.closeSegmentPairCount == 0)
+    }
   }
 
   @Test("work budgets report incomplete counts and exact boundaries report complete")

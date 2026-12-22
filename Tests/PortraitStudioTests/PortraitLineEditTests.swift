@@ -164,7 +164,7 @@ struct PortraitLineEditTests {
     await library.closeLibrary()
   }
 
-  @Test("A rejected pen path clears the canvas, overlay and Save until an admitted revision returns")
+  @Test("A refused pen path cannot replace the last checked artwork or enter the undo stack")
   func rejectedDraft() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -176,18 +176,16 @@ struct PortraitLineEditTests {
     canvas.model = model
     #expect(canvas.program == base.program && model.canSave)
     model.addStroke(points: try [.init(x: 10, y: 10), .init(x: 10.1, y: 10)])
-    #expect(model.reviewIssue != nil && model.canUndo && !model.canSave)
-    #expect(canvas.program == nil && model.sourceArtwork == nil)
-    #expect(await model.save() == false)
-    model.showsOriginal = true
-    #expect(canvas.program == base.program && !model.canSave)
-    model.returnToEditing()
-    #expect(canvas.program == nil)
+    #expect(model.error?.contains("Edit rejected") == true)
+    #expect(!model.hasUnsavedChanges && !model.canUndo && !model.canRedo)
+    #expect(canvas.program == base.program && model.sourceArtwork?.artwork.program == base.program)
+    model.remove([base.program.strokes[0].id])
     model.undo()
-    #expect(canvas.program == base.program && model.canSave)
+    #expect(model.canRedo && model.error == nil)
+    model.addStroke(points: try [.init(x: 10, y: 10), .init(x: 10.1, y: 10)])
+    #expect(model.canRedo && canvas.program == base.program)
     model.redo()
-    #expect(canvas.program == nil && !model.canSave)
-    model.undo()
+    #expect(model.removed == [base.program.strokes[0].id])
     #expect(try await library.drawings().entries.isEmpty)
     await library.closeLibrary()
   }
@@ -209,8 +207,8 @@ struct PortraitLineEditTests {
     #expect(editor.reviewIssue != nil && editor.canvasArtwork?.program == visible)
     #expect(editor.sourceArtwork?.artwork.program == visible)
     editor.restore([hidden.id])
-    #expect(editor.canvasArtwork == nil && editor.sourceArtwork == nil && !editor.canSave)
-    editor.undo()
+    #expect(editor.error?.contains("Edit rejected") == true)
+    #expect(editor.canvasArtwork?.program == visible && editor.canSave)
     let corrected = try #require(editor.displayProgram)
     #expect(corrected.strokes == visible.strokes)
     #expect(await editor.save())

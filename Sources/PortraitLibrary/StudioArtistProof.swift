@@ -56,6 +56,34 @@ package struct StudioArtistProof: Codable, Sendable {
       drawings: [reference], photos: [context.photo], inputs: [input])
   }
 
+  /// Use the same receipt and sample policy for an in-memory comparison and
+  /// an explicit save. Only the save writes an invocation row to the Library.
+  private static func invocation(_ draft: StudioArtistDraft<ArtistArtwork>) throws -> Self? {
+    let drawing = draft.drawing
+    let request = draft.provenance
+    guard draft.artifacts.program == drawing.program, drawing.reference == nil,
+      try StudioArtists.artistReceipt(request, program: drawing.program) == drawing.producer else { throw invalid }
+    guard let frozen = draft.pendingInput, case .sample(let attempt) = request.attempt,
+      request.budget == StudioComparisonContext.limits, request.target == nil else { return nil }
+    let context = try StudioComparisonContext(input: frozen, field: drawing.program.fieldExtent,
+      style: drawing.program.strokes[0].style, requestedSize: request.requestedSize)
+    return Self(attempt: attempt, context: context, input: frozen.reference, receipt: drawing.producer.record,
+      program: ExchangeDigest(drawing.programDigest))
+  }
+
+  static func resolve(in library: DrawingLibrary, draft: StudioArtistDraft<ArtistArtwork>) async throws -> Verified {
+    guard let proof = try invocation(draft), let frozen = draft.pendingInput,
+      case let .image(digest, geometry, .present(reference)) = draft.provenance.input,
+      reference == proof.input, draft.drawing.input == .present(reference) else { throw invalid }
+    let original = try await library.photo(proof.context.photo)
+    guard original.reference == frozen.photo.reference, original.record.original.object == digest else { throw invalid }
+    let crop = try await StudioPreparedPhoto.verify(frozen, photo: original.reference)
+    guard crop.input.geometry == geometry, crop.field == proof.context.field, .hash(crop.png) == proof.context.reference
+    else { throw invalid }
+    return .init(drawing: draft.drawing, attempt: proof.attempt, guideKind: nil, context: proof.context,
+      input: frozen, raster: crop.raster, png: crop.png)
+  }
+
   /// Save is explicit. Only a matched photo trial earns a comparison record.
   /// The record and Drawing are published in one existing Library transaction.
   package static func retain(_ draft: StudioArtistDraft<ArtistArtwork>, in library: isolated DrawingLibrary,
@@ -63,18 +91,8 @@ package struct StudioArtistProof: Codable, Sendable {
     try Task.checkCancellation()
     try library.open()
     let drawing = draft.drawing
-    let request = draft.provenance
-    guard draft.artifacts.program == drawing.program,
-      try StudioArtists.artistReceipt(request, program: drawing.program) == drawing.producer else { throw invalid }
+    let proof = try invocation(draft)
     let closure = draft.pendingInput.map { DrawingLibraryRetainedClosure(input: $0) } ?? .empty
-    var proof: Self?
-    if let frozen = draft.pendingInput, case .sample(let attempt) = request.attempt,
-      request.budget == StudioComparisonContext.limits, request.target == nil {
-      let context = try StudioComparisonContext(input: frozen, field: drawing.program.fieldExtent,
-        style: drawing.program.strokes[0].style, requestedSize: request.requestedSize)
-      proof = Self(attempt: attempt, context: context, input: frozen.reference, receipt: drawing.producer.record,
-        program: ExchangeDigest(drawing.programDigest))
-    }
     let prepared = try library.prepareRetention(drawing, title: title, reason: "artist",
       closure: closure, intent: intent)
     var records = [DrawingLibraryRecord]()

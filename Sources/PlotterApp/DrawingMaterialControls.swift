@@ -3,19 +3,16 @@ import PlotterModel
 import PlotterRuntime
 import SwiftUI
 
-/// Select the pen here; measuring it and adapting artwork remain explicit actions.
+/// Optional calibration uses existing images and leaves the artwork unchanged.
 struct DrawingMaterialControls: View {
   let library: DrawingMaterialLibrary
   let currentApplicability: DrawingMaterialApplicability?
-  let measurementStatus: String?
-  var canMeasureExistingInk = true
-  var canApply = true
+  let referencePixelsPerUnit: Double?
   let measure: () async -> String?
-  let apply: (DrawingMaterialProfileRevision) async -> String?
   var verifyMedia: (DrawingMaterialRecord) async -> String? = { _ in nil }
   @State private var mediaStatus: String?
   @State private var materialName = ""
-  @State private var nominalWidthMM = 0.8
+  @State private var nominalWidthMM = DrawingMaterialGeometryPolicy.referencePenWidthMM
   @State private var actionStatus: String?
   @State private var actionInProgress = false
   @State private var managesMaterials = false
@@ -36,24 +33,26 @@ struct DrawingMaterialControls: View {
           .popover(isPresented: $managesMaterials) { management }
       }
       if let record = library.activeRecord {
+        let selection = Self.selectedWidth(for: record, current: currentApplicability)
         HStack {
-          Text("\(record.profile.conservativeWidthMM, specifier: "%.2f") mm")
-            .monospacedDigit()
-          Text(qualification(record.profile.qualification)).foregroundStyle(.secondary)
+          Text("\(selection.width, specifier: "%.2f") mm").monospacedDigit()
+          Text(qualification(selection.source)).foregroundStyle(.secondary)
           Spacer()
-          StudioHelpButton("Marker thickness", text: details(record))
+          StudioHelpButton("Marker thickness", text: details(record, selection: selection))
         }.font(.caption)
-        PortraitAdaptiveRow {
+        HStack {
           Button("Measure Ink") { perform { await measure() } }
-            .disabled(actionInProgress || !canMeasureExistingInk)
+            .disabled(actionInProgress || currentApplicability == nil)
             .accessibilityIdentifier("drawing.material.measure")
-          Button("Adapt Detail") {
-            let profile = record.profile
-            perform { await apply(profile) }
-          }
-          .disabled(actionInProgress || !canApply)
-          .accessibilityIdentifier("drawing.material.apply")
-          StudioHelpButton("Pen and drawing", text: "Measure Ink estimates deposited width from existing images after inspection. Adapt Detail creates a new portrait drawing with spacing suited to that width at its current size. It changes the artwork, not the learned calibration.")
+          StudioHelpButton("Measure Ink", text: "Enter the paper stock and choose existing images in Setup. Confirm visible marks to estimate deposited width without moving the pen or changing artwork.")
+        }
+        if currentApplicability == nil {
+          Text("Measurement needs current pen-tip calibration and paper stock in Setup.")
+            .font(.caption).foregroundStyle(.secondary)
+        } else if let warning = Self.resolutionWarning(nominalWidthMM: record.profile.nominalWidthMM,
+          referencePixelsPerUnit: referencePixelsPerUnit) {
+          Text(warning).font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
       }
       if actionInProgress { ProgressView().controlSize(.small) }
@@ -112,15 +111,34 @@ struct DrawingMaterialControls: View {
     Task { actionStatus = await operation(); actionInProgress = false }
   }
 
-  private func details(_ record: DrawingMaterialRecord) -> String {
-    var values = ["\(record.profile.name), revision \(record.profile.revision)."]
+  static func selectedWidth(for record: DrawingMaterialRecord, current: DrawingMaterialApplicability?)
+    -> DrawingMaterialGeometryPolicy.WidthSelection {
+    DrawingMaterialGeometryPolicy.selectWidth(profile: record.profile,
+      measurementIsApplicable: current != nil && current == record.applicability)
+  }
+
+  static func resolutionWarning(nominalWidthMM: Double, referencePixelsPerUnit: Double?) -> String? {
+    guard let referencePixelsPerUnit else { return nil }
+    let pixels = nominalWidthMM * referencePixelsPerUnit
+    let minimum = DrawingMaterialMeasurementPolicy.minimumBandPixels
+    guard pixels < Double(minimum) else { return nil }
+    return String(format: "Nominal line ≈ %.2f px. Width estimates need an observed band of at least %d px.",
+      pixels, minimum)
+  }
+
+  private func details(_ record: DrawingMaterialRecord, selection: DrawingMaterialGeometryPolicy.WidthSelection) -> String {
+    var values = ["\(record.profile.name), revision \(record.profile.revision).",
+      String(format: "Minimum stroke length %.2f mm. Parallel center spacing %.2f mm.",
+        DrawingMaterialGeometryPolicy.minimumUsefulLength(width: selection.width),
+        DrawingMaterialGeometryPolicy.minimumCenterlineSpacing(width: selection.width))]
+
     if let bound = record.applicability {
       values.append(bound == currentApplicability
         ? "Measurement settings match the current calibration, paper and actuation."
         : "Measurement applicability has expired or is unavailable for the current setup.")
-    } else { values.append("Nominal settings; deposited behavior has not been measured.") }
+    } else { values.append("Nominal settings. Actual marks have yet to be measured.") }
     if let distribution = record.profile.depositedWidth {
-      values.append(String(format: "Deposited width %.2f–%.2f mm; uncertainty ±%.2f mm; %d samples.",
+      values.append(String(format: "Recorded width %.2f–%.2f mm with uncertainty ±%.2f mm over %d samples.",
         distribution.lowerBoundMM, distribution.upperBoundMM, distribution.uncertaintyMM, distribution.sampleCount))
       values += distribution.directional.map {
         String(format: "%.0f°: %.2f ±%.2f mm (%d samples).", $0.directionRadians * 180 / .pi,
@@ -128,17 +146,17 @@ struct DrawingMaterialControls: View {
       }
     }
     values += record.measurement?.limitations ?? []
-    values += [measurementStatus, mediaStatus].compactMap { $0 }
+    if let mediaStatus { values.append(mediaStatus) }
     return values.joined(separator: "\n\n")
   }
 
-  private func qualification(_ value: MaterialWidthQualification) -> String {
+  private func qualification(_ value: DrawingMaterialGeometryPolicy.WidthSelection.Source) -> String {
     switch value {
-    case .nominal: "estimated"
+    case .nominal: "nominal"
+    case .nominalFallback: "nominal fallback"
     case .controllerCoordinateEstimate: "camera estimate"
     case .independentlyMeasured: "measured"
-    case .bounded: "bounded estimate"
-    case .unavailable: "unavailable"
+    case .recordedBound: "recorded bound"
     }
   }
 }

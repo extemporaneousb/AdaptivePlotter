@@ -40,7 +40,6 @@ extension PortraitAuthoringModel {
   }
   package func invalidatePhotoAcquisition() {
     acquisitionRevision &+= 1
-    population.stopClock()
   }
 
   /// Each operation reports its own exact retained references and failures. A
@@ -155,18 +154,17 @@ extension PortraitAuthoringModel {
         do {
           await self.publicationBarrier?(.willReadPhoto(reference))
           let photo = try await photoStore.load(reference)
-          let history = await self.generationHistory(for: reference)
           let identity = try await photoStore.library.recordRevision().identity
           await self.publicationBarrier?(.photoRead(reference))
           guard waiting, current(), self.acquisitionIsCurrent(intent) else { return }
           guard !self.needsRecovery else { return }
-          self.publishPhoto(reference, photo, history)
+          self.publishPhoto(reference, photo)
           self.rememberPhoto(reference, in: photoStore.library, identity: identity)
           result.adopted = reference
         } catch {
           if Self.isOwnershipFailure(error) { throw error }
           guard waiting, current(), self.acquisitionIsCurrent(intent) else { return }
-          if clearingFailedPhoto { self.publishPhoto(reference, nil, .init()) }
+          if clearingFailedPhoto { self.publishPhoto(reference, nil) }
           result.failures.append(error.localizedDescription)
           throw error
         }
@@ -175,20 +173,18 @@ extension PortraitAuthoringModel {
     return result
   }
 
-  private func publishPhoto(_ reference: PhotoRef, _ photo: StudioPhoto?, _ history: GenerationPage) {
+  private func publishPhoto(_ reference: PhotoRef, _ photo: StudioPhoto?) {
     invalidateGeneration(includingAcquisition: false)
     photoSelectionRevision &+= 1
     regionPreviewPending = false
     loadedPhoto = photo
     currentPhotoRef = reference
-    publishHistory(history)
     setupPhotoCrop()
     publicationDidPublish?(reference)
   }
 
   func setupPhotoCrop() {
-    let saved = currentPhotoRef.flatMap { photo in population.rounds.first { $0.photo == photo } }
-    population.setup(loadedPhoto?.options ?? saved?.options ?? committedAnalysisOptions)
+    gallery.setup(committedAnalysisOptions)
   }
 
   package func renamePhoto(_ reference: PhotoRef, title: String) async {
@@ -234,10 +230,9 @@ extension PortraitAuthoringModel {
       let reference = try JSONDecoder().decode(PhotoRef.self, from: Data(contentsOf: url))
       await publicationBarrier?(.willReadPhoto(reference))
       let photo = try await photoStore.load(reference)
-      let history = await generationHistory(for: reference)
       await publicationBarrier?(.photoRead(reference))
       guard acceptsChanges, !needsRecovery, acquisitionRevision == epoch, currentPhotoRef == nil else { return }
-      publishPhoto(reference, photo, history)
+      publishPhoto(reference, photo)
     } catch {
       // A broken bookmark is local. Losing the selected catalog is not.
       if Self.isOwnershipFailure(error) { throw error }

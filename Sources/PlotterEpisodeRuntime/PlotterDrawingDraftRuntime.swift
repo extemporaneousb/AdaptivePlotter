@@ -875,7 +875,7 @@ public actor PlotterDrawingDraftRuntime {
           } else {
             state.coverageExperiment = try DrawingCoverageExperiment(region: region,
               registration: registration, prior: prior, paper: facts.revisions.paper,
-              style: StrokeStyle(nominalLineWidth: 0.4,
+              style: StrokeStyle(nominalLineWidth: DrawingMaterialGeometryPolicy.referencePenWidthMM,
                 penProfileID: PenProfileID(facts.revisions.toolAssemblyRevision.rawValue)))
           }
           state.coverageRecordIDs = nil
@@ -1601,7 +1601,7 @@ public actor PlotterDrawingDraftRuntime {
   ) -> DrawingProgram? {
     state.suppliedProgram ?? (try? DrawingProgramCatalog.program(
       for: state.selectedCatalogItemID,
-      style: StrokeStyle(nominalLineWidth: 0.4,
+      style: StrokeStyle(nominalLineWidth: DrawingMaterialGeometryPolicy.referencePenWidthMM,
         penProfileID: PenProfileID(facts.revisions.toolAssemblyRevision.rawValue))))
   }
 

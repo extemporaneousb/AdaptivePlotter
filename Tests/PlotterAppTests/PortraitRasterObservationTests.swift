@@ -357,7 +357,7 @@ struct PortraitRasterObservationTests {
     let normalized = program.strokes.map { stroke in
       stroke.path.points.map { CGPoint(x: $0.x / field.width, y: $0.y / field.height) }
     }
-    let resolved = try PopulationGeometry.resolve(normalized, aspect: field.width / field.height,
+    let resolved = try PortraitMarkGeometry.resolve(normalized, aspect: field.width / field.height,
       width: style.nominalLineWidth / scale)
     var builder = try StrokeDocumentBuilder(id: ProgramID(), fieldExtent: field,
       source: .init(kind: "portrait", sourceIdentifier: "dense-contour-observer-fixture"))
@@ -365,7 +365,7 @@ struct PortraitRasterObservationTests {
     for path in resolved {
       let vertices = try path.map { try Point2<FieldSpace>(x: $0.x * field.width, y: $0.y * field.height) }
       // Apply the contour producer's original pixel-length floor to any
-      // pieces split by the population clearance pass.
+      // pieces split by the artist clearance pass.
       let length = zip(vertices, vertices.dropFirst()).reduce(0.0) {
         $0 + hypot($1.0.x - $1.1.x, $1.0.y - $1.1.y)
       }

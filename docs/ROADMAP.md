@@ -14,9 +14,9 @@ this roadmap does not restate or reorder them.
 ### Current-format app delivery
 
 The release target is a usable Drawing workflow in both applications. Start with a
-fresh Library. Import a photo, generate alternatives, choose or refine one, edit
-its strokes, and reopen the same retained revision. Browse by photo date, rank
-without retaining rejected drawings, and export the selected revision. Import that
+fresh Library. Import a photo, draw with several artists, compare two drafts
+without saving either, then save a selected one. Edit its strokes and reopen
+the same retained revision. Browse by photo date and export the selected revision. Import that
 export into the other app's fresh Library. Repeat with a source-free Drawing.
 Prepare on Plotter must select the exact revision and show the actual readiness
 reason with Stop accessible. Use fake effects for automated handoff. A signed
@@ -236,7 +236,7 @@ reasons; keep operator testimony, later analysis, synthetic media and artistic
 preference distinct. Freeze task/version, input/label contracts, snapshot/assessment
 digests, included-as-of, extractor/model revisions, exclusions and grouped splits.
 Gate: independent empty-machine inspection and task eligibility for accepted,
-rejected, refused, interrupted and missing observations; feature-only Rank cannot
+rejected, refused, interrupted and missing observations; historical feature-only feedback cannot
 claim geometry re-extraction or residual labels. No success-only filtering or
 implicit negative label. Recovery: create a new immutable training manifest;
 never mutate a checkpoint's prior dataset or activate physical correction.
@@ -264,8 +264,9 @@ and historical user files can remain in their original format.
 
 **DX-20 — Native regression and final scale/performance gate.** Allowed:
 related native/app integration/performance tests and harnesses, targeted fixes only
-within owning prior tickets, Current Evidence receipts. Exercise the native Studio and Plotter handoff, source-free import, photo stream, photo metadata, prepared inputs, Choose,
-Refine, no-op/changed prune, undo, Rank commit/advance, Fit, exact Plot selection,
+within owning prior tickets, Current Evidence receipts. Exercise the native Studio and Plotter handoff, source-free import, photo stream, photo metadata, prepared inputs, gallery
+replacement, draft and saved comparisons, choice history, explicit Save,
+unchanged and changed edits, undo, refusal of invalid paths, exact Plot selection,
 park/reopen/overlay/readiness, simulated cancellation/result return and offline
 inspection. Include keyboard/focus, accessibility, window close/reopen and restarts;
 source/test receipts alone do not prove native behavior. Run same-host cold/warm
@@ -311,11 +312,11 @@ these measurements. Generate synthetic media locally for reproducible runs.
 
 The contract's invariant budgets in [Drawing Exchange](DRAWING_EXCHANGE.md) apply:
 metadata paging performs zero full artwork/media payload reads and zero renderer
-jobs; indexed pagination is O(log n + k); ordinary rename/Rank does not reread or
+jobs; indexed pagination is O(log n + k); ordinary renames and ballots do not reread or
 rehash unrelated immutable assets; camera display frames perform zero library
 queries; hashes/import/export stream files rather than materializing an archive.
 Instrument assertions for these counts, not just elapsed-time tests. Measure
-first-page/next-page, selection-to-preview, edit-to-durable-commit, Rank-to-next,
+first-page/next-page, selection-to-preview, edit-to-durable-commit, choice-to-durable-commit,
 photo metadata, reopen, import/export, mount and current-library recovery separately.
 
 For elapsed/RSS gates use at least 30 measured warm interactive operations after
@@ -341,32 +342,23 @@ choice for contract review while preserving the drawing/job/attempt identities.
 
 ## Portrait Studio: remaining acceptance
 
-Portrait Studio owns population breeding, comparison, Stroke and Codex
-authoring, and recovery of earlier Flow Edge work. Its current
-operator/model contract is in [Portrait Studio](PORTRAIT_STUDIO.md), its authority
-boundaries in [Product Contract](PRODUCT_CONTRACT.md), and software receipts in
-[Current Evidence](CURRENT_EVIDENCE.md). The current artist catalog identifies
-which earlier generators supply admissible geometry to the shared stroke bank.
+Use the [Studio guide](PORTRAIT_STUDIO.md) for the operator workflow,
+[Product Contract](PRODUCT_CONTRACT.md) for authority boundaries and
+[Current Evidence](CURRENT_EVIDENCE.md) for dated software receipts.
 
-Acquisition and population opening use the photo and generation indexes.
-Only explicit recovery resolves earlier Flow candidate material. Studio now
-binds four artwork operations to one registry. Comparison, saved Drawing
-identity and learning eligibility are distinct checks. Run the regression
-suites for those boundaries before extending the registry.
-
-The next population tests should use the same crop and pen width for every arm.
-
-- Compare unscored, fixed and preference-ranked births at the same proposal
-  budget on unseen photo groups. Record which questions were seen, who answered,
-  repeat agreement, misses on eyes and glasses, keepers, and no-keeper outcomes.
-  Evaluate calibration separately from preference in a blinded output comparison.
-- Measure if image-conditioned eye, rim and contour features can distinguish
-  drawings with similar aggregate ink and coverage. Compare the marginal
-  density trend with an artist-conditioned proposal distribution. Only explicit
-  operator decisions may count as human evidence.
-- Measure preparation, cached births, long-session playback, reopen cost and
-  memory on growing rosters. Recheck model cancellation, inference provenance
-  and geometry after crop changes. Physical plotting requires separate evidence.
+- Compare fixed artists on the same approved held-out photos, crop, pen
+  and size. Record refusals alongside accepted outputs. Inspect identity,
+  apparent age, expression and missing features separately from preference.
+  Keep guided and independent attempts distinct.
+- Check the same human question and correction behavior across draft,
+  saved and mixed pairs. Verify that only an explicit Save retains artwork
+  and that per-photo choices survive reopening even without saved paths.
+- Measure crop preparation, drawing time and batch memory. Check optional
+  inference cancellation, return to the original crop across navigation
+  and independent failures in a batch. Verify that refused manual edits
+  leave the last valid geometry and history intact.
+- Exercise the actual placed size and pen separately on Plotter. Native
+  interaction and physical plotting require their own evidence.
 
 ### Historical Flow evidence
 
@@ -385,11 +377,8 @@ cannot establish false-deletion cost, so completed targets and explicit comparis
 across additional photos remain the next evidence requirement rather than automatic
 threshold tuning.
 
-Keep those historical observations separate from the current crop-specific
-ranking study. Do not reactivate a historical checkpoint or reinterpret a
-mask as a new comparison. The next decision about default ranking requires
-separate authorization and held-out human evidence. Plotting requires its
-own attended verification.
+Keep those historical observations separate from current crop preferences.
+An archived mask cannot stand in for a new comparison.
 
 ## Drawing motion: attended continuous-polyline comparison
 

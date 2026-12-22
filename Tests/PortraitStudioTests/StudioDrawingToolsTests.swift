@@ -123,7 +123,7 @@ struct StudioDrawingToolsTests {
     let photo = try #require(authoring.currentPhotoRef)
     var options = PortraitAnalysisOptions(cropToFace: false, removeBackground: false)
     options.manualRegion = .init(x: 0.1, y: 0.2, width: 0.6, height: 0.6)
-    authoring.population.options = options
+    authoring.gallery.options = options
     let sketches = PortraitSketchCollection(library: library)
     let transport = DrawingToolsTransport(refuseFirst: !blank, selectable: true)
     let browser = DrawingLibraryBrowserModel.portraitStudio(sketches: sketches, codexTransport: transport)
@@ -207,7 +207,7 @@ struct StudioDrawingToolsTests {
     #expect(saved.reference == route.drawing && route.photo == (blank ? nil : photo))
     #expect(try await library.inputs(for: photo).entries.count == (blank ? 0 : 1))
     #expect(try await library.drawings(in: .all).entries.count == 1)
-    #expect(authoring.population.rounds.isEmpty && authoring.population.options == options)
+    #expect(authoring.gallery.review == nil && authoring.gallery.options == options)
     let attempts = try await library.corpusHistory().filter { if case .attempt = $0 { return true }; return false }
     #expect(attempts.count == (blank ? 0 : 2))
     #expect(browser.corpusCaptureStatus.issue == nil)

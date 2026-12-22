@@ -18,19 +18,7 @@ enum PortraitStudioEntry {
       }
       return
     }
-    if CommandLine.arguments.dropFirst().first == "--ranking-study" {
-      RankingStudyApp.main()
-      return
-    }
     PortraitStudioApp.main()
-  }
-}
-
-private struct RankingStudyApp: App {
-  var body: some Scene {
-    Window("Local ranking study", id: "ranking-study") {
-      StudioStudyScreen(arguments: Array(CommandLine.arguments.dropFirst(2)))
-    }.defaultSize(width: 1160, height: 720)
   }
 }
 
@@ -57,7 +45,6 @@ struct PortraitStudioApp: App {
     let owner = DrawingLibrary(directoryURL: location, payloadValidators: DrawingDestinationResult.payloadValidators)
     library = owner
     let model = PortraitAuthoringModel(directory: location, library: owner)
-    model.population.study = .audition
     _authoring = State(initialValue: model)
     _acquisition = State(initialValue: PortraitStudioModel(library: owner))
     launchError = error
@@ -153,7 +140,7 @@ struct PortraitStudioAuthoringWindow: View {
         return await prepareDrawingAtDestination(drawing, isStillCurrent: { request.isCurrent })
       }, route: route, openStudio: openPhoto, model: browserModel, embedded: true, detailOnly: detailOnly,
       browsedDrawing: browsedDrawing, authoringTarget: delegate.authoringTarget,
-      retainedComparison: { authoring.population.retentionRevision &+= 1 })
+      retainedComparison: { authoring.gallery.retentionRevision &+= 1 })
   }
   private func prepareDrawingAtDestination(_ drawing: Drawing,
     isStillCurrent: @escaping @MainActor () -> Bool = { true }) async -> String? {
@@ -275,10 +262,10 @@ struct PortraitStudioAuthoringWindow: View {
         showSend: showsRetainedDrawing && route.wrappedValue.drawing != nil, send: { Task { await sendToPlotter() } })
       Divider()
       drawingTools.agentStatus(reviewing: $reviewingAgent)
-      drawingTools.swiftSketchStatus { id in
+      drawingTools.galleryStatus(inGallery: destination == .drawing && !showsRetainedDrawing) { id in
         let epoch = routeEpoch
         Task {
-          guard let photo = await authoring.returnToSwiftSketch(id, isStillCurrent: { routeEpoch == epoch }) else { return }
+          guard let photo = await authoring.returnToGallery(id, isStillCurrent: { routeEpoch == epoch }) else { return }
           route.wrappedValue.focusPhoto(photo)
           destinationBinding.wrappedValue = .drawing
         }

@@ -116,9 +116,6 @@ package actor PortraitCorpusCapture {
           program: result.program, drawing: nil, hasPreview: false, origin: .executed, roles: []),
         source: source, createdAt: createdAt, compilerDiagnostics: diagnostics)
       if await retain(attempt) { feedbackIDs.append(child) }
-    case .prepared(let document):
-      self.document = document
-      if origin == .executed { origin = .preparedComposite }
     case .failed(let failure):
       if let exact = failure.diagnostic {
         diagnostic = [CorpusDiagnostic(exact)]
@@ -142,7 +139,6 @@ package actor PortraitCorpusCapture {
     case .compilerReplay: if origin == .executed { origin = .compilerReplay }
     case .workerReplay: origin = .workerReplay
     case .workerJoin: origin = .workerJoin
-    case .retainedMarkBankReuse: origin = .retainedMarkBankReuse
     }
   }
 
@@ -248,21 +244,16 @@ package actor PortraitCorpusCapture {
     if case .unavailable(let reason) = provenance?.input { missing.append(.init(.input, reason: reason)) }
     else if provenance == nil && source == nil { missing.append(.init(.input, reason: "The exact input was not bound.")) }
     if document == nil {
-      missing.append(.init(.document, reason: origin == .retainedMarkBankReuse
-        ? "The retained bank was reused without a new artist document." : "The artist did not return a typed candidate."))
+      missing.append(.init(.document, reason: "The artist did not return a typed candidate."))
     }
-    if program == nil {
-      missing.append(.init(.program, reason: origin == .preparedComposite || origin == .workerReplay || origin == .workerJoin
-        ? "The model supplied component curves. Studio compiles a selected drawing separately." : "No compiled drawing was produced."))
-    }
+    if program == nil { missing.append(.init(.program, reason: "No compiled drawing was produced.")) }
     if !hasPreview {
       missing.append(.init(.preview, reason: "No exact Studio drawing preview was captured for this invocation."))
     }
     if drawing == nil { missing.append(.init(.drawing, reason: "The operation did not retain a Drawing revision.")) }
     if provenance?.target == nil { missing.append(.init(.target, reason: "No actual device target was admitted for this authoring operation.")) }
     if !roles.contains(.rawOutput) {
-      missing.append(.init(.rawOutput, reason: origin == .retainedMarkBankReuse
-        ? "The selected bank reused a previous invocation without replaying its worker." : "There was no separate worker output capture."))
+      missing.append(.init(.rawOutput, reason: "There was no separate worker output capture."))
     }
     if provenance?.identity.artist == "adaptiveplotter.swiftsketch" {
       let expected: [(ArtistCapture.Artifact, CorpusMissing.Fact)] = [
@@ -273,7 +264,6 @@ package actor PortraitCorpusCapture {
       let reason: String
       switch origin {
       case .workerReplay: reason = "The worker replay cache did not preserve this artifact."
-      case .retainedMarkBankReuse: reason = "The retained mark bank supplied no exact bytes for this artifact."
       default: reason = "No exact bytes for this artifact were available to this request."
       }
       for (role, fact) in expected where !roles.contains(role) { missing.append(.init(fact, reason: reason)) }

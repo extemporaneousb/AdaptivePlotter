@@ -243,10 +243,11 @@ package struct SwiftSketchAnalyzedCrop: Decodable, Sendable {
     guard width.isFinite, width > 0, width <= 10 else { throw SwiftSketchError.invalid("Invalid SwiftSketch line width.") }
     // Conversion uses a 100-unit square. Account for later unpadding so the
     // canonical flattening tolerance is at most min(0.05, width / 4) in the
-    // population's 100-unit-high field, even for wide crops.
+    // 100-unit-high crop field, even for wide crops.
     let aspect = crop.width / crop.height
     let pen = min(width, 0.2) / max(1, aspect)
     let analysis = ExchangeDigest.hash(Data(provenance.utf8))
+    // The legacy source identifier is part of already archived program digests.
     let source = "population-swiftsketch-crop-v1|analysis=\(analysis)|style-width=\(width)|model=\(SwiftSketchWorkerFacts.modelRevision)"
     let square = try SwiftSketchCurves.document(raw: raw, fieldWidthMM: 100, fieldHeightMM: 100,
       nominalPenWidthMM: pen, sourceIdentifier: source, penProfileID: style.penProfileID)

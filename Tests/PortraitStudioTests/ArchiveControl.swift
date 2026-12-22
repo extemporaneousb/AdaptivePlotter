@@ -19,8 +19,19 @@ enum ArchiveControl {
       let id: UUID
       let candidates: [FlowPortfolioCandidate]
       let pruneRevisions: [FlowPortfolioPruneRevision]
-      let rankings: [FlowPortfolioRanking]
-      let choices: [FlowPortfolioChoice]
+      struct Ranking: Decodable {
+        let id: UUID
+        let orderedGroups: [[UUID]]
+        let feedback: FlowPortfolioFeedbackReference?
+      }
+      struct Choice: Decodable {
+        let id: UUID
+        let candidateID: UUID
+        let offeredCandidateIDs: [UUID]
+        let feedback: FlowPortfolioFeedbackReference?
+      }
+      let rankings: [Ranking]
+      let choices: [Choice]
     }
     struct Geometry: Decodable {
       let program: String

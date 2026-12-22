@@ -9,6 +9,16 @@ import Testing
 @Suite("Drawing Check Detail material binding", .serialized)
 @MainActor
 struct DrawingMaterialDetailTests {
+  @Test("Width guidance reflects the sample floor without guessing a missing camera scale")
+  func nominalResolution() throws {
+    let width = DrawingMaterialGeometryPolicy.referencePenWidthMM
+    #expect(width == 0.4)
+    let warning = try #require(DrawingMaterialControls.resolutionWarning(nominalWidthMM: width, referencePixelsPerUnit: 1.5))
+    #expect(warning.contains("0.60 px") && warning.contains("at least 3 px"))
+    #expect(DrawingMaterialControls.resolutionWarning(nominalWidthMM: width, referencePixelsPerUnit: 7.5) == nil)
+    #expect(DrawingMaterialControls.resolutionWarning(nominalWidthMM: width, referencePixelsPerUnit: nil) == nil)
+  }
+
   @Test("Same-plan device refusals stay live with or without a cached material assessment")
   func deviceDetailsFollowReadback() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("check-wire-detail-\(UUID())")
@@ -105,10 +115,16 @@ struct DrawingMaterialDetailTests {
       let applicable = try #require(app.materialFeasibilityStatus)
       #expect(applicable.contains("Conservative width \(material.profile.conservativeWidthMM) mm"))
       #expect(!applicable.contains("nominal fallback"))
+      let selected = DrawingMaterialControls.selectedWidth(for: material, current: app.currentMaterialApplicability)
+      #expect(selected.width == material.profile.conservativeWidthMM)
+      #expect(selected.source != .nominalFallback)
 
       app.materialPaperStock = "Synthetic stock B"
       #expect(app.drawingDraftSnapshot.plan?.contentHash == plan)
       #expect(library.activeRecord == material)
+      let expired = DrawingMaterialControls.selectedWidth(for: material, current: app.currentMaterialApplicability)
+      #expect(expired.width == material.profile.nominalWidthMM)
+      #expect(expired.source == .nominalFallback)
       #expect(app.materialFeasibilityStatus?.contains("measurement conditions changed") == true)
 
       #expect(await app.assessCurrentMaterial() == nil)

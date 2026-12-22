@@ -11,6 +11,7 @@ package enum FlowPortfolioError: Error, LocalizedError, Sendable {
   }
 }
 
+/// Decode the original archive records without reopening a portfolio session.
 package enum FlowPortfolioPurpose: String, Codable, Sendable { case artist, validationFixture }
 
 package struct FlowPortfolioBlob: Codable, Hashable, Sendable {
@@ -88,19 +89,6 @@ package struct FlowPortfolioCandidate: Codable, Identifiable, Equatable, Sendabl
   package var authoringClosure: FlowPortfolioBlob? = nil
   package var authoringClosureLocation: FlowPortfolioHistoryLocation? = nil
 }
-package struct FlowPortfolioChoice: Codable, Identifiable, Equatable, Sendable {
-  package let id: UUID
-  package let createdAt: Date
-  package let roundID: UUID
-  package let candidateID: UUID
-  package let offeredCandidateIDs: [UUID]
-  package let selectedItemID: UUID
-  package let offeredItems: [FlowPortfolioPresentationItem]
-  /// A navigation/refinement choice is retained separately from explicit rank.
-  package let purpose: String
-  package var feedback: FlowPortfolioFeedbackReference? = nil
-}
-
 package enum FlowPruneAction: String, Codable, Sendable { case remove, restore, undo, redo, modelProposal, inheritedSelection, completeTarget }
 package struct FlowPortfolioPruneRevision: Codable, Identifiable, Equatable, Sendable {
   package let id: UUID
@@ -124,39 +112,7 @@ package struct FlowPortfolioPruneRevision: Codable, Identifiable, Equatable, Sen
   package var feedback: FlowPortfolioFeedbackReference? = nil
 }
 
-package enum FlowRankingScope: Codable, Equatable, Sendable { case round(UUID), source(UUID), candidate(UUID), portfolio }
-package struct FlowPortfolioPresentationItem: Codable, Identifiable, Equatable, Sendable {
-  /// Stable identity of the candidate or exact pruning revision.
-  package let id: UUID
-  package let candidateID: UUID
-  package let revisionID: UUID?
-  package let sourceID: UUID
-  package let removedIndices: [Int]
-  package init(id: UUID, candidateID: UUID, revisionID: UUID?, sourceID: UUID, removedIndices: [Int]) {
-    self.id = id; self.candidateID = candidateID; self.revisionID = revisionID
-    self.sourceID = sourceID; self.removedIndices = removedIndices
-  }
-}
-package struct FlowPortfolioPresentation: Codable, Identifiable, Equatable, Sendable {
-  package let id: UUID
-  package let createdAt: Date
-  package let scope: FlowRankingScope
-  package let seed: UInt64
-  package let items: [FlowPortfolioPresentationItem]
-}
-package struct FlowPortfolioRanking: Codable, Identifiable, Equatable, Sendable {
-  package let id: UUID
-  package let createdAt: Date
-  package let presentationID: UUID
-  /// Each inner group is tied. Omitted items remain unranked, never losers.
-  package let orderedGroups: [[UUID]]
-  package let skipped: Bool
-  package let neither: Bool
-  package let supersedesID: UUID?
-  package var feedback: FlowPortfolioFeedbackReference? = nil
-}
-
-/// Frozen learning inputs survive a rank without retaining the compared geometry.
+/// Historical feature capsules bind archived pruning to the recorded program and stroke order.
 package struct FlowPortfolioFeatureProvenance: Codable, Equatable, Sendable {
   package let id: String
   package let version: String

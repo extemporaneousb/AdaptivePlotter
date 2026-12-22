@@ -226,10 +226,11 @@ package struct PortraitFlowDrawingProducer: Sendable {
     let input = Input(data: data, input: .present(retainedInput.reference), photo: retainedInput.photo)
     let selection: PortraitVectorOptions.FlowSelection?
     if let replayRevision, replayRevision != (try Self.matchedRevision) {
-      guard replayRevision == (try Self.legacyMatchedRevision) else {
-        throw DrawingExchangeError.unsupportedFeature("Unknown matched Flow authoring revision")
-      }
-      selection = nil
+      let legacy = try Self.legacyMatchedRevision
+      if replayRevision == legacy { selection = nil }
+      else if replayRevision == legacy + "|" + PortraitVectorOptions.FlowSelection.legacyPhysical.rawValue {
+        selection = .legacyPhysical
+      } else { throw DrawingExchangeError.unsupportedFeature("Unknown matched Flow authoring revision") }
     } else { selection = .physical }
     let settings = Settings.matched(style, selection: selection)
     let result = try await renderRetained(raster: raster, input: input, settings: settings,

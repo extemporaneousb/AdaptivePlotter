@@ -16,7 +16,7 @@ import Vision
 @Suite("Portrait Studio bounded workspace", .serialized)
 @MainActor
 struct PortraitStudioWorkspaceLayoutTests {
-  @Test("Framing and population review survive resize without regenerating or publishing work")
+  @Test("Framing and artist review survive resize without regenerating or publishing work")
   func controlsFit() async throws {
     _ = NSApplication.shared
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -41,28 +41,16 @@ struct PortraitStudioWorkspaceLayoutTests {
         try await inspect(authoring: authoring, size: size)
         #expect(try await library.recordRevision() == revision)
         #expect(authoring.currentPhotoRef == selected)
-        #expect(authoring.population.rounds.isEmpty && authoring.population.members.isEmpty)
+        #expect(authoring.gallery.review == nil)
       }
-      authoring.newPopulation()
-      await authoring.generatePopulation(seed: 25)
-      let generation = try #require(authoring.population.selectedID)
-      let members = authoring.population.members
-      try #require(members.count == 6)
-      await authoring.judgePopulation(.preferFirst, targets: [members[0].id, members[1].id])
-      let votes = try #require(authoring.population.review?.events)
-      try #require(votes.count == 1)
-      let reviewed = try await library.recordRevision()
-      try #require(authoring.population.fixedRounds == 0)
-      for (rounds, label) in [(0, "Unscored"), (1, "Fixed scoring")] {
-        authoring.population.fixedRounds = rounds
-        for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
-          try await inspect(authoring: authoring, size: size, scoring: label)
-          #expect(authoring.population.selectedID == generation && authoring.population.members == members)
-          #expect(authoring.population.review?.events == votes && authoring.population.rounds.count == 1)
-          #expect(try await library.recordRevision() == reviewed)
-          #expect(try await library.drawings().entries.map(\.reference) == retained,
-            "Generating, judging and resizing a population must leave Saved Drawings unchanged.")
-        }
+      authoring.gallery.draw(Array(StudioArtists.drawAll.prefix(2)), model: authoring)
+      await authoring.gallery.drain()
+      let review = try #require(authoring.gallery.review)
+      try #require(review.cards.contains { $0.draft != nil })
+      for size in [CGSize(width: 1100, height: 720), CGSize(width: 1440, height: 940)] {
+        try await inspect(authoring: authoring, size: size)
+        #expect(authoring.gallery.review?.id == review.id)
+        #expect(try await library.drawings().entries.map(\.reference) == retained)
       }
       _ = await authoring.shutdown(); await owner.shutdown()
     } catch {
@@ -122,7 +110,7 @@ struct PortraitStudioWorkspaceLayoutTests {
   }
 
   private func inspect(authoring: PortraitAuthoringModel,
-    size: CGSize, scoring: String = "Unscored") async throws {
+    size: CGSize) async throws {
     let host = NSHostingController(rootView: PortraitAuthoringView(model: authoring)
       .padding(12)
       .frame(width: size.width, height: size.height)
@@ -138,8 +126,8 @@ struct PortraitStudioWorkspaceLayoutTests {
     window.setContentSize(size)
     window.orderFront(nil)
     defer { window.close() }
-    let framing = authoring.population.selectedID == nil
-    let name = framing ? "framing" : (scoring == "Unscored" ? "gallery" : "gallery-fixed")
+    let framing = !authoring.gallery.showing(authoring.currentPhotoRef)
+    let name = framing ? "framing" : "gallery"
     if framing {
       let deadline = ContinuousClock.now.advanced(by: .seconds(10))
       while !descendants(host.view).contains(where: { $0 is PortraitPhotoRegionNSView }) && ContinuousClock.now < deadline {
@@ -230,8 +218,8 @@ struct PortraitStudioWorkspaceLayoutTests {
 
   private func coreLabels(framing: Bool) -> [String] {
     return framing
-      ? ["Whole photo", "Previous", "Draw background", "Choose crop", "Draw 6 drawings"]
-      : ["Choose a drawing", "Explore styles", "Review tools", "History"]
+      ? ["Whole photo", "Draw background", "Explore Artists", "Draw All"]
+      : ["Explore Artists", "Edit crop", "Save", "History"]
   }
   private func normalize(_ value: String) -> String {
     value.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()

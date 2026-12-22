@@ -71,7 +71,7 @@ struct PortraitStudioNativeLayoutTests {
       #expect(authoring.directory.path.hasPrefix(directory.path))
       let revision = try await owner.library.recordRevision()
       for size in [NSSize(width: 1000, height: 550), NSSize(width: 1280, height: 650)] {
-        let generationHistory = authoring.population.rounds
+        let existingReview = authoring.gallery.review?.id
         let photoRef = try #require(authoring.currentPhotoRef)
         let retained = try await owner.library.drawings(in: .photo(photoRef)).entries.map(\.reference)
         var opened: DrawingRef?
@@ -101,7 +101,7 @@ struct PortraitStudioNativeLayoutTests {
           #expect(!owner.cameraIsRunning && !owner.isCapturing && owner.preview.frame == nil)
           #expect(try await owner.library.recordRevision() == revision)
           #expect(authoring.currentPhotoRef == anchor)
-          #expect(authoring.population.rounds == generationHistory && authoring.population.selectedID == nil)
+          #expect(authoring.gallery.review?.id == existingReview)
           #expect(opened == nil)
           if requiresAX {
             try await exerciseAuthoringAX(authoring, in: window, host: host.view)
@@ -114,7 +114,7 @@ struct PortraitStudioNativeLayoutTests {
             try captureOptionalSnapshots(host: host.view, width: Int(size.width), stage: name + "-scrolled")
             let observation = try renderedAuthoringLabels(host.view)
             let visible = observation.labels.map(normalizeAuthoringLabel)
-            let actions = ["Draw 6 drawings", "Draw background"]
+            let actions = ["Draw All", "Draw background"]
             for title in actions {
               #expect(visible.contains { $0.contains(normalizeAuthoringLabel(title)) },
                 "framing controls must remain reachable after scrolling at \(size): \(visible). OCR modes: \(observation.diagnostic)")
@@ -168,7 +168,7 @@ struct PortraitStudioNativeLayoutTests {
     let observation = try renderedAuthoringLabels(host)
     let labels = observation.labels.map(normalizeAuthoringLabel)
     let required = ["Photos & Drawings", "Group by date",
-      "Choose crop", "Whole photo", "Previous", "Draw background"]
+      "Explore Artists", "Whole photo", "History", "Draw background"]
     for obsolete in ["Flow archive", "Train A/B", "Adaptive", "Hierarchy", "Earlier sets", "Prune", "Rank", "Flow training", "Review earlier training",
       "Compare this set", "Rank by artistic preference", "Finish pruning", "Fit portfolio"] {
       #expect(!labels.contains(normalizeAuthoringLabel(obsolete)), "Obsolete action '\(obsolete)' visible at \(size).")
@@ -260,7 +260,7 @@ struct PortraitStudioNativeLayoutTests {
       let request = VNRecognizeTextRequest(); request.recognitionLevel = level
       request.recognitionLanguages = ["en-US"]; request.minimumTextHeight = 0.005
       request.usesLanguageCorrection = true
-      request.customWords = ["Draw 6 drawings", "Draw background", "Group by date"]
+      request.customWords = ["Draw All", "Draw background", "Group by date"]
       try VNImageRequestHandler(cgImage: image).perform([request])
       let candidates = (request.results ?? []).flatMap { $0.topCandidates(5).map(\.string) }
       labels += candidates
@@ -286,12 +286,12 @@ struct PortraitStudioNativeLayoutTests {
         "flowAuthoring.hierarchy", "flowAuthoring.trainingFeedback", "flowAuthoring.finishPruning", "flowAuthoring.fit"]
         .contains($0.accessibilityIdentifier() ?? "")
     })
-    for id in ["population.crop.previous", "population.crop.background", "population.generate"] {
+    for id in ["studio.crop.mode", "studio.crop.background", "studio.gallery.drawAll"] {
       let control = try requiredElement(id, in: window)
       reveal(control, in: window); await settle(host)
       #expect(control.isAccessibilityEnabled() && window.frame.contains(control.accessibilityFrame()))
     }
-    #expect(authoring.population.selectedID == nil && authoring.population.rounds.isEmpty)
+    #expect(authoring.gallery.review == nil)
   }
 
   private func runPanelChecks(requiresAX: Bool) async throws {
@@ -404,7 +404,8 @@ struct PortraitStudioNativeLayoutTests {
 
     // The material and run owners are generic; Portrait authoring and its
     // former rating/training sections do not belong to this scroll document.
-    _ = try requiredElement("drawing.material.apply", in: window)
+    _ = try requiredElement("drawing.material.setup", in: window)
+    #expect(!HostedAccessibility.tree(window).contains { $0.accessibilityIdentifier() == "drawing.material.apply" })
     try assertControlsFitHorizontally(in: window, width: width)
 
     let draw = try requiredElement("drawing.draw", in: window)

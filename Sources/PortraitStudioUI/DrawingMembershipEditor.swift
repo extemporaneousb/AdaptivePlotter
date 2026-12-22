@@ -7,9 +7,6 @@ import SwiftUI
 package struct DrawingMembershipEditor: View {
   @Bindable package var model: PortraitLineEditModel
   @Environment(\.drawingPresentationPolicy) private var presentationPolicy
-  @State private var showsStretch = false
-  @State private var widthPercent = 100.0
-  @State private var heightPercent = 100.0
   private let completion: () -> Void
   private let cancel: () -> Void
 
@@ -55,15 +52,6 @@ package struct DrawingMembershipEditor: View {
         }
       }
       canvas.frame(minWidth: 600, minHeight: 320)
-      DisclosureGroup("Stretch Artwork", isExpanded: $showsStretch) {
-        HStack {
-          TextField("Width %", value: $widthPercent, format: .number).frame(width: 140)
-          TextField("Height %", value: $heightPercent, format: .number).frame(width: 140)
-          Button("Apply Stretch") { model.stretch(widthFactor: widthPercent / 100, heightFactor: heightPercent / 100) }
-            .disabled(!model.canStretch || (widthPercent == 100 && heightPercent == 100))
-          Text("Changes the field and reshapes each stroke. Physical size is set in Plotter.").foregroundStyle(.secondary)
-        }
-      }
       HStack {
         Button("Delete Selected") { model.remove(model.selection) }.disabled(!model.canEdit || model.selection.isEmpty)
         Button("Restore All") { model.restore(model.restorable) }.disabled(!model.canEdit || model.restorable.isEmpty)

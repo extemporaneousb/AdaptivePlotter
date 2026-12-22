@@ -19,7 +19,16 @@ struct DrawingDevicePreparationTests {
     let rounded = try drawing([[(1, 1), (1.2864, 1.2794)]])
     // Rounding up to 0.400 must not hide a violation in the plan.
     let placed = try drawing([[(1, 1), (1.3999, 1)]])
-    for fixture in [retrace, crowded, caps, rounded, placed] {
+    let offset = try drawing([[(1, 1), (4, 1)], [(4.1, 1.1), (6, 1.1)]])
+    // Identical nominal moves, different authored intent. Independent origins
+    // separate the first exact join by 0.0004 mm on the wire.
+    let joint = try drawing([[(1, 1), (4.0004, 1)], [(4.0004, 1), (4.0004, 3)]])
+    let gap = try drawing([[(1, 1), (4, 1)], [(4.0004, 1), (4.0004, 3)]])
+    let joined = try prepare(joint, machine: machine(), material: material).scheduledStrokes
+    let separated = try prepare(gap, machine: machine()).scheduledStrokes
+    #expect(joined[0].points.last != joined[1].points.first)
+    #expect(joined.map(\.points) == separated.map(\.points))
+    for fixture in [retrace, crowded, caps, offset, gap, rounded, placed] {
       _ = try prepare(fixture, machine: machine())
       #expect(throws: DrawingDevicePreparation.Refusal.insufficientMaterialDetail) {
         try prepare(fixture, machine: machine(), material: material)
@@ -28,22 +37,28 @@ struct DrawingDevicePreparationTests {
     let crossing = try drawing([[(1, 1), (4, 1)], [(2, 0.5), (2, 2)]])
     let prepared = try prepare(crossing, machine: machine(), material: material)
     #expect(prepared.scheduledStrokes.count == 2)
-    #expect(prepared.capture.revision == 2)
+    #expect(prepared.capture.revision == 3)
     // A superseded app refresh must not poison the shared projection cache.
     let repeated = Task {
       withUnsafeCurrentTask { $0?.cancel() }
       return try prepare(crossing, machine: machine(), material: material)
     }
     #expect(try await repeated.value.scheduledStrokes == prepared.scheduledStrokes)
-    let old = DrawingDeviceCapture(revision: 1, planHash: prepared.capture.planHash,
-      capability: prepared.capture.capability, target: prepared.capture.target,
-      belowStepSegmentCount: prepared.capture.belowStepSegmentCount)
-    let historical = try DrawingDevicePreparation(plan: crossing.plan, recipe: prepared.motionRecipe,
-      capture: old, requiresCurrentPolicy: false)
-    #expect(historical.scheduledStrokes == prepared.scheduledStrokes)
-    #expect(!historical.isCurrent(machine()))
-    #expect(throws: DrawingDevicePreparation.Refusal.programPlanMismatch) {
-      try DrawingDevicePreparation(plan: crossing.plan, recipe: prepared.motionRecipe, capture: old)
+    for revision in [1, 2] {
+      let old = DrawingDeviceCapture(revision: revision, planHash: prepared.capture.planHash,
+        capability: prepared.capture.capability, target: prepared.capture.target,
+        belowStepSegmentCount: prepared.capture.belowStepSegmentCount)
+      let historical = try DrawingDevicePreparation(plan: crossing.plan, recipe: prepared.motionRecipe,
+        capture: old, requiresCurrentPolicy: false)
+      #expect(historical.scheduledStrokes == prepared.scheduledStrokes)
+      #expect(!historical.isCurrent(machine()))
+      #expect(!historical.capture.hasCurrentMaterialPolicy)
+      #expect(throws: DrawingDevicePreparation.Refusal.materialAnalysisIncomplete) {
+        try historical.scheduledRenderGeometry(plan: crossing.plan, unknownAuthoredWidth: false, frameIDs: [])
+      }
+      #expect(throws: DrawingDevicePreparation.Refusal.programPlanMismatch) {
+        try DrawingDevicePreparation(plan: crossing.plan, recipe: prepared.motionRecipe, capture: old)
+      }
     }
   }
 

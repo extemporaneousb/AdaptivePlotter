@@ -19,10 +19,10 @@ struct StudioCutoverTests {
     let source = root.appendingPathComponent("Studio")
     let studio = DrawingLibrary(directoryURL: source, payloadValidators: DrawingDestinationResult.payloadValidators)
     let fixture = StudioDecisionTests()
-    let (record, style) = try await fixture.sample(studio)
-    let photo = record.summary.photo
-    let pair = try await StudioComparison.prepare(in: studio, record: record, member: record.search.members[0],
-      style: style, epoch: UUID(), flowFirst: false)
+    let (crop, drafts) = try await StudioSavedComparisonTests().sample(studio)
+    let photo = crop.frozen.photo.reference
+    let selected = try await StudioArtistProof.retain(drafts[0], in: studio, title: "Anchor", intent: .init())
+    let pair = try await StudioComparison.prepare(in: studio, drawing: selected, epoch: UUID(), flowFirst: false)
     let ledger = StudioDecisionStore(library: studio)
     let consent = try #require(try await studio.setCorpusRetentionEnabled(true))
     let proof = pair.presentation
@@ -41,14 +41,14 @@ struct StudioCutoverTests {
     #expect(try await studio.corpusHistory().count == 1)
     try await studio.eraseCorpus()
     #expect(try await studio.corpusHistory().isEmpty)
-    #expect(try await studio.drawings().entries.isEmpty)
+    #expect(try await studio.drawings().entries.map(\.reference) == [selected])
     let verified = try await ledger.history(for: photo, verifying: true)
     #expect(verified.reasons[original.id] == .superseded && verified.eligible == [chosen])
 
     let intent = DrawingLibraryRetentionIntent()
     let baseRef = try await correction.saveFlow(in: studio, intent: intent, title: "Selected Flow")
     #expect(try await correction.saveFlow(in: studio, intent: intent, title: "Selected Flow") == baseRef)
-    #expect(try await studio.drawings().entries.map(\.reference) == [baseRef])
+    #expect(Set(try await studio.drawings().entries.map(\.reference)) == [selected, baseRef])
     let base = try await studio.drawing(baseRef)
     try #require(base.program == pair.programs[1] && base.program.strokes.count > 1)
     #expect(base.units.nominalPenWidthMM == nil)

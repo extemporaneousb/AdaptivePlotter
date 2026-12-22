@@ -89,7 +89,7 @@ extension DrawingLibrary {
     if let recipe = capture.previewRecipe {
       guard let program = capture.program else { throw CorpusError.invalid("Preview recipe requires a program.") }
       do {
-        preview = try capture.previewPNG ?? recipe.render(program)
+        preview = try capture.previewPNG ?? recipe.artwork(program, target: capture.provenance?.target).referencePNG()
       } catch let refusal as ArtistArtwork.Refusal {
         // Keep rejected work available for diagnosis without producing a bitmap.
         preview = nil

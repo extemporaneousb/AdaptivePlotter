@@ -146,11 +146,10 @@ package struct StudioArchiveView: View {
 extension PortraitAuthoringModel {
   func recoverDrawing(_ selection: StudioFlowArchive.Selection, with reader: StudioFlowArchive) async -> DrawingRef? {
     guard acceptsChanges, !needsRecovery, !isBusy, selection.canRecover else { return nil }
-    population.stopClock()
     var saved: DrawingRef?
     await perform("Recovering archived drawing…") {
       saved = try await reader.recover(selection)
-      self.population.retentionRevision &+= 1
+      self.gallery.retentionRevision &+= 1
     }
     return acceptsChanges ? saved : nil
   }

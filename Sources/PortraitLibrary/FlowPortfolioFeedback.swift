@@ -29,29 +29,6 @@ package struct FlowFeatureExtractorConfiguration: Codable, Equatable, Sendable {
   package static let current = Self(profile: "adaptiveplotter.flow-extractor/1", revision: FlowArtistFeatures.revision,
     drawingCount: FlowArtistFeatures.drawingCount, strokeCount: FlowArtistFeatures.strokeCount)
 }
-struct FlowRankingNavigation: Codable {
-  let id: UUID
-  let createdAt: Date
-  let presentationID: UUID
-  let supersedesID: UUID?
-}
-
-/// Canonical answers contain semantic observations only. Authored Drawing and
-/// local publication pointers belong exclusively to navigation rows.
-struct FlowCanonicalChoiceAnswer: Codable {
-  let id: UUID
-  let createdAt: Date
-  let roundID: UUID
-  let candidateID: UUID
-  let offeredCandidateIDs: [UUID]
-  let selectedItemID: UUID
-  let offeredItems: [FlowPortfolioPresentationItem]
-  let purpose: String
-  var projection: FlowPortfolioChoice {
-    .init(id: id, createdAt: createdAt, roundID: roundID, candidateID: candidateID,
-      offeredCandidateIDs: offeredCandidateIDs, selectedItemID: selectedItemID, offeredItems: offeredItems, purpose: purpose)
-  }
-}
 struct FlowCanonicalPruneAnswer: Codable {
   let id: UUID
   let createdAt: Date
@@ -77,8 +54,7 @@ struct FlowCanonicalPruneAnswer: Codable {
   }
 }
 
-/// Invocation-local limits, shared by all historical judgments in one task read.
-/// This is not a durable cache or an interpretation registry.
+/// Invocation-local limits for one read of historical pruning records.
 package struct FlowFeatureReadStatistics: Codable, Equatable, Sendable {
   package var decodedCapsules = 0
   package var decodedStrokeMatrices = 0
@@ -91,12 +67,10 @@ final class FlowFeatureReadBudget {
   private let maximumBytes: UInt64
   private let maximumElements: Int
   private var assets: [ExchangeDigest: ExchangeAsset] = [:]
-  private var seenDescriptors: [ExchangeDigest: ExchangeAsset] = [:]
   private var usedBytes: UInt64 = 0
   private var countedFeatures = Set<ExchangeDigest>()
   private var sharedStrokeBases = Set<ExchangeDigest>()
   private var usedElements = 0
-  private var navigationCategories = 0
   fileprivate var features: [ExchangeDigest: FlowPortfolioFeatureCapsule] = [:]
   fileprivate var rootStrokeJSONDigests: [ExchangeDigest: ExchangeDigest] = [:]
   var statistics = FlowFeatureReadStatistics()
@@ -111,24 +85,11 @@ final class FlowFeatureReadBudget {
     init(_ files: VerifiedExchangeFiles) { self.files = files }
   }
   private var contexts: [ObjectIdentifier: Context] = [:]
-  /// Only one resolver's enclosing task read may defer its final whole-read-set
-  /// check. Default standalone answer/ranking reads settle their own read set.
-  weak var batchedFiles: VerifiedExchangeFiles?
   init(maximumBytes: UInt64 = 512 * 1024 * 1024, maximumElements: Int = 8_000_000,
     maximumCachedBytes: Int = 64 * 1024 * 1024, reusesEncodedStrokeBasis: Bool = true) {
     self.maximumBytes = maximumBytes; self.maximumElements = maximumElements
     self.maximumCachedBytes = max(0, maximumCachedBytes)
     self.reusesEncodedStrokeBasis = reusesEncodedStrokeBasis
-  }
-  /// Loading choices, pruning and rankings keeps their original independent
-  /// admission ceilings. Only verified immutable parse results cross categories.
-  /// Thus one graph load retains at most three 8m-element category bases, while
-  /// raw-byte reuse remains capped separately at 64MiB.
-  func beginNavigationCategory() throws {
-    guard navigationCategories < 3 else { throw FlowPortfolioError.unavailable("Too many feedback navigation categories in one load.") }
-    navigationCategories += 1
-    assets.removeAll(keepingCapacity: true); usedBytes = 0
-    countedFeatures.removeAll(keepingCapacity: true); sharedStrokeBases.removeAll(keepingCapacity: true); usedElements = 0
   }
   func cacheVerified(_ bytes: Data, digest: ExchangeDigest) {
     guard verifiedBytes[digest] == nil, bytes.count <= maximumCachedBytes else { return }
@@ -150,14 +111,11 @@ final class FlowFeatureReadBudget {
     context.assets.insert(asset.object)
   }
   func admit(_ asset: ExchangeAsset) throws {
-    if let old = seenDescriptors[asset.object], old != asset {
-      throw FlowPortfolioError.invalid("Conflicting exact JSON asset descriptor across feedback categories.")
-    }
     if let old = assets[asset.object] {
       guard old == asset else { throw FlowPortfolioError.invalid("Conflicting exact JSON asset descriptor.") }; return
     }
     guard asset.byteLength <= maximumBytes - usedBytes else { throw FlowPortfolioError.unavailable("Frozen feature materialization budget exceeded.") }
-    usedBytes += asset.byteLength; assets[asset.object] = asset; seenDescriptors[asset.object] = asset
+    usedBytes += asset.byteLength; assets[asset.object] = asset
     statistics.admittedBytes += asset.byteLength
   }
   func admitFeature(_ asset: ExchangeAsset, value: FlowPortfolioFeatureCapsule) throws {
@@ -171,38 +129,10 @@ final class FlowFeatureReadBudget {
 }
 
 enum FlowFeedbackReader {
-  static func rankingFacts(_ capsule: ExchangeRankingCapsule, id: UUID, package: ValidatedExchangePackage, budget: FlowFeatureReadBudget = .init()) throws
-    -> (navigation: FlowRankingNavigation, presentation: FlowPortfolioPresentation, groups: [[UUID]], features: [ExchangeAsset]) {
-    guard capsule.unsupportedReasons.isEmpty,
-      Set(capsule.requiredFeatures).isSubset(of: [ExchangeRankingCapsule.partialRankingFeature, ExchangeRankingCapsule.neitherFeature]) else {
-      throw FlowPortfolioError.unavailable("Unsupported ranking capsule semantics.")
-    }
-    let json = try ExchangeJSON.validate(capsule.originalJSON)
-    let nav = try decodeJSON(json["flowNavigation"], FlowRankingNavigation.self)
-    let shown = try decodeJSON(json["flowPresentation"], FlowPortfolioPresentation.self)
-    guard nav.id == id, shown.id == nav.presentationID, shown.items.map(\.id) == capsule.presentationIDs,
-      let q = json["question"] as? [String: Any], q["id"] as? String == "adaptiveplotter.flow-ranking", q["version"] as? String == "1",
-      q["text"] as? String == "Which offered directions do you prefer?",
-      let r = json["reviewer"] as? [String: Any], r["kind"] as? String == "human", r["id"] as? String == "local-operator",
-      let response = json["response"] as? [String: Any] else { throw FlowPortfolioError.invalid("Ranking task identity/question.") }
-    guard let presentations = json["presentations"] as? [[String: Any]], presentations.count == shown.items.count else { throw FlowPortfolioError.invalid("Ranking feature presentation count.") }
-    for (item, presented) in zip(shown.items, presentations) {
-      let feature = try Self.feature(decodeJSON(presented["features"], ExchangeAsset.self), package: package, budget: budget)
-      guard feature.id == item.id, feature.candidateID == item.candidateID, feature.sourceID == item.sourceID,
-        feature.removedIndices == item.removedIndices,
-        let producer = presented["producer"] as? [String: Any], producer["id"] as? String == feature.producer.id,
-        producer["version"] as? String == feature.producer.version, producer["record"] as? String == feature.producer.record.object.description,
-        let extractor = presented["extractor"] as? [String: Any], extractor["id"] as? String == feature.extractor.id,
-        extractor["version"] as? String == feature.extractor.version, extractor["record"] as? String == feature.extractor.record.object.description else {
-        throw FlowPortfolioError.invalid("Ranking feature/provenance basis mismatch.")
-      }
-    }
-    let groups = try (response["groups"].map { try decodeJSON($0, [[UUID]].self) }) ?? []
-    if budget.batchedFiles !== package.files { try package.files.revalidateSelected() }
-    return (nav, shown, groups, try presentations.map { try decodeJSON($0["features"], ExchangeAsset.self) })
-  }
-  static func value<T: Decodable>(_ type: T.Type, reference: FlowPortfolioFeedbackReference, id: UUID,
-    package: ValidatedExchangePackage, budget: FlowFeatureReadBudget = .init()) throws -> T {
+  /// Pruning is the only historical answer that can change visible ink.
+  /// Other preserved assessments stay in the generic Exchange archive.
+  static func pruning(reference: FlowPortfolioFeedbackReference, id: UUID,
+    package: ValidatedExchangePackage, budget: FlowFeatureReadBudget = .init()) throws -> FlowPortfolioPruneRevision {
     guard let index = package.index.known, index.kind == "feedback", index.requiredFeatures.isEmpty,
       index.roots.isEmpty, index.jobs.isEmpty, index.attempts.isEmpty,
       let assessment = package.assessments[reference.assessment], assessment.requiredFeatures.isEmpty,
@@ -217,84 +147,39 @@ enum FlowFeedbackReader {
       guard let value else { throw FlowPortfolioError.invalid("Feedback field unavailable.") }
       return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]))
     }
-    func finish(_ value: T) throws -> T {
-      if budget.batchedFiles !== package.files { try package.files.revalidateSelected() }
-      return value
-    }
-    if type == FlowPortfolioRanking.self {
-      guard answerType == "adaptiveplotter.recorded-ranking-revision", question["id"] as? String == answerType,
-        question["text"] as? String == "Recorded ranking revision", reviewer["kind"] as? String == "algorithm",
-        reviewer["id"] as? String == "adaptiveplotter.flow-feedback-adapter", reviewer["version"] as? String == "1",
-        let exact = reference.ranking, try decode(answer["value"], RankingCapsuleRef.self) == exact,
-        assessment.targets.count == 1, case .rankingCapsule(let target) = assessment.targets[0], target == exact,
-        let capsule = package.rankingCapsules[exact], capsule.unsupportedReasons.isEmpty,
-        Set(capsule.requiredFeatures).isSubset(of: [ExchangeRankingCapsule.partialRankingFeature, ExchangeRankingCapsule.neitherFeature]) else {
-        throw FlowPortfolioError.invalid("Ranking administrative marker/target disagreement.")
-      }
-      let facts = try rankingFacts(capsule, id: id, package: package, budget: budget)
-      let nav = facts.navigation, shown = facts.presentation, groups = facts.groups
-      let rank = FlowPortfolioRanking(id: nav.id, createdAt: nav.createdAt, presentationID: nav.presentationID,
-        orderedGroups: groups, skipped: capsule.responseKind == "skip", neither: capsule.responseKind == "neither", supersedesID: nav.supersedesID, feedback: reference)
-      // Follow only this explicitly selected chain. Every predecessor must name
-      // the same logical presentation and exact prior marker, without cycles.
-      var current = assessment, expected = nav.supersedesID, seen = Set<AssessmentRef>([reference.assessment])
-      while let priorID = expected {
-        guard current.supersedes.count == 1, let priorRef = current.supersedes.first, seen.insert(priorRef).inserted,
-          let prior = package.assessments[priorRef], prior.answerType == answerType, prior.requiredFeatures.isEmpty,
-          prior.targets.count == 1, case .rankingCapsule(let priorCapsuleRef) = prior.targets[0],
-          let priorCapsule = package.rankingCapsules[priorCapsuleRef] else { throw FlowPortfolioError.invalid("Ranking revision chain.") }
-        let priorJSON = try ExchangeJSON.validate(prior.originalJSON)
-        guard let a = priorJSON["answer"] as? [String: Any], try decode(a["value"], RankingCapsuleRef.self) == priorCapsuleRef,
-          let reviewer = priorJSON["reviewer"] as? [String: Any], reviewer["kind"] as? String == "algorithm", reviewer["id"] as? String == "adaptiveplotter.flow-feedback-adapter", reviewer["version"] as? String == "1",
-          let question = priorJSON["question"] as? [String: Any], question["id"] as? String == answerType,
-          question["version"] as? String == "1", question["text"] as? String == "Recorded ranking revision" else { throw FlowPortfolioError.invalid("Prior ranking marker.") }
-        let predecessor = try rankingFacts(priorCapsule, id: priorID, package: package, budget: budget)
-        guard predecessor.navigation.presentationID == nav.presentationID,
-          predecessor.presentation == shown, predecessor.features == facts.features else { throw FlowPortfolioError.invalid("Ranking supersession presentation/feature basis changed.") }
-        current = prior; expected = predecessor.navigation.supersedesID
-      }
-      guard current.supersedes.isEmpty, let result = rank as? T else { throw FlowPortfolioError.invalid("Ranking revision origin.") }; return try finish(result)
-    }
-    let expected = type == FlowPortfolioChoice.self ? "adaptiveplotter.flow-choice" : "adaptiveplotter.flow-pruning"
+    let expected = "adaptiveplotter.flow-pruning"
     guard reference.ranking == nil, answerType == expected, question["id"] as? String == expected,
-      question["text"] as? String == (type == FlowPortfolioChoice.self ? "Which offered direction did you choose?" : "Which original strokes should remain?"),
-      reviewer["kind"] as? String == "human", reviewer["id"] as? String == "local-operator", assessment.supersedes.isEmpty,
-      assessment.targets.count == 1, case .asset = assessment.targets[0] else { throw FlowPortfolioError.invalid("Feedback task answer/question.") }
-    guard case .asset(let target) = assessment.targets[0] else { throw FlowPortfolioError.invalid("Feedback target.") }
-    guard let semantic = answer["value"] as? [String: Any] else { throw FlowPortfolioError.invalid("Feedback answer shape.") }
-    if type == FlowPortfolioChoice.self {
-      guard Set(semantic.keys) == Set(["id", "createdAt", "roundID", "candidateID", "offeredCandidateIDs", "selectedItemID", "offeredItems", "purpose"]) else { throw FlowPortfolioError.unavailable("Unsupported choice answer fields.") }
-      var choice = try decode(answer["value"], FlowCanonicalChoiceAnswer.self).projection
-      guard choice.id == id, choice.offeredItems.count == assessment.supportingAssets.count,
-        choice.offeredItems.map(\.candidateID) == choice.offeredCandidateIDs,
-        Set(choice.offeredItems.map(\.id)).count == choice.offeredItems.count,
-        let selected = choice.offeredItems.firstIndex(where: { $0.id == choice.selectedItemID }),
-        assessment.supportingAssets[selected] == target else { throw FlowPortfolioError.invalid("Choice exact ordered offered basis.") }
-      for (item, asset) in zip(choice.offeredItems, assessment.supportingAssets) {
-        let feature = try Self.feature(asset, package: package, budget: budget)
-        guard feature.id == item.id, feature.candidateID == item.candidateID, feature.sourceID == item.sourceID,
-          feature.removedIndices == item.removedIndices else { throw FlowPortfolioError.invalid("Choice feature basis.") }
-      }
-      choice.feedback = reference
-      guard let typed = choice as? T else { throw FlowPortfolioError.invalid("Choice type.") }; return try finish(typed)
-    } else if type == FlowPortfolioPruneRevision.self {
-      guard Set(semantic.keys).isSubset(of: Set(["id", "createdAt", "candidateID", "parentRevisionID", "action", "affectedStrokeIDs", "removedStrokeIDs", "operationID", "undoOperationIDs", "redoOperationIDs"])) else { throw FlowPortfolioError.unavailable("Unsupported pruning answer fields.") }
-      let rootBasis = try Self.feature(target, package: package, budget: budget)
-      var prune = try decode(answer["value"], FlowCanonicalPruneAnswer.self).projection(basis: rootBasis.strokeIDs)
-      guard prune.id == id, assessment.supportingAssets.count == 2,
-        assessment.supportingAssets[0] == target else { throw FlowPortfolioError.invalid("Prune identity/feature target.") }
-      let root = try Self.feature(target, package: package, budget: budget), edit = try Self.feature(assessment.supportingAssets[1], package: package, budget: budget)
-      let region = try decode(record["regionOrStrokes"], ExchangeAsset.self)
-      let regionBytes = try exactJSON(region, package: package, budget: budget, maximumBytes: 1024 * 1024)
-      guard root.id == prune.candidateID, root.candidateID == prune.candidateID, root.removedIndices.isEmpty,
-        edit.rootFeatures == target, edit.id == prune.id, edit.candidateID == prune.candidateID, edit.programDigest == root.programDigest,
-        edit.strokeIDs == root.strokeIDs, edit.strokes == root.strokes, edit.removedIndices == prune.removedIndices,
-        try JSONDecoder().decode([StrokeID].self, from: regionBytes) == root.strokeIDs,
-        prune.affectedIndices.allSatisfy({ root.strokeIDs.indices.contains($0) }),
-        prune.action != .modelProposal, prune.action != .inheritedSelection else { throw FlowPortfolioError.invalid("Prune stable-stroke feature basis.") }
-      prune.feedback = reference
-      guard let typed = prune as? T else { throw FlowPortfolioError.invalid("Prune type.") }; return try finish(typed)
-    } else { throw FlowPortfolioError.invalid("Unknown feedback task type.") }
+      question["text"] as? String == "Which original strokes should remain?",
+      reviewer["kind"] as? String == "human", reviewer["id"] as? String == "local-operator",
+      assessment.supersedes.isEmpty, assessment.targets.count == 1,
+      case .asset(let target) = assessment.targets[0] else {
+      throw FlowPortfolioError.invalid("Feedback task answer/question.")
+    }
+    guard let semantic = answer["value"] as? [String: Any],
+      Set(semantic.keys).isSubset(of: ["id", "createdAt", "candidateID", "parentRevisionID", "action",
+        "affectedStrokeIDs", "removedStrokeIDs", "operationID", "undoOperationIDs", "redoOperationIDs"]) else {
+      throw FlowPortfolioError.unavailable("Unsupported pruning answer fields.")
+    }
+    let root = try feature(target, package: package, budget: budget)
+    var prune = try decode(semantic, FlowCanonicalPruneAnswer.self).projection(basis: root.strokeIDs)
+    guard prune.id == id, assessment.supportingAssets.count == 2, assessment.supportingAssets[0] == target else {
+      throw FlowPortfolioError.invalid("Prune identity/feature target.")
+    }
+    let edit = try feature(assessment.supportingAssets[1], package: package, budget: budget)
+    let region = try decode(record["regionOrStrokes"], ExchangeAsset.self)
+    let regionBytes = try exactJSON(region, package: package, budget: budget, maximumBytes: 1024 * 1024)
+    guard root.id == prune.candidateID, root.candidateID == prune.candidateID, root.removedIndices.isEmpty,
+      edit.rootFeatures == target, edit.id == prune.id, edit.candidateID == prune.candidateID,
+      edit.programDigest == root.programDigest, edit.strokeIDs == root.strokeIDs, edit.strokes == root.strokes,
+      edit.removedIndices == prune.removedIndices,
+      try JSONDecoder().decode([StrokeID].self, from: regionBytes) == root.strokeIDs,
+      prune.affectedIndices.allSatisfy({ root.strokeIDs.indices.contains($0) }),
+      prune.action != .modelProposal, prune.action != .inheritedSelection else {
+      throw FlowPortfolioError.invalid("Prune stable-stroke feature basis.")
+    }
+    try package.files.revalidateSelected()
+    prune.feedback = reference
+    return prune
   }
 }
 
@@ -404,16 +289,8 @@ extension FlowFeedbackReader {
         budget.rootStrokeJSONDigests[asset.object] = .hash(bytes.subdata(in: strokeRange))
       }
     }
-    // Charge the current category even when another category verified the
-    // cached capsule. Reuse never expands any category's admission authority.
     try budget.admitFeature(asset, value: value)
     budget.features[cacheKey] = value
     return value
   }
-  static func decodeJSON<T: Decodable>(_ value: Any?, _ type: T.Type) throws -> T {
-    guard let value else { throw FlowPortfolioError.invalid("Canonical field unavailable.") }
-    return try JSONDecoder().decode(type, from: JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]))
-  }
-
-
 }

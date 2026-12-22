@@ -123,28 +123,6 @@ public actor ArtistHost {
 
   public func statistics() -> Statistics { counts }
 
-  /// Prepares a budgeted candidate without compiling it. Composite artists
-  /// can use its strokes as material and compile the selected document later.
-  public nonisolated func prepare<A: Artist>(_ artist: A,
-    request: ArtistRequest<A.Settings>) async throws -> StrokeDocument {
-    let provenance = try ArtistProvenance(request)
-    let capture = request.capture
-    let context = ArtistContext(host: self, provenance: provenance, capture: capture)
-    await capture?.record(.started(provenance, request.input))
-    do {
-      try Task.checkCancellation()
-      let document = try await artist.draw(request, using: context)
-      await capture?.record(.candidate(document))
-      let (strokes, points) = Self.limits(request.budget, target: request.target)
-      _ = try Self.pointCount(document, strokeLimit: strokes, pointLimit: points)
-      try Task.checkCancellation()
-      await capture?.record(.prepared(document))
-      return document
-    } catch {
-      throw await Self.invocationError(error, provenance: provenance, capture: capture)
-    }
-  }
-
   public nonisolated func draw<A: Artist>(_ artist: A,
     request: ArtistRequest<A.Settings>) async throws -> ArtistResult {
     let provenance = try ArtistProvenance(request)

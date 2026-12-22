@@ -27,7 +27,6 @@ package final class PortraitLineEditModel: Identifiable {
     case membership(Set<StrokeID>, hide: Bool)
     case addition(LogicalStroke)
     case paths([PathChange])
-    case stretch(Size2<FieldSpace>)
 
     var cost: Int {
       switch self {
@@ -35,7 +34,6 @@ package final class PortraitLineEditModel: Identifiable {
       case .addition(let stroke): stroke.path.points.count
       case .paths(let changes):
         changes.reduce(0) { $0 + 1 + ($1.before?.points.count ?? 0) + ($1.after?.points.count ?? 0) }
-      case .stretch: 1
       }
     }
   }
@@ -59,7 +57,7 @@ package final class PortraitLineEditModel: Identifiable {
   }
   var reviewIssue: String? {
     if showsOriginal { return originalArtwork == nil ? "The original cannot be drawn at this size." : nil }
-    if let refusal { return canUndo ? "\(refusal) Undo this edit to continue." : refusal }
+    if let refusal { return refusal }
     if tool == .restore, !showsPhoto, !restorable.isEmpty, restoreArtwork == nil {
       return "The removed strokes cannot be drawn together with this edit. Undo the change to restore them."
     }
@@ -81,7 +79,6 @@ package final class PortraitLineEditModel: Identifiable {
   private var hidden: Set<StrokeID> = []
   private var additions: [LogicalStroke] = []
   private var paths: [StrokeID: Polyline<FieldSpace>] = [:]
-  private var stretchTo: Size2<FieldSpace>?
   private var operations: [Operation] = []
   private var redoOperations: [Operation] = []
   private var historyCost = 0
@@ -137,9 +134,8 @@ package final class PortraitLineEditModel: Identifiable {
   }
 
   package var removed: Set<StrokeID> { hidden.intersection(baseIDs) }
-  package var restorable: Set<StrokeID> { stretchTo == nil ? hidden : [] }
+  package var restorable: Set<StrokeID> { hidden }
   package var remainingCount: Int {
-    if stretchTo != nil { return base.program.strokes.count }
     return (universe?.strokes.count ?? base.program.strokes.count) + additions.count - hidden.count
   }
   package var canUndo: Bool { !operations.isEmpty && !isBusy && !isClosed && !sketches.isClosing }
@@ -149,7 +145,7 @@ package final class PortraitLineEditModel: Identifiable {
     if let savedDrawing, let workingProgram {
       return savedDrawing.program.fieldExtent != workingProgram.fieldExtent || savedDrawing.program.strokes != visibleStrokes
     }
-    return stretchTo != nil || hidden.intersection(baseIDs).count > 0
+    return hidden.intersection(baseIDs).count > 0
       || hidden.count != universeByID.count - baseIDs.count
       || additions.contains { !hidden.contains($0.id) } || paths.keys.contains { !hidden.contains($0) }
   }
@@ -160,14 +156,9 @@ package final class PortraitLineEditModel: Identifiable {
     if !Self.supports(base) { return "Editing unavailable for this drawing’s required features." }
     if original == nil { return error == nil ? "Loading the exact retained drawing…" : nil }
     if showsOriginal || showsPhoto { return "The comparison is read-only." }
-    if stretchTo != nil { return "Stretch is a separate revision. Save or undo it to continue editing paths." }
     return nil
   }
   package var canEdit: Bool { original != nil && editingUnavailableReason == nil }
-  package var canStretch: Bool {
-    canEdit && paths.isEmpty && additions.isEmpty && hidden.count == universeByID.count - baseIDs.count
-      && hidden.isDisjoint(with: baseIDs)
-  }
   package func returnToEditing() { showsOriginal = false; showsPhoto = false; selection = [] }
 
   package func load() async {
@@ -246,17 +237,6 @@ package final class PortraitLineEditModel: Identifiable {
     }
   }
 
-  package func stretch(widthFactor: Double, heightFactor: Double) {
-    guard canStretch else { return }
-    do {
-      let extent = try Size2<FieldSpace>(width: base.program.fieldExtent.width * widthFactor,
-        height: base.program.fieldExtent.height * heightFactor)
-      if extent != base.program.fieldExtent { commit(.stretch(extent)) }
-    } catch {
-      self.error = "Enter positive stretch dimensions within the supported range."
-    }
-  }
-
   private func pathChange(for stroke: LogicalStroke, replacing path: Polyline<FieldSpace>) -> PathChange? {
     guard path != stroke.path else { return nil }
     let original = universeByID[stroke.id] ?? additions.first(where: { $0.id == stroke.id })
@@ -273,17 +253,13 @@ package final class PortraitLineEditModel: Identifiable {
       else { additions.removeLast(); selection.remove(stroke.id) }
     case .paths(let changes):
       for change in changes { paths[change.id] = forward ? change.after : change.before }
-    case .stretch(let extent):
-      stretchTo = forward ? extent : nil
     }
   }
 
   private func refreshGeometry(after operation: Operation, id: UUID) throws {
     guard let universe else { return }
     if case .membership = operation { return }
-    if let stretchTo {
-      workingProgram = try DrawingArtworkRevision.stretch(base.program, to: stretchTo, id: ProgramID(id))
-    } else if paths.isEmpty && additions.isEmpty {
+    if paths.isEmpty && additions.isEmpty {
       workingProgram = universe
       return
     } else {
@@ -300,21 +276,21 @@ package final class PortraitLineEditModel: Identifiable {
     draftCompilationCount += 1
   }
 
-  /// Recheck once per edit, including mask-only changes. A refused edit
-  /// remains undoable, but its old preview and save permission expire now.
+  /// Evaluate the visible subset, including mask-only changes. Opening a
+  /// historical refusal still allows removing the offending strokes.
   private func review(id: UUID, geometryChanged: Bool) {
     draft = nil
     refusal = nil
     guard let workingProgram else { return }
     do {
-      try base.capabilities.requireArtworkReview()
+      try base.requireArtworkContract()
       if remainingCount > 0 {
-        if stretchTo == nil, paths.isEmpty, additions.isEmpty,
+        if paths.isEmpty, additions.isEmpty,
           hidden.count == universeByID.count - baseIDs.count, hidden.isDisjoint(with: baseIDs) {
           draft = try originalArtwork ?? ArtistArtwork(drawing: base)
         } else {
           let visible: DrawingProgram
-          if stretchTo != nil || (hidden.isEmpty && workingProgram.id == ProgramID(id)) {
+          if hidden.isEmpty && workingProgram.id == ProgramID(id) {
             visible = workingProgram
           } else {
             visible = try ArtistHost.compileForReview(.init(id: ProgramID(id), fieldExtent: workingProgram.fieldExtent,
@@ -332,14 +308,25 @@ package final class PortraitLineEditModel: Identifiable {
     }
   }
 
-  private func transition(_ operation: Operation, forward: Bool) -> Bool {
+  private func transition(_ operation: Operation, forward: Bool, proposing: Bool = false) -> Bool {
     let id = UUID()
     let priorSelection = selection
+    let previous = (workingProgram, draft, restoreArtwork, refusal)
     let previousHash = workingProgram?.contentHash
     apply(operation, forward: forward)
     do {
       try refreshGeometry(after: operation, id: id)
       review(id: id, geometryChanged: workingProgram?.contentHash != previousHash)
+      // Reject the operation itself. Leave the last admitted artwork, save
+      // intent and undo/redo stacks intact. An empty selection is a legal
+      // intermediate state for Restore, but it cannot be saved.
+      if proposing, let reason = refusal {
+        apply(operation, forward: !forward)
+        selection = priorSelection
+        (workingProgram, draft, restoreArtwork, refusal) = previous
+        error = "Edit rejected. " + reason
+        return false
+      }
       if outstandingIntentIDs.remove(editID) != nil {
         supersededChildRelease = sketches.discardRetentionPreparations([editID], after: supersededChildRelease)
       }
@@ -349,13 +336,14 @@ package final class PortraitLineEditModel: Identifiable {
     } catch {
       apply(operation, forward: !forward)
       selection = priorSelection
+      (workingProgram, draft, restoreArtwork, refusal) = previous
       self.error = "The edit could not be compiled. Keep strokes inside the page and within the drawing limits."
       return false
     }
   }
 
   private func commit(_ operation: Operation) {
-    guard transition(operation, forward: true) else { return }
+    guard transition(operation, forward: true, proposing: true) else { return }
     historyCost -= redoOperations.reduce(0) { $0 + $1.cost }
     redoOperations.removeAll()
     operations.append(operation)
@@ -376,14 +364,13 @@ package final class PortraitLineEditModel: Identifiable {
   }
 
   private var visibleStrokes: [LogicalStroke] {
-    workingProgram?.strokes.filter { stretchTo != nil || !hidden.contains($0.id) } ?? []
+    workingProgram?.strokes.filter { !hidden.contains($0.id) } ?? []
   }
 
   private func editForSave() throws -> PortraitSketchCollection.StrokeEdit {
     guard let program = draft?.program else { throw DrawingExchangeError.noChange }
-    if stretchTo != nil { return .artwork(.stretch, program) }
     if program.strokes.contains(where: { paths[$0.id] != nil || universeByID[$0.id] == nil }) {
-      return .artwork(.paths, program)
+      return .artwork(program)
     }
     return .membership(program.strokes.map(\.id))
   }

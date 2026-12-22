@@ -9,37 +9,18 @@ import Testing
 
 @Suite("Studio ordinary decision ledger")
 struct StudioDecisionTests {
-  func sample(_ library: DrawingLibrary) async throws -> (PopulationRecord, StrokeStyle) {
-    let image = FlowAuthoringFixture.image(4)
-    let photo = try await StudioPhotoStore(library: library).addPhoto(data: image, title: "Synthetic evidence")
-    let prepared = try PortraitImageAnalyzer.prepareSource(data: image, faceAnalyzer: { image in
-      PortraitFaceLandmarkAnalyzer.retain(observations: [], width: image.width, height: image.height)
-    }, personMaskAnalyzer: { _ in .init(status: .notRequested, requestRevision: 0) })
-    let raster = try PortraitImageAnalyzer.analyze(preparedSource: prepared,
-      options: .init(cropToFace: false, removeBackground: false),
-      maximumDimension: PortraitImageAnalyzer.analysisMaximumDimension(for: .flowEdges))
-    let record = try PopulationNativeFixture.record(photo: photo, raster: raster, paths: [
-      [CGPoint(x: 0.1, y: 0.15), CGPoint(x: 0.4, y: 0.65)],
-      [CGPoint(x: 0.7, y: 0.65), CGPoint(x: 0.73, y: 0.45)]
-    ])
-    try await StudioPopulationStore(library: library).publishPopulation(record,
-      newPool: StudioPopulationStore.populationAsset(record.pool))
-    return (record, try .init(nominalLineWidth: 0.4, penProfileID: PenProfileID()))
-  }
-
   func shown(_ pair: StudioComparison) throws -> StudioPresentation.Exposure {
     try pair.presentation.displayed(images: pair.images, reference: pair.referencePNG, epoch: pair.presentation.epoch)
   }
 
-  @Test("An interrupted member versus Flow answer survives a cold start, correction, exclusion and private erasure")
+  @Test("An interrupted draft answer survives a cold start, correction, exclusion and private erasure")
   func history() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let (record, style) = try await sample(library)
-    let photo = record.summary.photo, member = record.search.members[0]
-    let pair = try await StudioComparison.prepare(in: library, record: record, member: member,
-      style: style, epoch: UUID(), flowFirst: false)
+    let (crop, drafts) = try await StudioSavedComparisonTests().sample(library)
+    let photo = crop.frozen.photo.reference
+    let pair = try await StudioComparison.prepare(in: library, drafts: drafts, epoch: UUID())
     let exposure = try shown(pair), id = UUID()
     let store = StudioDecisionStore(library: library)
     await #expect(throws: CancellationError.self) {
@@ -54,27 +35,31 @@ struct StudioDecisionTests {
     let cold = DrawingLibrary(directoryURL: root)
     try await cold.open()
     let reader = StudioDecisionStore(library: cold)
-    let original = try await StudioComparison.replay(in: cold, presentation: pair.presentation)
-    let first = try await reader.record(pair: original, exposure: exposure, vote: .preferFirst, predecessor: nil, id: id)
-    #expect(first.winner == member.id && first.order == 1)
-    await #expect(throws: StudioDecisionError.self) {
-      try await reader.record(pair: original, exposure: exposure, vote: .preferSecond, predecessor: nil, id: id)
+    let verified = try await reader.history(for: photo, verifying: true)
+    let first = try #require(verified.events.first)
+    #expect(first.id == id && first.winner == pair.presentation.candidates[0].attempt && first.order == 1)
+    #expect(first.presentation == pair.presentation && first.exposure == exposure)
+    #expect(verified.ballots.map(\.summary) == ["Preferred example.first over example.second"])
+    #expect(verified.ballots.first?.crop == pair.presentation.context.preparation)
+    #expect(verified.ballots.first?.attempts == pair.presentation.candidates.map(\.attempt))
+    #expect(verified.reasons[first.id] == .witnessed)
+    let original = try await StudioComparison.prepare(in: cold, drafts: drafts, epoch: UUID())
+    let retry = try shown(original)
+    await #expect(throws: StudioDecisionError.reusedID) {
+      try await reader.record(pair: original, exposure: retry, vote: .preferSecond, predecessor: nil, id: id)
     }
-    await #expect(throws: StudioDecisionError.self) {
-      try await reader.record(pair: original, exposure: exposure, vote: .preferSecond, predecessor: id, id: UUID())
-    }
+    #expect(try await reader.predecessor(for: original) == id)
     #expect(try await cold.corpusHistory().isEmpty)
     #expect(try await cold.drawings().entries.isEmpty)
     #expect(try await cold.inputs(for: photo).entries.isEmpty)
-    let verified = try await reader.history(for: photo, verifying: true)
-    #expect(verified.events == [first] && verified.eligible == [first])
+    #expect(verified.events == [first] && verified.eligible.isEmpty)
     #expect(try verified.digest == first.digest)
     _ = try await cold.setCorpusRetentionEnabled(true)
     try await cold.eraseCorpus()
     let skipped = try original.renewed(epoch: UUID())
     _ = try await reader.record(pair: skipped, exposure: shown(skipped), vote: .skip, predecessor: nil, id: UUID())
     #expect(try await reader.predecessor(for: skipped) == id)
-    let repeatPair = try original.reversed(exposure: exposure, epoch: UUID())
+    let repeatPair = try original.reversed(exposure: retry, epoch: UUID())
     let diagnostic = try await reader.record(pair: repeatPair, exposure: shown(repeatPair), vote: .preferSecond,
       predecessor: nil, id: UUID())
     let change = try original.renewed(epoch: UUID())
@@ -84,9 +69,9 @@ struct StudioDecisionTests {
     let excluded = try await reader.history(for: photo, verifying: true)
     #expect(excluded.eligible.isEmpty && excluded.reasons[revised.id] == .excluded)
     #expect(excluded.reasons[id] == .superseded && excluded.reasons[diagnostic.id] == .diagnostic)
-    #expect(excluded.effective == [revised] && excluded.seenPairs.isEmpty)
+    #expect(excluded.effective == [revised])
     try await cold.updatePhotoMetadata(photo, patch: .init(excluded: false))
-    #expect(try await reader.history(for: photo, verifying: true).eligible == [revised])
+    #expect(try await reader.history(for: photo).ballots.map(\.id) == [revised.id])
     let clear = try original.renewed(epoch: UUID())
     await #expect(throws: StudioDecisionError.self) {
       try await reader.record(pair: clear, exposure: shown(clear), vote: .clear, predecessor: id, id: UUID())
@@ -94,36 +79,20 @@ struct StudioDecisionTests {
     _ = try await reader.record(pair: clear, exposure: shown(clear), vote: .clear, predecessor: revised.id, id: UUID())
     let final = try await reader.history(for: photo, verifying: true)
     #expect(final.events.map(\.order) == [1, 2, 3, 4, 5])
-    #expect(final.eligible.isEmpty && final.effective.isEmpty)
+    #expect(final.eligible.isEmpty && final.effective.isEmpty && final.ballots.isEmpty)
     await cold.closeLibrary()
   }
 
-  @Test("Opposite sides contend on one relation, trial and fixture answers cannot steer it")
+  @Test("Opposite sides contend on one relation and one correction supersedes the winner")
   func race() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let (record, style) = try await sample(library)
-    let photo = record.summary.photo, members = record.search.members
+    let (crop, drafts) = try await StudioSavedComparisonTests().sample(library)
+    let photo = crop.frozen.photo.reference
     let store = StudioDecisionStore(library: library)
-    let a = try await StudioComparison.prepare(in: library, record: record, members: members, style: style, epoch: UUID())
-    let b = try await StudioComparison.prepare(in: library, record: record, members: Array(members.reversed()),
-      style: style, epoch: UUID())
-    let silent = try a.renewed(epoch: UUID())
-    _ = try await store.record(pair: silent, exposure: shown(silent), vote: .skip, predecessor: nil, id: UUID(),
-      signal: .timeout)
-    let trialID = UUID()
-    let fixture = StudioDecisionStore(library: library, actor: .human, origin: .fixture)
-    let fake = try a.renewed(epoch: UUID())
-    let fakeAnswer = try await fixture.record(pair: fake, exposure: shown(fake), vote: .preferSecond,
-      predecessor: nil, id: UUID())
-    let trial = StudioDecisionStore(library: library, actor: .human, origin: .fixture, trial: trialID)
-    let test = try a.renewed(epoch: UUID())
-    let testAnswer = try await trial.record(pair: test, exposure: shown(test), vote: .preferFirst,
-      predecessor: nil, id: UUID())
-    let population = StudioPopulationStore(library: library)
-    #expect(try await population.population(record.summary).review.events.isEmpty)
-    #expect(try await population.reviewedPairs(for: photo).isEmpty)
+    let a = try await StudioComparison.prepare(in: library, drafts: drafts, epoch: UUID())
+    let b = try await StudioComparison.prepare(in: library, drafts: Array(drafts.reversed()), epoch: UUID())
     let first = try shown(a), second = try shown(b)
     async let left = try? store.record(pair: a, exposure: first, vote: .preferFirst, predecessor: nil, id: UUID())
     async let right = try? store.record(pair: b, exposure: second, vote: .preferFirst, predecessor: nil, id: UUID())
@@ -134,78 +103,92 @@ struct StudioDecisionTests {
     let revision = try b.renewed(epoch: UUID())
     let correction = try await store.record(pair: revision, exposure: shown(revision), vote: .preferSecond,
       predecessor: winner.id, id: UUID())
-    let projected = try await population.population(record.summary).review
-    #expect(projected.killed.isEmpty && projected.preferences.count == 1)
-    #expect(projected.preferences.first?.winner == members.first?.id)
-    let eligible = try await store.history(for: photo, verifying: true, trial: trialID)
-    #expect(eligible.eligible == [correction] && eligible.trialRows == [testAnswer])
-    #expect(eligible.reasonCounts[.timeout] == 1 && eligible.reasons[fakeAnswer.id] == .nonOperator)
-    #expect(eligible.seenPairs == [Set(winner.targets)])
+    let history = try await store.history(for: photo, verifying: true)
+    #expect(history.ballots.map(\.id) == [correction.id])
+    #expect(history.ballots.first?.summary == "Preferred example.first over example.second")
+    #expect(history.eligible.isEmpty && history.reasons[correction.id] == .witnessed)
+    #expect(history.reasons[winner.id] == .superseded)
     await library.closeLibrary()
   }
 
-  @Test("Undo names the original Neither even when later comparison supersedes that pair")
+  @Test("Rejecting both and correcting to a tie leave both drawings available")
   func revisedNeither() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let (record, style) = try await sample(library)
-    let population = StudioPopulationStore(library: library)
+    let (crop, drafts) = try await StudioSavedComparisonTests().sample(library)
     let ledger = StudioDecisionStore(library: library)
-    let pair = try await StudioComparison.prepare(in: library, record: record, members: record.search.members,
-      style: style, epoch: UUID())
+    let pair = try await StudioComparison.prepare(in: library, drafts: drafts, epoch: UUID())
     let neither = try await ledger.record(pair: pair, exposure: shown(pair), vote: .neither, predecessor: nil, id: UUID())
     let changed = try pair.renewed(epoch: UUID())
-    await #expect(throws: StudioDecisionError.stalePredecessor) {
-      try await ledger.record(pair: changed, exposure: shown(changed), vote: .preferFirst, predecessor: neither.id, id: UUID())
-    }
-    var current = try await population.population(record.summary)
-    for target in neither.targets {
-      let undo = PopulationDecision(.clear, [target], undoKill: true)
-      current.review = try await population.recordDecision(undo, in: current)
-    }
-    let revised = try await ledger.record(pair: changed, exposure: shown(changed), vote: .preferFirst,
+    let tie = try await ledger.record(pair: changed, exposure: shown(changed), vote: .tie,
       predecessor: neither.id, id: UUID())
+    let retry = try await ledger.record(pair: changed, exposure: shown(changed), vote: .tie,
+      predecessor: neither.id, id: tie.id)
+    #expect(retry == tie && tie.winner == nil)
+    let history = try await ledger.history(for: crop.frozen.photo.reference)
+    #expect(history.events == [neither, tie])
+    #expect(history.ballots.map(\.vote) == [.tie])
+    #expect(history.ballots.first?.summary == "Tie between example.first and example.second")
+    #expect(try await library.drawings().entries.isEmpty)
+    #expect(try await library.inputs(for: crop.frozen.photo.reference).entries.isEmpty)
     await library.closeLibrary()
-    let cold = DrawingLibrary(directoryURL: root)
-    let restored = try await StudioPopulationStore(library: cold).population(record.summary)
-    #expect(restored.review.killed.isEmpty && restored.review.preferences.count == 1)
-    let history = try await StudioDecisionStore(library: cold).history(for: record.summary.photo, verifying: true)
-    #expect(history.events.compactMap(\.rejection) == [neither.id, neither.id])
-    #expect(history.eligible == [revised])
-    let writer = StudioPopulationStore(library: cold)
-    let target = revised.targets[0]
-    let kill = PopulationDecision(.reject, [target])
-    _ = try await writer.recordDecision(kill, in: restored)
-    let proof = try #require(revised.presentation)
-    let repeatPair = try await StudioComparison.replay(in: cold, presentation: proof).renewed(epoch: UUID())
-    _ = try await StudioDecisionStore(library: cold).record(pair: repeatPair, exposure: shown(repeatPair),
-      vote: .clear, predecessor: revised.id, id: UUID())
-    let killed = try await writer.population(record.summary)
-    #expect(killed.review.rejectionSource(for: target) == kill.id)
-    _ = try await writer.recordDecision(.init(.clear, [target], undoKill: true), in: killed)
-    await cold.closeLibrary()
-    let final = DrawingLibrary(directoryURL: root)
-    let result = try await StudioPopulationStore(library: final).population(record.summary)
-    #expect(result.review.killed.isEmpty && result.review.preferences.isEmpty)
-    await final.closeLibrary()
   }
 
-  @Test("Re-pinning the head cannot convert a fixture into operator evidence")
+  @Test("A legacy decision remains byte-identical when a new draft choice extends its chain")
+  func preserveEarlierActions() async throws {
+    let root = DrawingEditFixture.root()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let library = DrawingLibrary(directoryURL: root)
+    let (crop, drafts) = try await StudioSavedComparisonTests().sample(library)
+    let photo = crop.frozen.photo.reference
+    let oldID = UUID(), oldPrefix = ExchangeDigest.hash(Data()).description
+    // Construct the earlier wire shape independently of the current response encoder.
+    let fact: [String: Any] = [
+      "version": 1, "order": 1, "actor": "human", "origin": "operatorInput",
+      "photo": try JSONSerialization.jsonObject(with: DrawingArtifactCoding.encoder().encode(photo)),
+      "purpose": ["ordinary": [String: String]()], "signal": "panel", "question": "population-roster/1",
+      "basis": ["round": UUID().uuidString, "pool": oldPrefix, "manifest": oldPrefix, "prefix": oldPrefix],
+      "response": ["id": oldID.uuidString, "date": 123, "targets": [UUID().uuidString], "vote": "parent"]
+    ]
+    func encode(_ object: [String: Any]) throws -> Data {
+      try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+    let row = try DrawingLibraryRecord(kind: "studio.decision/1", id: oldID, payload: encode(fact), photos: [photo])
+    let digest = ExchangeDigest.hash(row.payload), key = StudioDecisionStore.key(photo)
+    let head = try encode(["id": oldID.uuidString, "order": 1, "digest": digest.description])
+    try await library.commitRecords([row, .init(kind: key.kind, id: key.id, payload: head, photos: [photo])])
+    let pair = try await StudioComparison.prepare(in: library, drafts: drafts, epoch: UUID())
+    let new = try await StudioDecisionStore(library: library).record(pair: pair, exposure: shown(pair),
+      vote: .preferSecond, predecessor: nil, id: UUID())
+    #expect(new.previous == digest && new.order == 2)
+    await library.closeLibrary()
+
+    let reopened = DrawingLibrary(directoryURL: root)
+    try await reopened.open()
+    let history = try await StudioDecisionStore(library: reopened).history(for: photo, verifying: true)
+    #expect(history.events.map(\.id) == [oldID, new.id])
+    #expect(history.ballots.map(\.id) == [new.id])
+    #expect(history.reasons[oldID] == .selection && history.reasons[new.id] == .witnessed)
+    #expect(try await reopened.record(row.key, maximumPayloadBytes: 4096) == row)
+    #expect(try await reopened.drawings().entries.isEmpty)
+    await reopened.closeLibrary()
+  }
+
+  @Test("Re-pinning the head cannot replace operator testimony with a fixture")
   func forgedOrigin() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
     let library = DrawingLibrary(directoryURL: root)
-    let (record, style) = try await sample(library)
-    let photo = record.summary.photo
-    let pair = try await StudioComparison.prepare(in: library, record: record, members: record.search.members,
-      style: style, epoch: UUID())
-    let store = StudioDecisionStore(library: library, actor: .human, origin: .fixture)
+    let (crop, drafts) = try await StudioSavedComparisonTests().sample(library)
+    let photo = crop.frozen.photo.reference
+    let pair = try await StudioComparison.prepare(in: library, drafts: drafts, epoch: UUID())
+    let store = StudioDecisionStore(library: library)
     _ = try await store.record(pair: pair, exposure: shown(pair), vote: .preferFirst, predecessor: nil, id: UUID())
     let row = try #require(try await library.records(kind: StudioDecisionStore.kind).first)
     let head = try #require(try await library.records(kind: "studio.decision.head/1").first)
     var object = try ExchangeJSON.validate(row.payload)
-    object["origin"] = "operatorInput"
+    object["origin"] = "fixture"
     let forged = try JSONDecoder().decode(StudioDecision.self, from: JSONSerialization.data(withJSONObject: object))
     var pin = try ExchangeJSON.validate(head.payload)
     pin["digest"] = try forged.digest.description

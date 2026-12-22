@@ -6,7 +6,7 @@ import PlotterModel
 import PortraitArtists
 import PortraitCore
 @testable import PortraitLibrary
-import PortraitStudioUI
+@testable import PortraitStudioUI
 import Testing
 
 @Suite("Photo acquisition retention and presentation", .serialized)
@@ -405,7 +405,7 @@ struct AcquisitionPresentationTests {
     await model.recoverAutosave()
     #expect(try await store.library.recordRevision() == framed)
     #expect(!model.needsRecovery && model.committedAnalysisOptions == newer)
-    #expect(model.population.options == newer)
+    #expect(model.gallery.options == newer)
     #expect(await model.shutdown())
   }
 

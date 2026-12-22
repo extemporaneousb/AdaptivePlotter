@@ -23,7 +23,7 @@ package struct PortraitPlotEstimate: Sendable {
     private let resolutionSource: DrawingTarget.ResolutionEvidence.Source?
 
     package init?(target: DrawingTarget? = nil, requestedHeightMM: Double? = nil,
-      requestedWidthMM: Double? = nil, penWidthMM: Double? = nil, referencePenWidthMM: Double = 0.4,
+      requestedWidthMM: Double? = nil, penWidthMM: Double? = nil, referencePenWidthMM: Double = DrawingMaterialGeometryPolicy.referencePenWidthMM,
       minimumLengthMM: Double? = nil, minimumSpanMM: Double? = nil,
       feedMMPerMinute: Double = PlotterMotionThroughput.applicationXYFeedMMPerMinute,
       settleSeconds: Double = 0.3) {

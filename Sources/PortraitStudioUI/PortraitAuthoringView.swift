@@ -4,7 +4,7 @@ import PlotterRuntime
 import PortraitCore
 import PortraitLibrary
 
-/// Frame the loaded Photo and review generations. Saved revisions open in the shared editor.
+/// Frame the loaded Photo and review artist drafts. Saved revisions open in the shared editor.
 package struct PortraitAuthoringView: View {
   @Bindable package var model: PortraitAuthoringModel
   private let showsSidebar: Bool
@@ -40,7 +40,7 @@ package struct PortraitAuthoringView: View {
         Text(status).font(.caption).foregroundStyle(model.error == nil ? .secondary : .primary)
           .textSelection(.enabled).lineLimit(2)
         Spacer()
-        if model.isBusy && model.population.working != nil { Button("Cancel") { model.cancel() }.keyboardShortcut(.escape, modifiers: presentationPolicy.modalUnavailableReason == nil ? [] : [.command]) }
+        if model.gallery.running { Button("Cancel") { model.cancel() }.keyboardShortcut(.escape, modifiers: presentationPolicy.modalUnavailableReason == nil ? [] : [.command]) }
       }.padding(8)
     }
     .accessibilityElement(children: .contain)
@@ -53,13 +53,13 @@ package struct PortraitAuthoringView: View {
 
   private var status: String {
     if model.isBusy || model.needsRecovery || model.error != nil { return model.autosaveStatus }
-    return model.population.selectedID == nil || model.population.editingCrop
-      ? "The original photo stays unchanged."
-      : "You can revisit these drawings in History. Only drawings you save appear in the sidebar."
+    return model.gallery.showing(model.currentPhotoRef)
+      ? "Drafts stay in this window. Save the drawings you want to keep."
+      : "The original photo stays unchanged."
   }
 
   private var drawingStages: some View {
-    PopulationView(model: model, workspace: model.population, tools: tools) { photo, drawing in
+    StudioGalleryView(model: model, gallery: model.gallery, tools: tools) { photo, drawing in
       openSavedDrawing(photo, drawing)
     }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
   }

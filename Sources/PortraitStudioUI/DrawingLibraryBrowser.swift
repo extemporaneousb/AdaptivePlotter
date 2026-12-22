@@ -494,8 +494,9 @@ package final class DrawingLibraryBrowserModel {
     }
     guard authoring.hasLoadedPhoto(photo), let data = authoring.sourceData,
       let draft = beginCodexAuthoring(route: route) else { return nil }
-    let worker = authoring.renderer, options = authoring.population.options
-    let raster = authoring.population.editingCrop ? nil : authoring.population.sheet?.record.pool.raster
+    let worker = authoring.renderer, options = authoring.gallery.options
+    draft.requestedHeight = authoring.gallery.heightText
+    let raster = authoring.gallery.displayedRaster(for: photo)
     let library = sketches.library
     codexTask = draft.prepareCrop {
       let original = try await library.photo(photo)

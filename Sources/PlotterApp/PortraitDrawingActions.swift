@@ -11,9 +11,9 @@ extension PlotterApplicationRuntime {
     let draftRevision = drawingDraftSnapshot.projection.draftRevision
     let priorProjection = receivedDrawings.projectedDrawing?.reference
     do {
-      try drawing.capabilities.require(.plot)
+      try drawing.requireArtworkContract()
       let retained = try await receivedDrawings.sketches.retain(drawing, reason: "plot-handoff")
-      try retained.capabilities.require(.plot)
+      try retained.requireArtworkContract()
       guard !Task.isCancelled, isStillCurrent(), receivedDrawings.selectionEpoch == selectionEpoch,
         drawingDraftSnapshot.projection.draftRevision == draftRevision else { return "Drawing handoff was cancelled." }
       try await receivedDrawings.projectDrawing(retained, isStillCurrent: {

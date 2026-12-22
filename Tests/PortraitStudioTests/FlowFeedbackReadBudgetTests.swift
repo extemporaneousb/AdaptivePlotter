@@ -62,8 +62,8 @@ struct FlowFeedbackReadBudgetTests {
     await fixture.library.closeLibrary()
   }
 
-  @Test("Whole-read-set checks survive optimized feature hits and batching is restricted to its exact resolver", arguments: ["none", "same", "different"])
-  func finalReadSetValidation(batch: String) async throws {
+  @Test("Whole-read-set checks survive optimized feature hits")
+  func finalReadSetValidation() async throws {
     let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let fixture = try ArchivedFeedbackFixture(directory: root)
     let a = fixture.pins.snapshot.pruneRevisions[0], b = fixture.pins.snapshot.pruneRevisions[1]
@@ -75,22 +75,15 @@ struct FlowFeedbackReadBudgetTests {
     let bAsset = try await fixture.asset(b.id)
     let budget = FlowFeatureReadBudget()
     _ = try FlowFeedbackReader.feature(bAsset, package: copied.package, budget: budget)
-    let before = try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self, reference: aRef, id: a.id, package: copied.package, budget: budget)
+    let before = try FlowFeedbackReader.pruning(reference: aRef, id: a.id, package: copied.package, budget: budget)
     #expect(before.id == a.id)
     let earlier = copied.package.files.stagingURL.appendingPathComponent("data/objects/sha256/" + bAsset.object.description)
     try Data(repeating: 0x78, count: Int(bAsset.byteLength)).write(to: earlier, options: .atomic)
     // The hot path checks just A's unchanged dependencies. The semantic return
     // boundary must still reject the previously selected B source mutation.
     #expect(try FlowFeedbackReader.feature(aAsset, package: copied.package, budget: budget).id == a.id)
-    if batch == "same" { budget.batchedFiles = copied.package.files }
-    if batch == "different" { budget.batchedFiles = original.files }
-    if batch == "same" {
-      #expect(try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self, reference: aRef, id: a.id, package: copied.package, budget: budget).id == a.id)
-      #expect(throws: (any Error).self) { try copied.package.files.revalidateSelected() }
-    } else {
-      #expect(throws: (any Error).self) {
-        try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self, reference: aRef, id: a.id, package: copied.package, budget: budget)
-      }
+    #expect(throws: (any Error).self) {
+      try FlowFeedbackReader.pruning(reference: aRef, id: a.id, package: copied.package, budget: budget)
     }
     await fixture.library.closeLibrary()
   }
@@ -110,35 +103,33 @@ struct FlowFeedbackReadBudgetTests {
     #expect(full.statistics.reusedEncodedStrokeMatrices == 0 && full.statistics.decodedStrokeMatrices == 2)
     #expect(fast.statistics.metadataStrokeBytesSkipped > 0 && full.statistics.metadataStrokeBytesSkipped == 0)
     let baseElements = edited.strokes.reduce(0) { $0 + $1.count }
-    let categoryLimit = baseElements + FlowArtistFeatures.drawingCount * 2
-    let categories = FlowFeatureReadBudget(maximumElements: categoryLimit)
-    _ = try FlowFeedbackReader.feature(edited.asset, package: package, budget: categories)
-    try categories.beginNavigationCategory()
-    _ = try FlowFeedbackReader.feature(edited.asset, package: package, budget: categories)
+    let elementLimit = baseElements + FlowArtistFeatures.drawingCount * 2
+    let budget = FlowFeatureReadBudget(maximumElements: elementLimit)
+    _ = try FlowFeedbackReader.feature(edited.asset, package: package, budget: budget)
+    _ = try FlowFeedbackReader.feature(edited.asset, package: package, budget: budget)
     let completedAsset = try await fixture.asset(completed.id)
-    #expect(throws: (any Error).self) { try FlowFeedbackReader.feature(completedAsset, package: package, budget: categories) }
-    #expect(categories.statistics.admittedElements == categoryLimit * 2)
+    #expect(throws: (any Error).self) { try FlowFeedbackReader.feature(completedAsset, package: package, budget: budget) }
+    #expect(budget.statistics.admittedElements == elementLimit)
     for revision in [edit, completed] {
       let ref = try await fixture.reference("prune", revision.id)
-      let optimized = try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self,
-        reference: ref, id: revision.id, package: package, budget: fast)
-      let decoded = try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self,
-        reference: ref, id: revision.id, package: package, budget: full)
+      let optimized = try FlowFeedbackReader.pruning(reference: ref, id: revision.id, package: package, budget: fast)
+      let decoded = try FlowFeedbackReader.pruning(reference: ref, id: revision.id, package: package, budget: full)
       #expect(optimized == decoded && optimized.removedIndices == revision.removedIndices)
       #expect(optimized.parentRevisionID == revision.parentRevisionID && optimized.action == revision.action)
     }
     await fixture.library.closeLibrary()
   }
 
-  @Test("Category resets retain exact descriptors and recharge cached feature admission")
-  func categoryDescriptorIdentity() throws {
+  @Test("Repeated admissions cannot alter an exact descriptor or charge its bytes twice")
+  func repeatedDescriptorIdentity() throws {
     let asset = try ExchangeAsset(bytes: Data("{}".utf8), mediaType: "application/json", encoding: "utf8-json")
     var json = try #require(JSONSerialization.jsonObject(with: DrawingArtifactCoding.encoder().encode(asset)) as? [String: Any])
     json["byteLength"] = asset.byteLength + 1
     let conflicting = try JSONDecoder().decode(ExchangeAsset.self, from: JSONSerialization.data(withJSONObject: json))
     let budget = FlowFeatureReadBudget(maximumBytes: asset.byteLength)
-    try budget.admit(asset); try budget.beginNavigationCategory(); try budget.admit(asset)
-    #expect(budget.statistics.admittedBytes == asset.byteLength * 2)
+    try budget.admit(asset)
+    try budget.admit(asset)
+    #expect(budget.statistics.admittedBytes == asset.byteLength)
     #expect(throws: (any Error).self) { try budget.admit(conflicting) }
   }
 

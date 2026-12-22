@@ -3,7 +3,7 @@ import Foundation
 import PlotterModel
 import PortraitCore
 
-/// The production Model study owns one process slot and one bounded replay.
+/// The local SwiftSketch artist owns one process slot and one bounded replay.
 /// Independent waiters can cancel without interrupting a still-requested result.
 package actor SwiftSketchInference {
   package static let shared = SwiftSketchInference(runtime: runtimeRoot,
@@ -130,7 +130,7 @@ package actor SwiftSketchInference {
               }
               try Task.checkCancellation()
               guard try runtimeIdentity() == key.runtime else {
-                throw SwiftSketchError.unavailable("The installed SwiftSketch runtime changed during inference. Retry the model study.")
+                throw SwiftSketchError.unavailable("The installed SwiftSketch runtime changed during inference. Try drawing again.")
               }
               var receipt = generated.receipt
               receipt.runtimeIdentity = key.runtime
@@ -197,7 +197,7 @@ package actor SwiftSketchInference {
       }
     }
     if !claimed.isEmpty, case .success(let output) = result {
-      replay = (Key(input: key.input, freshAttempt: nil, runtime: key.runtime), output)
+      replay = (key, output)
     }
     for continuation in claimed { continuation.resume(with: result) }
   }
@@ -208,7 +208,7 @@ package actor SwiftSketchInference {
     let manager = FileManager.default
     let runtime = runtimeRoot
     let temporary = (temporaryParent ?? manager.temporaryDirectory)
-      .appendingPathComponent("population-swiftsketch-\(UUID().uuidString)", isDirectory: true)
+      .appendingPathComponent("studio-swiftsketch-\(UUID().uuidString)", isDirectory: true)
     try manager.createDirectory(at: temporary, withIntermediateDirectories: false,
       attributes: [.posixPermissions: 0o700])
     defer { try? manager.removeItem(at: temporary) }
@@ -223,14 +223,14 @@ package actor SwiftSketchInference {
       DrawingWorkDiagnostics.record("localWorkerRequests")
       result = try await SwiftSketchClient(configuration: configuration).generate(request: request)
     } catch SwiftSketchError.unavailable(let reason) {
-      throw SwiftSketchError.unavailable("Model studies require the proven local SwiftSketch CPU runtime at \(runtime.path). \(reason) Install or repair that runtime and its matching proof receipt, or choose a native study.")
+      throw SwiftSketchError.unavailable("SwiftSketch requires the proven local SwiftSketch CPU runtime at \(runtime.path). \(reason) Install or repair that runtime and its matching proof receipt, or choose a built-in artist.")
     }
     await observe(result)
     try Task.checkCancellation()
     if result.status == .cancelled { throw CancellationError() }
     guard result.status == .succeeded, let raw = result.rawOutputJSON,
       let inputPNG = result.artistInputPNG, let preview = result.previewPNG, let provenance = result.provenanceJSON else {
-      throw SwiftSketchError.unavailable("Local SwiftSketch inference \(result.status.rawValue): \(result.reason ?? "no complete model output"). Check the pinned CPU runtime or choose a native study.")
+      throw SwiftSketchError.unavailable("Local SwiftSketch inference \(result.status.rawValue): \(result.reason ?? "no complete model output"). Check the pinned CPU runtime or choose a built-in artist.")
     }
     let inputDigest = ExchangeDigest.hash(input)
     let facts = try SwiftSketchWorkerFacts.read(provenance, requestID: request.requestID, inputDigest: inputDigest)

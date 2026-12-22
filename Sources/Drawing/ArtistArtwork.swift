@@ -2,6 +2,44 @@ import CoreGraphics
 import Foundation
 import PlotterModel
 
+extension Size2 where Space == FieldSpace {
+  /// Both dimensions use a single scale. Compare scales relatively so tiny
+  /// inputs cannot pass by falling below an absolute millimetre tolerance.
+  package func preservesAspect<Units>(at size: Size2<Units>) -> Bool {
+    let x = size.width / width, y = size.height / height
+    return x.isFinite && y.isFinite && min(x, y) > 0 && abs(x - y) <= 1e-10 * max(x, y)
+  }
+}
+
+extension Drawing {
+  /// Loading an archive is independent of using its geometry as current artwork.
+  /// The plotter receives only the program when preparing a placement. Refuse
+  /// contradictory pen metadata before that projection can lose information.
+  package func requireConsistentUnits() throws {
+    if let size = units.intendedPhysicalFieldMM, !program.fieldExtent.preservesAspect(at: size) {
+      throw ArtistArtwork.Refusal.scale
+    }
+    if let width = units.nominalPenWidthMM, program.strokes.contains(where: { $0.style.nominalLineWidth != width }) {
+      throw ArtistArtwork.Refusal.penOrRole
+    }
+  }
+
+  package func requireArtworkContract() throws {
+    try capabilities.requireArtworkReview()
+    try requireConsistentUnits()
+    _ = try program.artworkStyle()
+  }
+}
+
+private extension DrawingProgram {
+  func artworkStyle() throws -> StrokeStyle {
+    guard let pen = strokes.first?.style,
+      strokes.allSatisfy({ $0.style == pen && $0.semanticRole == .drawing })
+    else { throw ArtistArtwork.Refusal.penOrRole }
+    return pen
+  }
+}
+
 extension DrawingCapabilities {
   package var supportsArtworkReview: Bool { supported.isSuperset(of: [.preview, .plot]) }
 
@@ -22,7 +60,7 @@ package struct ArtistArtwork: Sendable {
     case penOrRole, scale, detail(Int), clearance
     package var errorDescription: String? {
       switch self {
-      case .penOrRole: "Studio review requires drawing strokes with one pen."
+      case .penOrRole: "Drawing strokes must use one pen and match any declared width."
       case .scale: "The drawing and pen do not match the requested field."
       case .detail(let n): "Stroke \(n) is too short or too small at this scale."
       case .clearance: "The strokes could not be shown to have enough clearance at this scale."
@@ -39,6 +77,7 @@ package struct ArtistArtwork: Sendable {
     if removed.isEmpty {
       program = original
     } else {
+      try drawing.requireArtworkContract()
       guard removed.allSatisfy(original.strokes.indices.contains) else { throw DrawingExchangeError.unknownStroke }
       program = try ArtistHost.compileForReview(.init(id: original.id, fieldExtent: original.fieldExtent,
         strokes: original.strokes.enumerated().compactMap { removed.contains($0.offset) ? nil : $0.element },
@@ -50,7 +89,7 @@ package struct ArtistArtwork: Sendable {
   package init(_ program: DrawingProgram, units: DrawingUnits, target: DrawingTarget? = nil) throws {
     let size = units.intendedPhysicalFieldMM
     if let size {
-      guard abs(size.width - size.height * program.fieldExtent.width / program.fieldExtent.height) <= 1e-8
+      guard program.fieldExtent.preservesAspect(at: size)
       else { throw Refusal.scale }
     }
     try self.init(program, heightMM: size?.height, target: target, nominalPenWidthMM: units.nominalPenWidthMM)
@@ -60,8 +99,8 @@ package struct ArtistArtwork: Sendable {
     nominalPenWidthMM: Double? = nil) throws {
     try Task.checkCancellation()
     try ArtistHost.validateBudget(StrokeCompiler.decompile(program), budget: .standard, target: target)
-    guard let style = program.strokes.first?.style,
-      program.strokes.allSatisfy({ $0.style == style && $0.semanticRole == .drawing }) else { throw Refusal.penOrRole }
+    let style = try program.artworkStyle()
+    if let nominalPenWidthMM, nominalPenWidthMM != style.nominalLineWidth { throw Refusal.penOrRole }
     guard let policy = PortraitPlotEstimate.Policy(target: target, requestedHeightMM: heightMM,
         penWidthMM: nominalPenWidthMM, referencePenWidthMM: style.nominalLineWidth),
       let estimate = PortraitPlotEstimate(program: program, policy: policy) else { throw Refusal.scale }
@@ -72,7 +111,7 @@ package struct ArtistArtwork: Sendable {
     else { throw Refusal.scale }
     if let target {
       guard target.field == program.fieldExtent,
-        abs(target.intendedSize.width - scale * program.fieldExtent.width) <= 1e-8,
+        program.fieldExtent.preservesAspect(at: target.intendedSize),
         heightMM == nil || heightMM == policy.heightMM else { throw Refusal.scale }
     }
     if let n = estimate.firstViolation { throw Refusal.detail(n) }

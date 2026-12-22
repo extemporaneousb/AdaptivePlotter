@@ -56,7 +56,7 @@ import Testing
     do {
       let nominalWidth: Double?
       if declared {
-        let style = app.drawingStrokeStyle
+        let style = try StrokeStyle(nominalLineWidth: 0.35, penProfileID: app.drawingStrokeStyle.penProfileID)
         let document = try StrokeText.parse(Data(StrokeAuthoring.example.utf8), id: ProgramID(),
           source: StrokeAuthoring.source, style: style)
         let drawing = try Drawing(program: StrokeCompiler.compile(document), input: .none, parent: .none,
@@ -80,7 +80,7 @@ import Testing
         nominalWidth = nil
       }
       let source: DrawingStrokeAppearance.Source = declared ? .nominal : .unknown
-      let widthLabel = declared ? "Nominal stroke widths" : DrawingStrokeAppearance.Source.unknown.label
+      let widthLabel = declared ? "Nominal stroke widths" : "reference pen"
       func matches(_ appearance: DrawingStrokeAppearance) -> Bool {
         appearance.source == source && appearance.widthMM == nominalWidth
       }
@@ -94,15 +94,15 @@ import Testing
         let presentation = app.drawingStudioPresentation
         let preview = try #require(presentation.drawingPreview)
         #expect(preview.plan == plan)
-        #expect(preview.materialStatus == widthLabel)
+        #expect(preview.materialStatus?.contains(widthLabel) == true)
         let geometry = try #require(preview.schedule()?.plane.geometry(in: viewport))
         #expect(!geometry.viewport.lines.isEmpty)
-        #expect(geometry.viewport.lines.allSatisfy { matches($0.appearance) && ($0.projectedWidth != nil) == declared })
+        #expect(geometry.viewport.lines.allSatisfy { matches($0.appearance) && $0.projectedWidth != nil })
         let camera = try #require(presentation.canvas.targetPreview)
         #expect(camera.executionPlanContentHash == plan.contentHash.description)
         let optics = try #require(camera.renderGeometry)
         #expect(!optics.paths.isEmpty)
-        #expect(optics.paths.allSatisfy { matches($0.appearance) && ($0.width != nil) == declared })
+        #expect(optics.paths.allSatisfy { matches($0.appearance) && $0.width != nil })
       }
       try verifyPreview()
       try await library.holdNextDestinationTicketCommit(gate)
@@ -137,8 +137,10 @@ import Testing
       let history = try #require(DrawingReviewGeometry.resolve(record)?.plotPreview)
       let scheduled = try history.schedule()?.geometry
       let paths = try #require(scheduled?.paths)
-      #expect(history.plan == plan && history.materialStatus == widthLabel)
-      #expect(!paths.isEmpty && paths.allSatisfy { matches($0.appearance) && $0.width == nominalWidth })
+      #expect(history.plan == plan && history.materialStatus?.contains(widthLabel) == true)
+      let preparedWidth = try #require(intent.context.deviceCapture?.preparationWidthMM)
+      #expect(preparedWidth == (nominalWidth ?? DrawingMaterialGeometryPolicy.referencePenWidthMM))
+      #expect(!paths.isEmpty && paths.allSatisfy { matches($0.appearance) && $0.width == preparedWidth })
     } catch {
       gate.release()
       await fixture.planGate.release(.cancelled)

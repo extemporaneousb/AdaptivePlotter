@@ -24,13 +24,13 @@ public struct CorpusPresentedCandidate: Codable, Equatable, Sendable, Identifiab
     preview = previewPNG.map(CorpusBlob.init); self.previewRecipe = previewRecipe; self.missing = missing; self.displayGeometry = displayGeometry
   }
 
-  func verify() throws {
+  func verify(target: DrawingTarget? = nil) throws {
     if let attemptUnavailable, (attempt != nil || !CorpusLimits.text(attemptUnavailable)) {
       throw CorpusError.invalid("A linked attempt cannot also claim explicitly missing evidence.")
     }
     if let preview { try preview.verifyPNG() }
     if let previewRecipe {
-      guard let program, let preview, try previewRecipe.verifyPixels(program, bytes: preview.bytes) else {
+      guard let program, let preview, try previewRecipe.verifyPixels(program, bytes: preview.bytes, target: target) else {
         throw CorpusError.invalid("Presented preview does not replay from its recorded recipe.")
       }
     }
@@ -124,7 +124,7 @@ public struct CorpusComparison: Codable, Equatable, Sendable, Identifiable {
       conditions.allSatisfy({ CorpusLimits.text($0.key) && CorpusLimits.text($0.value) }) else {
       throw CorpusError.invalid("Invalid recorded presentation.")
     }
-    for candidate in candidates { try candidate.verify() }
+    for candidate in candidates { try candidate.verify(target: matched?.target) }
     try matched?.verify(candidates)
   }
 }

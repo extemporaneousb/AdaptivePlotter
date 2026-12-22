@@ -24,8 +24,13 @@ struct DrawingExchangePortableFeedbackTests {
     else { Issue.record("Software marker did not target exact human capsule") }
     let marker = try #require(original.assessments[ref.assessment])
     #expect(marker.supersedes.isEmpty && marker.answerType == "adaptiveplotter.recorded-ranking-revision")
-    let decoded = try FlowFeedbackReader.value(FlowPortfolioRanking.self, reference: ref, id: rank.id, package: original)
-    #expect(decoded == rank)
+    let json = try ExchangeJSON.validate(capsule.originalJSON)
+    let response = try #require(json["response"] as? [String: Any])
+    let groups = try #require(response["groups"] as? [[String]])
+    #expect(groups.map { $0.compactMap(UUID.init(uuidString:)) } == rank.orderedGroups)
+    #expect(throws: FlowPortfolioError.self) {
+      try FlowFeedbackReader.pruning(reference: ref, id: rank.id, package: original)
+    }
     await fixture.library.closeLibrary()
   }
 
@@ -55,8 +60,9 @@ struct DrawingExchangePortableFeedbackTests {
       #expect(package.files.entries[path]?.digest == entry.digest)
       #expect(try package.files.record(at: path) == originalBytes[path])
     }
-    let decoded: FlowPortfolioRanking = try FlowFeedbackReader.value(FlowPortfolioRanking.self, reference: ref, id: rank.id, package: package)
-    #expect(decoded.orderedGroups == rank.orderedGroups && !decoded.skipped && !decoded.neither)
+    let exact = try #require(ref.ranking)
+    let capsule = try #require(package.rankingCapsules[exact])
+    #expect(capsule.originalJSON == original.rankingCapsules[exact]?.originalJSON)
     #expect(try await offline.drawings().entries.isEmpty)
     await offline.closeLibrary()
   }
@@ -68,8 +74,15 @@ struct DrawingExchangePortableFeedbackTests {
     let choice = try #require(fixture.pins.snapshot.choices.first)
     let ref = try await fixture.reference("choice", choice.id)
     let package = try await fixture.library.feedback(ref.publication)
-    let decoded = try FlowFeedbackReader.value(FlowPortfolioChoice.self, reference: ref, id: choice.id, package: package)
-    #expect(decoded == choice)
+    #expect(choice.feedback == ref)
+    let assessment = try #require(package.assessments[ref.assessment])
+    let answer = try #require(ExchangeJSON.validate(assessment.originalJSON)["answer"] as? [String: Any])
+    let value = try #require(answer["value"] as? [String: Any])
+    let offered = try #require(value["offeredCandidateIDs"] as? [String])
+    #expect(offered.compactMap(UUID.init(uuidString:)) == choice.offeredCandidateIDs)
+    #expect(throws: FlowPortfolioError.self) {
+      try FlowFeedbackReader.pruning(reference: ref, id: choice.id, package: package)
+    }
     let candidate = try #require(fixture.pins.snapshot.candidates.first { $0.id == choice.candidateID })
     let drawing = try await fixture.library.drawing(try #require(candidate.drawing))
     let capsule = try await fixture.feature(candidate.id, in: package)
@@ -83,13 +96,12 @@ struct DrawingExchangePortableFeedbackTests {
     await fixture.library.closeLibrary()
   }
 
-  @Test("Preserved feedback does not acquire Flow meaning through an unknown question, adapter or marker answer", arguments: ["question", "adapter", "answer"])
+  @Test("An unknown question, reviewer or answer cannot change a historical pruning mask", arguments: ["question", "adapter", "answer"])
   func strictTaskReader(field: String) async throws {
     let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
     let fixture = try ArchivedFeedbackFixture(directory: root)
-    let rank = try #require(fixture.pins.snapshot.rankings.first)
-    let ref = try await fixture.reference("ranking", rank.id)
-    try #require(ref == rank.feedback)
+    let edit = try #require(fixture.pins.snapshot.pruneRevisions.first)
+    let ref = try await fixture.reference("prune", edit.id)
     let original = try await fixture.library.feedback(ref.publication)
     var files: [String: Data] = [:]
     for path in original.files.entries.keys where path.hasPrefix("data/") { files[path] = try original.files.record(at: path) }
@@ -113,7 +125,7 @@ struct DrawingExchangePortableFeedbackTests {
     let selected = FlowPortfolioFeedbackReference(publication: DrawingLibraryFeedbackRef(publication: prepared.package),
       assessment: .init(issuer: ref.assessment.issuer, revision: ref.assessment.revision, digest: .hash(changed)), ranking: ref.ranking)
     #expect(prepared.package.assessments[selected.assessment]?.originalJSON == changed)
-    #expect(throws: (any Error).self) { try FlowFeedbackReader.value(FlowPortfolioRanking.self, reference: selected, id: rank.id, package: prepared.package) }
+    #expect(throws: (any Error).self) { try FlowFeedbackReader.pruning(reference: selected, id: edit.id, package: prepared.package) }
     await fixture.library.closeLibrary()
   }
 
@@ -145,7 +157,7 @@ struct DrawingExchangePortableFeedbackTests {
       let semantic = try JSONDecoder().decode(FlowCanonicalPruneAnswer.self, from: DrawingExchangeFeedbackFixture.json(value))
       #expect(semantic.affectedStrokeIDs == revision.affectedIndices.map { basis[$0] })
       #expect(semantic.removedStrokeIDs == revision.removedIndices.map { basis[$0] })
-      let decoded: FlowPortfolioPruneRevision = try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self, reference: ref, id: revision.id, package: task)
+      let decoded: FlowPortfolioPruneRevision = try FlowFeedbackReader.pruning(reference: ref, id: revision.id, package: task)
       #expect(decoded.action == revision.action && decoded.affectedIndices == revision.affectedIndices)
       #expect(decoded.removedIndices == revision.removedIndices && decoded.parentRevisionID == revision.parentRevisionID)
       #expect(decoded.operationID == revision.operationID)
@@ -155,84 +167,6 @@ struct DrawingExchangePortableFeedbackTests {
     #expect(task.drawings.isEmpty)
     #expect(!task.files.entries.keys.contains { $0.hasPrefix("data/drawings/") || $0.hasPrefix("data/photos/") || $0.hasPrefix("data/inputs/") })
     #expect(task.index.known?.assets.allSatisfy { !["image/png", "image/jpeg"].contains($0.asset.mediaType) } == true)
-    await fixture.library.closeLibrary()
-  }
-
-  @Test("A freshly rehashed predecessor chain remains preservable but rejects unsupported or divergent task meaning", arguments: ["intact", "required-feature", "response", "presentation-order", "feature-basis"])
-  func strictPredecessorChain(mutation: String) async throws {
-    let root = DrawingExchangeFeedbackFixture.root(); defer { try? FileManager.default.removeItem(at: root) }
-    let fixture = try ArchivedFeedbackFixture(directory: root)
-    let rank = try #require(fixture.pins.snapshot.rankings.first)
-    let ref = try await fixture.reference("ranking", rank.id)
-    try #require(ref == rank.feedback)
-    let package = try await fixture.library.feedback(ref.publication)
-    let predecessor = try #require(ref.ranking)
-    var files: [String: Data] = [:]
-    for path in package.files.entries.keys where path.hasPrefix("data/") { files[path] = try package.files.record(at: path) }
-    let rankingPath = "data/rankings/" + predecessor.issuer.uuidString.lowercased() + "/" + predecessor.revision.uuidString.lowercased() + ".json"
-    let old = try #require(files[rankingPath])
-    var ranking = try #require(JSONSerialization.jsonObject(with: old) as? [String: Any])
-    switch mutation {
-    case "intact": break
-    case "required-feature": ranking["requiredFeatures"] = ["example.unknown-predecessor/1"]
-    case "response": ranking["response"] = ["kind": "future-response"]
-    default:
-      var presentations = try #require(ranking["presentations"] as? [[String: Any]])
-      try #require(presentations.count >= 2)
-      if mutation == "presentation-order" { presentations.swapAt(0, 1) }
-      else { presentations[0]["features"] = presentations[1]["features"] }
-      ranking["presentations"] = presentations
-    }
-    let changed = try DrawingExchangeFeedbackFixture.json(ranking)
-    files[rankingPath] = changed
-    let priorPath = "data/assessments/" + ref.assessment.issuer.uuidString.lowercased() + "/" + ref.assessment.revision.uuidString.lowercased() + ".json"
-    let marker = try #require(files[priorPath])
-    let prior = Data(String(decoding: marker, as: UTF8.self).replacingOccurrences(of: predecessor.digest.description,
-      with: ExchangeDigest.hash(changed).description).utf8)
-    files[priorPath] = prior
-    let priorRef = AssessmentRef(issuer: ref.assessment.issuer, revision: ref.assessment.revision, digest: .hash(prior))
-    // The pinned fixture has one response. Make a successor in this disposable
-    // test package only, keeping its task, offered order and features intact.
-    let next = UUID(), nextMarker = UUID(), issuer = predecessor.issuer
-    func wire<T: Encodable>(_ value: T) throws -> Any {
-      try JSONSerialization.jsonObject(with: DrawingArtifactCoding.encoder().encode(value))
-    }
-    var successor = try ExchangeJSON.validate(old)
-    var navigation = try #require(successor["flowNavigation"] as? [String: Any])
-    navigation["id"] = next.uuidString
-    navigation["supersedesID"] = rank.id.uuidString
-    successor["flowNavigation"] = navigation
-    successor["ref"] = try wire(ExchangeIdentity(issuer: issuer, revision: next))
-    let bytes = try DrawingExchangeFeedbackFixture.json(successor)
-    let exact = RankingCapsuleRef(issuer: issuer, revision: next, digest: .hash(bytes))
-    files["data/rankings/" + issuer.uuidString.lowercased() + "/" + next.uuidString.lowercased() + ".json"] = bytes
-    var event = try ExchangeJSON.validate(marker)
-    event["ref"] = try wire(ExchangeIdentity(issuer: issuer, revision: nextMarker))
-    event["supersedes"] = try wire([priorRef])
-    event["targets"] = [["kind": "ranking-capsule", "ref": try wire(exact)]]
-    event["answer"] = ["type": "adaptiveplotter.recorded-ranking-revision", "value": try wire(exact)]
-    let current = try DrawingExchangeFeedbackFixture.json(event)
-    files["data/assessments/" + issuer.uuidString.lowercased() + "/" + nextMarker.uuidString.lowercased() + ".json"] = current
-    let assessment = AssessmentRef(issuer: issuer, revision: nextMarker, digest: .hash(current))
-    var index = try ExchangeJSON.validate(try #require(files["data/exchange.json"]))
-    index["assessments"] = try wire([assessment])
-    index["rankingCapsules"] = try wire([exact])
-    files["data/exchange.json"] = try DrawingExchangeFeedbackFixture.json(index)
-    let rebuilt = try FlowFeedbackCarrier.prepare(files)
-    defer { try? FileManager.default.removeItem(at: rebuilt.temporaryRoot) }
-    let selected = FlowPortfolioFeedbackReference(publication: DrawingLibraryFeedbackRef(publication: rebuilt.package),
-      assessment: assessment, ranking: exact)
-    let exactPredecessor = RankingCapsuleRef(issuer: predecessor.issuer, revision: predecessor.revision, digest: .hash(changed))
-    #expect(rebuilt.package.rankingCapsules[exactPredecessor]?.originalJSON == changed)
-    #expect(rebuilt.package.assessments[assessment]?.supersedes == [priorRef])
-    if mutation == "intact" {
-      let decoded = try FlowFeedbackReader.value(FlowPortfolioRanking.self, reference: selected, id: next, package: rebuilt.package)
-      #expect(decoded.supersedesID == rank.id && decoded.orderedGroups == rank.orderedGroups)
-    } else {
-      #expect(throws: (any Error).self) {
-        try FlowFeedbackReader.value(FlowPortfolioRanking.self, reference: selected, id: next, package: rebuilt.package)
-      }
-    }
     await fixture.library.closeLibrary()
   }
 
@@ -271,10 +205,6 @@ struct DrawingExchangePortableFeedbackTests {
     // must not silently substitute its nested receipt's original descriptor.
     #expect(try changed.package.files.record(capsule.producer.record.object) == package.files.record(capsule.producer.record.object))
     #expect(throws: (any Error).self) { try FlowFeedbackReader.feature(asset, package: changed.package) }
-    let selected = FlowPortfolioFeedbackReference(publication: DrawingLibraryFeedbackRef(publication: changed.package), assessment: ref.assessment, ranking: ref.ranking)
-    #expect(throws: (any Error).self) {
-      try FlowFeedbackReader.value(FlowPortfolioRanking.self, reference: selected, id: rank.id, package: changed.package)
-    }
     await fixture.library.closeLibrary()
   }
 

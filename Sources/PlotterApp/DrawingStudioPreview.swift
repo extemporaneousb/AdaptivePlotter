@@ -142,7 +142,11 @@ struct DrawingStudioPreview: Hashable, Sendable {
 
   var materialStatus: String? {
     guard let material, material.profileKey != nil else {
-      if unknownAuthoredWidth { return DrawingStrokeAppearance.Source.unknown.label }
+      if unknownAuthoredWidth {
+        let label = DrawingStrokeAppearance.Source.unknown.label
+        guard let width = capturedDevice?.preparationWidthMM else { return label }
+        return "\(label) · \(width.formatted()) mm reference pen"
+      }
       return retained && prepared == nil && intent == nil ? "Stored nominal stroke styles" : "Nominal stroke widths"
     }
     let substitution = !unknownAuthoredWidth && (preparedPlot?.substitutesAuthoredWidth ?? (plan?.strokes.contains {

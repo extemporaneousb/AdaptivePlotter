@@ -16,7 +16,7 @@ package struct StudioArtistDraft<Evidence: Sendable>: Sendable {
   package init(drawing: Drawing, artifacts: Evidence, provenance: ArtistProvenance,
     pendingInput: FrozenImageInputRecord? = nil, dependencies: [DrawingRef] = [],
     use: ArtistCapture.Use = .executed) throws {
-    guard let route = StudioArtists.artwork.first(where: { $0.id == provenance.identity.artist }) else {
+    guard let route = StudioArtists.authoringRoutes.first(where: { $0.id == provenance.identity.artist }) else {
       throw DrawingExchangeError.invalidProducer(drawing.producer.id)
     }
     try self.init(drawing: drawing, artifacts: artifacts, provenance: provenance, route: route,
@@ -140,7 +140,7 @@ package enum StudioArtists {
   /// Only the host may issue a draft. The portable receipt contains no source
   /// pixels, instructions, settings, target readback or application credentials.
   package static func draw<A: Artist>(_ artist: A, request: ArtistRequest<A.Settings>,
-    input: StudioPreparedPhoto? = nil, host: ArtistHost = .shared) async throws -> StudioArtistDraft<ArtistArtwork> {
+    style: StrokeStyle, input: StudioPreparedPhoto? = nil, host: ArtistHost = .shared) async throws -> StudioArtistDraft<ArtistArtwork> {
     let identity = request.identity
     guard isIndependent(identity) else { throw DrawingExchangeError.invalidProducer(identity.artist) }
     let link: SourceLink<ImageInputRef>
@@ -154,15 +154,12 @@ package enum StudioArtists {
     }
     let result = try await host.draw(artist, request: request)
     let program = try result.requireProgram()
+    guard program.strokes.allSatisfy({ $0.style == style }) else { throw ArtistArtwork.Refusal.penOrRole }
     if let input, program.fieldExtent != input.field { throw DrawingExchangeError.mismatchedParent }
-    if let size = request.requestedSize {
-      guard abs(size.width - size.height * program.fieldExtent.width / program.fieldExtent.height) <= 1e-8
-        else { throw ArtistArtwork.Refusal.scale }
-    }
-    let artwork = try ArtistArtwork(program, heightMM: request.requestedSize?.height, target: request.target)
     let units = try DrawingUnits(intendedPhysicalFieldMM: request.requestedSize.map {
       try Size2<FieldSpace>(width: $0.width, height: $0.height)
     })
+    let artwork = try ArtistArtwork(program, units: units, target: request.target)
     let receipt = try artistReceipt(result.provenance, program: program)
     let drawing = try Drawing(program: program, input: link, parent: .none, producer: receipt, units: units)
     return try StudioArtistDraft(drawing: drawing, artifacts: artwork, provenance: result.provenance,
@@ -240,25 +237,22 @@ package enum StudioArtists {
     id: PortraitFlowProducerClaim.producerID, revision: PortraitFlowProducerClaim.version, title: "Native Flow",
     help: "Trace a prepared crop for comparison or redraw a verified Flow recipe at a new size.",
     symbol: "scribble", accessibilityID: "drawing.flow", input: .photo)) { PortraitFlowDrawingProducer(host: $0) }
-  package static let population = Route(descriptor: Descriptor(
-    id: DrawingProducerReceipt.populationID, revision: "1", title: "Draw",
-    help: "Draw different interpretations of this crop on this Mac.",
-    symbol: "square.grid.3x2.fill", accessibilityID: "population.generate", input: .photo)) { PopulationNativeProducer(host: $0) }
-  package static let artwork = [codex.descriptor, stroke.descriptor, flow.descriptor, population.descriptor]
+
+  fileprivate static let authoringRoutes = [codex.descriptor, stroke.descriptor, flow.descriptor]
+  package static let artwork = authoringRoutes + gallery.map(\.descriptor)
 
   static func validate(_ descriptors: [Descriptor]) throws {
-    let ids = descriptors.map(\.id) + components.map(\.id)
-    guard Set(ids).count == ids.count,
-      descriptors.allSatisfy({ !$0.id.isEmpty && !$0.revision.isEmpty }) else {
+    guard Set(descriptors.map(\.id)).count == descriptors.count,
+      Set(descriptors.map(\.accessibilityID)).count == descriptors.count,
+      descriptors.allSatisfy({ !$0.id.isEmpty && !$0.revision.isEmpty && !$0.title.isEmpty
+        && !$0.help.isEmpty && !$0.symbol.isEmpty && !$0.accessibilityID.isEmpty }) else {
       throw DrawingExchangeError.malformed("Duplicate or incomplete Studio artist registration")
     }
-    try validateComponents()
   }
 
   package static func guide() throws -> String {
     try validate(artwork)
     let rows = artwork.map { "**\($0.title)** · \($0.help)" }
-    return (["# Portrait Studio artist guide"] + rows + ["# Population mark sources", try PopulationMarkSource.guide()])
-      .joined(separator: "\n\n")
+    return (["# Portrait Studio artist guide"] + rows).joined(separator: "\n\n")
   }
 }

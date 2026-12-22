@@ -257,7 +257,10 @@ extension VisionWorker {
         guard blur <= 4 else { exclusions["blur", default: 0] += 1; continue }
         let left = Double(band.lowerBound - scanRadius) - 0.5
         let right = Double(band.upperBound - scanRadius) + 0.5
-        guard right - left >= 3 else { exclusions["insufficient-resolution", default: 0] += 1; continue }
+        guard right - left >= Double(DrawingMaterialMeasurementPolicy.minimumBandPixels) else {
+          exclusions["insufficient-resolution", default: 0] += 1
+          continue
+        }
         // Edges are in the result-frame coordinates. Undo the retained alignment
         // before applying the registration, which belongs to the baseline frame.
         let first = try Point2<CameraPixelSpace>(x: cx + cameraNX * left + Double(shiftX),

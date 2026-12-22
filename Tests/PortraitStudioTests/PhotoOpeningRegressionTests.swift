@@ -12,7 +12,7 @@ import Testing
 @Suite("Photo opening and navigation", .serialized)
 @MainActor
 struct PhotoOpeningRegressionTests {
-  @Test("Selecting a library-only original before the window opens needs no drawing or generation")
+  @Test("Selecting a library-only original before the window opens needs no drawing")
   func coldPhotoSelection() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -24,7 +24,7 @@ struct PhotoOpeningRegressionTests {
     let model = PortraitAuthoringModel(library: library)
     #expect(await model.selectPhoto(photo.reference) == nil)
     #expect(model.hasLoadedPhoto(photo.reference) && model.sourceData == bytes)
-    #expect(model.population.rounds.isEmpty)
+    #expect(model.gallery.review == nil)
     #expect(try await library.drawings(in: .photo(photo.reference)).entries.isEmpty)
     #expect(await model.shutdown())
     await library.closeLibrary()
@@ -175,17 +175,13 @@ struct PhotoOpeningRegressionTests {
     await model.recoverAutosave()
     #expect(try await library.recordRevision() == committed)
     try #require(!model.needsRecovery && model.loadedPhoto?.metadata.title == "Rename after interruption")
-    model.population.options = .init(cropToFace: false, removeBackground: false, manualRegion: region)
-    await model.generatePopulation(seed: 47)
-    let member = try #require(model.population.members.first?.id)
-    await model.judgePopulation(.parent, targets: [member])
-    try #require(model.population.review?.events.last?.vote == .parent)
-    let saved = try #require(await model.savePopulationMember(member))
+    model.gallery.options = .init(cropToFace: false, removeBackground: false, manualRegion: region)
+    let saved = try await FixedArtistFixture.drawAndSave(model)
     #expect(try await library.drawing(saved).reference == saved)
     #expect(await model.shutdown())
     let reopened = PortraitAuthoringModel(directory: root)
     await reopened.open()
-    #expect(reopened.hasLoadedPhoto(photo) && reopened.population.options.manualRegion == region)
+    #expect(reopened.hasLoadedPhoto(photo) && reopened.gallery.options.manualRegion == region)
     #expect(await reopened.shutdown())
     probe.expectIdle()
   }
@@ -225,7 +221,7 @@ struct PhotoOpeningRegressionTests {
     model.publicationBarrier = { if $0 == .willReadPhoto(photo) { try? FileManager.default.moveItem(at: catalog, to: moved) } }
     await model.open()
     try #require(FileManager.default.fileExists(atPath: moved.path))
-    #expect(model.needsRecovery && model.photoStore == nil && model.populationStore == nil && model.currentPhotoRef == nil)
+    #expect(model.needsRecovery && model.photoStore == nil && model.gallery.review == nil && model.currentPhotoRef == nil)
     try FileManager.default.moveItem(at: moved, to: catalog)
     model.publicationBarrier = nil
     await model.recoverAutosave()
@@ -240,22 +236,20 @@ struct PhotoOpeningRegressionTests {
     #expect(await reopened.shutdown())
   }
 
-  @Test("Queued work turns into replaceable generation without leaving photo navigation disabled")
+  @Test("Photo navigation reenables when a queued operation completes")
   func navigationReactsWhenWorkBecomesCancellable() async {
     let model = PortraitAuthoringModel(directory: DrawingEditFixture.root())
-    await model.perform("Preparing generation…", kind: .read) {
-      let invalidated = OSAllocatedUnfairLock(initialState: false)
+    let invalidated = OSAllocatedUnfairLock(initialState: false)
+    await model.perform("Preparing the photo…", kind: .read) {
       let before = withObservationTracking {
         model.canNavigatePhotos
       } onChange: {
         invalidated.withLock { $0 = true }
       }
       #expect(!before)
-      model.generationActive = true
-      #expect(model.canNavigatePhotos)
-      #expect(invalidated.withLock { $0 }, "SwiftUI must reevaluate disabled photo buttons before work finishes.")
-      model.generationActive = false
     }
+    #expect(model.canNavigatePhotos)
+    #expect(invalidated.withLock { $0 }, "SwiftUI must reevaluate disabled photo buttons when the read completes.")
     #expect(await model.shutdown())
   }
 
@@ -324,7 +318,7 @@ struct PhotoOpeningRegressionTests {
     #expect(await model.shutdown())
   }
 
-  @Test("Restoring the saved crop and reopening a generation publishes exactly one photo route")
+  @Test("Restoring the saved crop publishes one photo route without regenerating the gallery")
   func savedCropAndSingleSelection() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -333,28 +327,26 @@ struct PhotoOpeningRegressionTests {
     await prior.addPhoto(data: FlowAuthoringFixture.image(3), title: "Saved crop")
     let options = PortraitAnalysisOptions(cropToFace: false, removeBackground: false,
       manualRegion: .init(x: 0.02, y: 0.03, width: 0.89, height: 0.94))
-    prior.population.options = options
-    await prior.generatePopulation(seed: 47)
-    let generation = try #require(prior.population.current?.summary)
+    prior.gallery.options = options
+    let photo = try #require(prior.currentPhotoRef)
+    _ = try await FixedArtistFixture.draw(prior)
     #expect(await prior.shutdown())
 
     let model = PortraitAuthoringModel(directory: root)
     await model.open()
-    #expect(model.hasLoadedPhoto(generation.photo) && model.population.options == options)
+    #expect(model.hasLoadedPhoto(photo) && model.gallery.options == options)
     await model.addPhoto(data: FlowAuthoringFixture.image(5), title: "Different original")
-    #expect(model.population.options != options)
+    #expect(model.gallery.options != options)
     var selected = [PhotoRef]()
     let sidebar = PortraitAuthoringSidebar(model: model, photoSelected: { selected.append($0) })
-    await sidebar.openPhoto(generation.photo)
-    #expect(model.population.selectedID == nil && model.population.options == options)
-    try #require(await model.openPopulation(generation.id, photo: generation.photo))
-    #expect(selected == [generation.photo])
-    #expect(model.population.selectedID == generation.id && model.population.options == options)
+    await sidebar.openPhoto(photo)
+    #expect(model.gallery.review == nil && model.gallery.options == options)
+    #expect(selected == [photo])
     #expect(await model.shutdown())
   }
 
-  @Test("An unavailable adopted original drops the preceding population and retries the exact photo")
-  func unavailablePhotoDropsPreviousPopulation() async throws {
+  @Test("An unavailable adopted original hides the preceding gallery and retries the exact photo")
+  func unavailablePhotoHidesPreviousGallery() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
     let model = PortraitAuthoringModel(directory: root)
@@ -364,15 +356,17 @@ struct PhotoOpeningRegressionTests {
     let target = try #require(model.currentPhotoRef)
     let hash = DrawingArtifactCoding.sha256(bytes)
     let object = root.appendingPathComponent("objects/sha256/" + hash)
-    await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "First population")
-    model.population.options = .init(cropToFace: false, removeBackground: false)
-    await model.generatePopulation(seed: 47)
-    try #require(model.population.selectedID != nil)
+    await model.addPhoto(data: FlowAuthoringFixture.image(3), title: "First gallery")
+    model.gallery.options = .init(cropToFace: false, removeBackground: false)
+    let prior = try #require(model.currentPhotoRef)
+    let card = try await FixedArtistFixture.draw(model)
+    try #require(model.gallery.showing(prior))
     try FileManager.default.removeItem(at: object)
     let failure = await model.selectPhoto(target)
     #expect(failure != nil && !model.needsRecovery)
     #expect(model.currentPhotoRef == target && !model.hasLoadedPhoto(target))
-    #expect(model.population.selectedID == nil && model.population.review == nil && model.population.members.isEmpty)
+    #expect(!model.gallery.showing(target))
+    #expect(model.gallery.review?.photo == prior && model.gallery.review?.cards.first?.id == card.id)
     try bytes.write(to: object)
     #expect(await model.selectPhoto(target) == nil)
     #expect(model.hasLoadedPhoto(target) && model.sourceData == bytes)

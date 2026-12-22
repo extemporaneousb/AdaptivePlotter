@@ -225,18 +225,14 @@ struct ArtistHostTests {
     #expect(state.compilations == 1 && state.retainedPoints > 0 && state.cancelledCompilations == 0)
   }
 
-  @Test("Preparing a composite honors its budget without compiling any geometry")
-  func preparationBudget() async throws {
+  @Test("An over-budget drawing is refused before compilation")
+  func refusalBeforeCompilation() async throws {
     let host = ArtistHost()
     let bounded = try request(budget: .init(maximumStrokes: 1, maximumPoints: 1, maximumFeedbackCalls: 0))
     let document = try DrawingProgramCatalog.document(for: .circle, style: bounded.settings.stroke)
-    do {
-      _ = try await host.prepare(FixedArtist(document: document), request: bounded)
-      Issue.record("An over-budget composite was returned")
-    } catch let failure as ArtistInvocationFailure {
-      #expect(failure.diagnostic == .pointBudget(maximum: 1))
-      #expect(failure.provenance.input == .blank && failure.provenance.budget == bounded.budget)
-    }
+    let result = try await host.draw(FixedArtist(document: document), request: bounded)
+    #expect(result.program == nil && result.diagnostics == [.pointBudget(maximum: 1)])
+    #expect(result.provenance.input == .blank && result.provenance.budget == bounded.budget)
     #expect(await host.statistics().compilations == 0)
   }
 

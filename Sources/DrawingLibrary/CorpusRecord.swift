@@ -117,15 +117,20 @@ public struct CorpusPreviewRecipe: Codable, Equatable, Sendable {
     }
     if let physicalWidthMM {
       let size = try Size2<FieldSpace>(width: physicalWidthMM, height: physicalHeightMM)
-      return try ArtistArtwork(program, units: .init(nominalPenWidthMM: appearance?.widthMM,
-        intendedPhysicalFieldMM: size), target: target)
+      guard program.fieldExtent.preservesAspect(at: size) else { throw ArtistArtwork.Refusal.scale }
     }
-    return try ArtistArtwork(program, heightMM: physicalHeightMM, target: target, nominalPenWidthMM: appearance?.widthMM)
+    // A recipe records how the ink looked. It cannot override the authored
+    // pen. Only the admitted target can establish a different material width.
+    let artwork = try ArtistArtwork(program, heightMM: physicalHeightMM, target: target)
+    if let width = appearance?.widthMM, width != artwork.estimate.policy.penWidthMM {
+      throw ArtistArtwork.Refusal.penOrRole
+    }
+    return artwork
   }
 
   /// A forensic replay may need the exact bytes of a discontinued renderer.
   /// These bytes do not represent permission to display the archived image.
-  func verifyPixels(_ program: DrawingProgram, bytes: Data) throws -> Bool {
+  func verifyPixels(_ program: DrawingProgram, bytes: Data, target: DrawingTarget? = nil) throws -> Bool {
     if renderer == PortraitDrawingPreview.comparisonRenderer, physicalHeightMM == 100, appearance == nil {
       let extent = program.fieldExtent
       let field = try AxisAlignedBounds<FieldSpace>(minX: 0, minY: 0, maxX: extent.width, maxY: extent.height)
@@ -136,7 +141,7 @@ public struct CorpusPreviewRecipe: Codable, Equatable, Sendable {
       return try PortraitDrawingPreview.verifiesLegacy(bytes, program: program, physicalHeightMM: physicalHeightMM, appearance: appearance)
     }
     guard renderer == PortraitDrawingPreview.artworkRenderer else { return false }
-    return try render(program) == bytes
+    return try artwork(program, target: target).referencePNG() == bytes
   }
 }
 
@@ -391,7 +396,7 @@ public struct CorpusAttempt: Codable, Equatable, Sendable, Identifiable {
     }
     if let preview { try preview.verifyPNG() }
     if let previewRecipe {
-      guard let program, let preview, try previewRecipe.verifyPixels(program, bytes: preview.bytes) else {
+      guard let program, let preview, try previewRecipe.verifyPixels(program, bytes: preview.bytes, target: provenance?.target) else {
         throw CorpusError.invalid("Preview does not replay from its pinned render inputs.")
       }
     }

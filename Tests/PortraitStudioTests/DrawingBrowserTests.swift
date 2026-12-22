@@ -6,7 +6,7 @@ import PlotterTestSupport
 import PortraitArtists
 import PortraitCore
 import PortraitLibrary
-import PortraitStudioUI
+@testable import PortraitStudioUI
 import SwiftUI
 import Testing
 @testable import PortraitStudio
@@ -50,10 +50,8 @@ struct DrawingBrowserTests {
     let bytes = FlowAuthoringFixture.image(4)
     await authoring.addPhoto(data: bytes, title: "Photo A")
     let photo = try #require(authoring.currentPhotoRef)
-    authoring.population.options = .init(cropToFace: false, removeBackground: false)
-    await authoring.generatePopulation(seed: 47)
-    let member = try #require(authoring.population.members.max(by: { $0.lines.count < $1.lines.count }))
-    let original = try #require(await authoring.savePopulationMember(member.id))
+    authoring.gallery.options = .init(cropToFace: false, removeBackground: false)
+    let original = try await FixedArtistFixture.drawAndSave(authoring)
     let saved = try await library.drawing(original)
     try #require(saved.program.strokes.count > 1)
     let child = try saved.applying(.remove([saved.program.strokes[0].id]), to: original, programID: ProgramID())

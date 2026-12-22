@@ -10,7 +10,7 @@ import Testing
 
 @Suite("Studio artist registration and draft admission", .serialized)
 struct StudioArtistRegistryTests {
-  @Test("Discovering the guide and commands is passive", .enabled(if: ProcessInfo.processInfo.environment["STUDIO_BASELINE_ROOT"] != nil))
+  @Test("Discovering the guide and commands is passive")
   @MainActor func discovery() async throws {
     let root = DrawingEditFixture.root()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -24,7 +24,8 @@ struct StudioArtistRegistryTests {
     let commands = actions.actions
     #expect(commands.map(\.id) == [StudioArtists.codex.descriptor.id, StudioArtists.stroke.descriptor.id])
     #expect(commands.allSatisfy { $0.artist.availability($0.context).ready })
-    #expect(StudioArtists.artwork.count == 4)
+    #expect(Set(StudioArtists.artwork) == Set(StudioArtists.gallery.map(\.descriptor) + [
+      StudioArtists.flow.descriptor, StudioArtists.codex.descriptor, StudioArtists.stroke.descriptor]))
     for route in StudioArtists.artwork {
       #expect(guide.contains(route.title))
       #expect(route.availability(.verifying) == .pending)
@@ -36,7 +37,10 @@ struct StudioArtistRegistryTests {
       }
     }
     #expect(!StudioArtists.flow.descriptor.availability(.blank).ready)
-    #expect(!StudioArtists.population.descriptor.availability(.blank).ready)
+    for artist in StudioArtists.gallery {
+      #expect(!artist.descriptor.availability(.blank).ready)
+      #expect(artist.descriptor.availability(.photo).ready)
+    }
     #expect(!StudioArtists.stroke.descriptor.availability(.photo).ready)
     #expect(StudioArtists.codex.descriptor.availability(.photo).ready)
     #expect(throws: DrawingExchangeError.self) {

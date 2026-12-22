@@ -68,7 +68,7 @@ protocol facts do not establish the identity or physical behavior of the live fi
 The [Portrait Studio baseline](../README.md#portrait-studio-development-baseline)
 records the pre-extraction `PlotterApp` implementation and frozen renderer outputs.
 The two macOS applications have distinct owners. `PortraitStudio` opens the
-authoring catalog and composes photo acquisition, population studies, direct
+authoring catalog and composes photo acquisition, the fixed artist gallery, direct
 Stroke text and Codex authoring.
 `AdaptivePlotter` receives a selected immutable revision and owns placement,
 machine calibration, execution and physical evidence.
@@ -79,12 +79,12 @@ consent, cancellation and the active Drawing selection. The Codex artist
 parses returned Stroke through the same ArtistHost and compiler as other
 artists. Photo-backed requests send a PNG derived from the verified crop.
 [`StudioPreparedPhoto`](../Sources/PortraitArtists/StudioPreparedPhoto.swift) verifies a retained ImageInput or a draft input made from
-the active frame or displayed population raster. Only saving a photo-backed
+the active frame or displayed gallery raster. Only saving a photo-backed
 result admits the draft input in the same transaction as its Drawing.
 The original stays with its Library and DX custody. The transport
 and correction preflight share the limit on the UTF-8 bytes of the composed
-prompt, including JSON escaping. A matched Flow run uses the same prepared
-raster, target and request budget. A local comparison binds ordered
+prompt, including JSON escaping. A matched Flow comparison uses the same
+prepared raster and request budget with no device target. A local comparison binds ordered
 alternatives to exact attempts and an exposure. The operator can reject both.
 Earlier private model assessments retain their original rubric and permissions.
 
@@ -113,23 +113,20 @@ before the actor clears earlier canceled waiters. Only a live waiter can adopt
 the completed result for reuse. SwiftSketch owns a separate process slot and
 requires continuing demand plus a verified current runtime.
 
-`PortraitArtists` owns native rendering, `FlowArtistRecipe`, retained mark
-descriptions, population sources and evolution. Native portrait renderers pass
-a bound raster and its source geometry to the host. Flow holds bounded source
-decode, crop evidence and mark workspaces independently. The pinned local
-SwiftSketch adapter authors crop-space strokes from raw model curves.
-Population and Evolution compose normalized marks before a selected output
-passes the compiler. Procedural catalog entries build typed documents in
-`PlotterModel` for the device draft path.
+`PortraitArtists` owns native rendering, `FlowArtistRecipe`, crop preparation
+and local artist registration. Native tracers resolve their proposed marks at
+the requested physical size before emitting a Stroke document. The optional
+SwiftSketch adapter maps raw model curves back to the crop. A new artist may
+construct its document directly. Procedural catalog entries build typed
+documents in `PlotterModel` for the device draft path.
 
 `DrawingLibrary` owns the concrete actor, strict schema-12 SQLite catalog,
 writer lease, transactional metadata, immutable `objects/sha256` assets and
 current Drawing Exchange import/export. `PortraitLibrary` uses that owner for
-`StudioPhotoStore`, `StudioPopulationStore` and explicit `StudioFlowArchive`
-recovery. The photo sidebar counts ordinary retained revisions using
-`drawingCountsByPhoto` and pages those same records. Saving a population
-member publishes its Drawing and Save event together. Unsaved generations and
-archived previews do not contribute to the saved Drawing count.
+`StudioPhotoStore`, `StudioDecisionStore`, saved drawing proofs and explicit
+`StudioFlowArchive` recovery. The photo sidebar counts ordinary retained
+revisions using `drawingCountsByPhoto` and pages those same records. Draft
+previews and comparisons never contribute to the saved Drawing count.
 
 The `Drawing` module supplies neutral destination request and response values. The
 `PortraitLibrary` destination service serializes short metadata transitions through
@@ -202,15 +199,16 @@ offline Python performs independent carried binding/media/eligibility checks.
 Neither adapter interprets unknown annotations as physical evidence or grants
 retry/activation authority.
 
-The [Portrait Studio workflow](PORTRAIT_STUDIO.md#build-a-portfolio) uses
-`PortraitAuthoringModel` for photo selection, generation and the durable
-operation queue. `PopulationWorkspace` holds the active cohort and playback
-token. `PopulationPairSession` owns a single timed comparison, its question
-identity and correction history. `PortraitAuthoringRenderer` holds the
-prepared source and a crop cache with indexes keyed by source set.
-The study chooser and [artist guide](PORTRAIT_STUDIO.md#author-an-artist)
-use the Studio registry’s population components. See [Studio drawing and learning integration](#studio-drawing-and-learning-integration)
-for the boundaries between generation, evidence and explicit archive reads.
+The [Portrait Studio workflow](PORTRAIT_STUDIO.md#explore-artists) uses
+`PortraitAuthoringModel` for photo selection and the durable operation queue.
+[StudioGallery](../Sources/PortraitStudioUI/StudioGallery.swift) holds one
+in-memory batch per window. It prepares the selected crop once and invokes
+each requested artist independently in sequence. The active review owns
+its attempts, save intents and original photo across navigation. Cancellation
+drains the current call and suppresses late results. The
+[artist guide](PORTRAIT_STUDIO.md#author-an-artist) describes registration.
+See [Studio drawing and learning integration](#studio-drawing-and-learning-integration)
+for proof, comparison and explicit archive reads.
 
 Portrait Studio defaults to `~/Library/Application Support/PortraitStudio/DrawingLibrary/`
 and accepts an absolute `--library` override. AdaptivePlotter uses a destination
@@ -228,8 +226,8 @@ and parent reference. Equal geometry can belong to different authored revisions.
 Nominal physical width is optional. For operating instructions and file formats
 see the [Studio guide](PORTRAIT_STUDIO.md).
 
-The SwiftSketch protocol, client and converter support the live Model studies
-source. Frozen baseline checks retain historical kernel comparisons.
+The SwiftSketch protocol, client and converter support the optional local
+artist. Frozen baseline checks retain historical kernel comparisons.
 
 ```text
 EpisodeCore
@@ -329,14 +327,14 @@ DrawingLibrary -> PortraitCore + PlotterModel + CSQLite
 
 PortraitArtists -> Drawing + PortraitCore + PlotterModel
   native rendering, Flow replay, source preparation and SwiftSketch inference
-  population mark sources, geometry, breeding and scoring
+  fixed photo artists and proposal geometry
 
 PortraitLibrary -> DrawingLibrary + PortraitCore + PortraitArtists + PlotterModel + PlotterRuntime
-  photo and population persistence, explicit historical Flow reader
+  photo persistence, saved artwork proofs, human decisions and explicit historical Flow reader
   Drawing selection facade and exact staged-run association through the common library
 
 PortraitStudioUI -> DrawingLibrary + PortraitCore + PortraitArtists + PortraitLibrary + PlotterModel + PlotterRuntime
-  acquisition, serial rendering, population review and explicit archive recovery
+  acquisition, serial rendering, artist gallery, comparison and explicit archive recovery
   Stroke and Codex authoring, private corpus review and shared Drawing editor
 
 PortraitStudio -> DrawingLibrary + PortraitCore + PortraitArtists + PortraitLibrary + PortraitStudioUI + PlotterModel + PlotterRuntime
@@ -1669,7 +1667,7 @@ schedule across fresh controller probes.
 `DrawingRenderGeometry` carries ordered stroke IDs, appearance and points in
 explicit field, machine or pixel space. `DrawingViewportTransform` applies the
 same bounded aspect-fit and inverse for native paint and selection. Studio's
-editor, thumbnails, Population and comparison views, and bitmap training
+editor, thumbnails, artist gallery and comparison views, and bitmap training
 outputs consume these projections. The source-photo and camera surfaces map
 through their captured input or registration transforms. Borders, hit regions
 and selection decoration belong to the UI. Viewport changes repaint geometry,
@@ -2700,48 +2698,54 @@ physical holdout evaluation remain unfinished product work.
 
 [Artist](../Sources/Drawing/Artist.swift) is the artwork interface. The
 type of its settings describes configuration. Its only output is a StrokeDocument.
-[StudioArtists](../Sources/PortraitArtists/StudioArtists.swift) binds the four
-built-in UI actions to typed handlers. New local artists use the same host
-without joining that list. [ArtistArtwork](../Sources/Drawing/ArtistArtwork.swift)
-binds the compiled program to its validated pen and scale. The Stroke compiler
-owns structural validity. Review additionally requires ordinary drawing strokes,
-a single pen, the request budget, an aspect-preserving scale, useful path lengths,
-resolvable spans and a complete material clearance check. The default reference
-height is 100 mm. A retained or requested size changes both the check and
-the displayed stroke width. A target can impose stronger restrictions.
+[StudioArtists](../Sources/PortraitArtists/StudioArtists.swift) binds
+registered actions to typed handlers. Local artists use the same host
+without requiring a registry entry for downstream operations.
+[ArtistArtwork](../Sources/Drawing/ArtistArtwork.swift) binds the compiled
+program to its validated pen and scale. The Stroke compiler owns structural
+validity. Review additionally requires ordinary drawing strokes, a single
+pen, the request budget, an aspect-preserving scale, useful path lengths,
+resolvable spans and a complete material clearance check. The gallery
+requests a 200 mm height by default. A target or retained size governs
+when applicable. The fallback height for unscaled work is 100 mm.
+
+The half-width span threshold is a Studio heuristic. Reference, nominal and
+measured pen widths have distinct provenance. Controller readback or a
+simulated axis resolution can raise the corresponding unrotated step limit
+when a target is present. Step increments cannot establish how closely ink
+marks can be placed on a given paper.
 
 [StudioArtworkCanvas](../Sources/PortraitStudioUI/StudioArtworkCanvas.swift)
 projects admitted artwork. Library thumbnails, direct Stroke previews, agent
-guides, comparisons and ranking use the same admission. Both alternatives
+guides, gallery cards and comparisons use the same admission. Both alternatives
 pass before rasterization. A saved appearance or historical bitmap alone
 cannot supply live artwork. Corpus verification can reproduce historical bytes
 offline. The review view requires a matching rendering from the checked program.
 A failed agent proposal can supply diagnostic text for an approved repair.
-The editor rechecks the actual surviving stroke set after a change. A failed
-edit leaves Undo available. Source overlays and picking use the admitted paths.
-Plotter separately verifies the placed and quantized execution schedule.
+The editor checks the exact proposed stroke set before accepting a change.
+A refusal leaves geometry and undo history intact. Overlays and picking
+use the admitted paths. Plotter separately verifies the placed and
+quantized execution schedule.
 
-Both Drawing command surfaces use
-`StudioDraftActions`. The packaged guide enumerates the same registrations.
-Reading availability never loads an image, runs a worker or submits a request.
+`StudioDraftActions` exposes direct authoring tools. The gallery enumerates
+fixed artist descriptors. Reading availability never loads an image, runs
+a worker or submits a request.
 
 | Operation | Admission and dependencies |
 | --- | --- |
 | Author Stroke | Exact local UTF-8, explicit blank field, parser and compiler diagnostics |
 | Prompt Agent | DrawingModelProvider accepts the approved instructions and optional prepared crop. Codex discovers model and reasoning options offline and pins both for each separately approved correction. |
 | Native Flow | Prepared crop for comparison, exact retained recipe and verified ancestry for redraw |
-| Generate population | Study and checked mark bank, ordered selection and stable saved stroke mapping |
+| Explore Artists | One prepared crop, requested size and style per batch. A separate explicit action runs local SwiftSketch. |
 
-[PopulationMarkSource](../Sources/PortraitArtists/PopulationMarkSource.swift)
-provides private proposal strategies and study configurations. Four historical
-keys decode for replay only. [PopulationSelection](../Sources/PortraitArtists/PopulationSelection.swift)
-freezes checked marks as one typed artist. Synchronous search and asynchronous
-publication use the same document construction, [host](../Sources/Drawing/ArtistHost.swift)
-budget checks and Stroke compiler. Save matches the exact reviewed program. A Studio draft holds the
-Drawing, its pending input and dependencies, bound invocation provenance and
-compiler reuse status. The ordinary writer receives only the required records.
-The procedural device catalog keeps its independent Exchange reader.
-AdaptivePlotter checks placed programs against the controller.
+[StudioFixedArtist](../Sources/PortraitArtists/StudioFixedArtist.swift)
+captures the artist and settings factories. Its sampled request binds the
+input and comparison budget before the [host](../Sources/Drawing/ArtistHost.swift)
+invokes the artist. A returned Studio draft holds the Drawing, checked artwork,
+pending input and dependencies, invocation provenance and compiler reuse
+status. Explicit Save matches the exact reviewed program and retains the
+required records. The procedural device catalog keeps its independent
+Exchange reader. AdaptivePlotter checks placed programs against the controller.
 
 #### Acquisition and navigation
 
@@ -2756,45 +2760,33 @@ manifest together. For a Library predating these receipts, a separate
 [acquisition index](PORTRAIT_STUDIO.md#index-earlier-acquisitions)
 can establish coverage without reconstructing historical authoring state.
 
-Launch, restored selection, photo browsing, framing and generation do not open
-the Flow archive. A stale selection or unreadable generation can leave a photo
-usable. A failed catalog ownership check blocks authoring. Changes to the
-selection invalidate outstanding presentation work. The queue waits for
-admitted writes on shutdown. An uncertain commit is reconciled against its
-original intent before retry. A generation retry carries the same prepared
-publication and IDs, so it cannot sample a second child.
+Launch, restored selection, photo browsing, framing and drawing do not
+open the Flow archive. A failed catalog ownership check blocks authoring.
+The queue waits for admitted writes on shutdown. An uncertain save is
+reconciled against its original intent before retry. A retry uses the same
+reviewed draft and never calls the artist again.
 
-#### Population history and evidence
-
-[StudioPopulationStore](../Sources/PortraitLibrary/PortraitPopulationHistory.swift)
-binds a generation to its exact photo, crop, ordered bank, members and ancestry.
-Its [index](../Sources/PortraitLibrary/StudioPopulationIndex.swift) pins the
-generation manifest and orders per-photo summaries by descending creation date
-with a hash of the full generation UUID to break ties. A cursor is valid only for its catalog revision.
-A small older history can be read directly in one page. Larger or oversized
-histories require an explicit resumable indexing pass for that photo. Incomplete
-coverage stays visible. Opening a member verifies the selected geometry and
-lineage. An existing save on a sibling branch must match the retained member,
-input and producer before reuse.
+#### Comparison history and evidence
 
 [StudioComparison](../Sources/PortraitLibrary/StudioComparison.swift)
-binds both visible alternatives to an exact context. A saved anchor can
-face matched Flow or a second saved revision. [Local evidence](../Sources/PortraitLibrary/StudioArtistProof.swift)
-binds an attempt to its retained input, program, budget and size. The local artist’s
-portable receipt payload contains only digests. Hosted approvals keep their existing
-format and checks. The
-[decision store](../Sources/PortraitLibrary/StudioDecisionStore.swift)
-writes one ordinary Library record per admitted action. A consented private
-copy uses the same identity. The [reducer](../Sources/PortraitLibrary/StudioDecision.swift)
-resolves corrections, withdrawals and evidence eligibility before fitting.
+accepts two drafts, two saved revisions or one of each. An explicit native
+Flow comparison remains available. Both sides must match on the exact
+prepared photo, transforms, size, pen, renderer, budget and lack of a
+device target. [Local evidence](../Sources/PortraitLibrary/StudioArtistProof.swift)
+binds each attempt to its program and preparation. Hosted results require
+their saved approval. A presentation commits both alternatives and the
+reference. The native canvas reports exposure only after painting all three.
 
-[Local ranking](../Sources/PortraitLibrary/StudioRankingService.swift)
-freezes the crop, replayed choices, grouping and feature version for an
-explicit fit. Policy use checks freshness at publication. Eligible proposals
-share the same hard checks in learned, fixed and unscored modes. The
-[study](../Sources/PortraitLibrary/StudioStudy.swift) reserves its own groups,
-freezes the questions and runs the controls at equal proposal budgets. Its
-results have no activation path. SwiftSketch is a generation worker.
+The [decision store](../Sources/PortraitLibrary/StudioDecisionStore.swift)
+commits an answer and per-photo chain head together through the Library
+writer. The [reducer](../Sources/PortraitLibrary/StudioDecision.swift)
+tracks corrections and withdrawals for the same pair in either order.
+History lists effective ordinary human choices under the crop preference
+question. Historical events remain readable under their original rubric.
+A ballot commits attempt identities and program, geometry and image
+digests. A draft can be witnessed without retaining its ink. Replaying a
+saved pair requires the original revisions and proofs. Responses neither
+modify an artist nor grant execution authority.
 
 #### Explicit Flow archive recovery
 
@@ -2913,9 +2905,8 @@ precomputes separable pixel-overlap weights, retaining scalar accumulation order
 Accelerate numeric sorting supplies the same contrast percentile values.
 
 `PortraitFlowPreparationCache` shares verified source and crop preparation
-across matching renderer requests. The population cache reuses the matching
-mark bank and can add requested layers. Stored generations retain their own
-exact geometry independently of these caches.
+across matching renderer requests. Retained Drawings preserve their exact
+geometry independently of these caches.
 
 `PortraitVectorizer` dispatches Flow Edge, tonal contours and DoG Sketch. Flow uses
 320-pixel analysis; other renderers use 160. Flow keeps structural curves separate

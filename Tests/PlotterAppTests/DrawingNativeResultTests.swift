@@ -111,7 +111,11 @@ import Testing
       }
       let camera = try #require(app.drawingStudioPresentation.canvas.targetPreview?.renderGeometry?.paths.first)
       switch mode {
-      case .unknown: #expect(camera.appearance == .unknown && camera.width == nil)
+      case .unknown:
+        #expect(camera.appearance == .unknown)
+        let optics = try #require(app.drawingStudioPresentation.canvas.targetPreview?.camera?.optics)
+        let reference = try #require(program.strokes.map(\.style.nominalLineWidth).max())
+        #expect(camera.width == reference * optics.maximumPixelsPerControllerUnit)
       case .declared: #expect(camera.appearance.source == .nominal && camera.appearance.widthMM == nominalWidth)
       case .measured: #expect(camera.appearance.measurementEvidenceID == measured?.profile.measurementEvidenceID)
       }
@@ -154,7 +158,8 @@ import Testing
     switch mode {
     case .unknown:
       #expect(historyAppearance == .unknown)
-      #expect(review.materialStatus == DrawingStrokeAppearance.Source.unknown.label)
+      #expect(review.materialStatus?.contains("reference pen") == true)
+      #expect(reopenedGeometry?.paths.first?.width == intent.context.deviceCapture?.preparationWidthMM)
     case .declared:
       #expect(historyAppearance.source == .nominal && historyAppearance.widthMM == nominalWidth)
     case .measured:
@@ -165,7 +170,7 @@ import Testing
     }
     if mode == .declared {
       // Existing DX attempts could bind this exact Drawing without retaining its
-      // separate physical width declaration. They keep their paths as hairlines.
+      // separate physical width declaration. The preparation still supplies a reference width.
       var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(intent)) as? [String: Any])
       var context = try #require(legacy["context"] as? [String: Any])
       context.removeValue(forKey: "authoredWidth")
@@ -176,6 +181,7 @@ import Testing
         intent: decoded)?.plotPreview)
       let legacyGeometry = try legacyReview.schedule()?.geometry
       #expect(legacyGeometry?.paths.first?.appearance == .unknown)
+      #expect(legacyGeometry?.paths.first?.width == reopenedGeometry?.paths.first?.width)
       #expect(legacyGeometry?.paths.first?.points == reopenedGeometry?.paths.first?.points)
     }
   }

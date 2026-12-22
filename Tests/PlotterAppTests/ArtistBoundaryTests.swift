@@ -47,14 +47,12 @@ struct ArtistBoundaryTests {
     let identity = ArtistIdentity(artist: "test.comb", revision: "1")
     #expect(!StudioArtists.artwork.contains { $0.id == identity.artist })
     let pen = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
-    let image = try StudioRanking.Image(raster: crop.raster)
     var drawings = [DrawingRef](), programs = [DrawingProgram](), previews = [Data]()
-    var features = [StudioRanking.Features]()
     for count in [3, 7] {
       let request = ArtistRequest(input: .image(crop.input), instructions: "private test instruction",
         settings: Comb.Settings(pen: pen, teeth: count), identity: identity, attempt: .sample(UUID()),
         budget: StudioComparisonContext.limits)
-      let draft = try await StudioArtists.draw(Comb(), request: request, input: crop)
+      let draft = try await StudioArtists.draw(Comb(), request: request, style: pen, input: crop)
       let artwork = draft.artifacts
       #expect(artwork.program.strokes.count == count)
       #expect(artwork.program == draft.drawing.program)
@@ -62,7 +60,6 @@ struct ArtistBoundaryTests {
       #expect(artwork.geometry.paths.map(\.id) == artwork.program.strokes.map(\.id))
       let png = try artwork.referencePNG()
       #expect(try CorpusPreviewRecipe(draft.drawing).render(artwork.program) == png)
-      features.append(try StudioRanking.features(image: image, artwork: artwork))
       let intent = DrawingLibraryRetentionIntent()
       let saved = try await StudioArtistProof.retain(draft, in: library, title: "Comb", intent: intent)
       #expect(try await StudioArtistProof.retain(draft, in: library, title: "Comb", intent: intent) == saved)
@@ -71,9 +68,6 @@ struct ArtistBoundaryTests {
       programs.append(artwork.program)
     }
     #expect(previews[0] != previews[1])
-    #expect(features[0] != features[1])
-    let ranker = try StudioRanking.fit([.init(first: features[0], second: features[1], preferFirst: true)])
-    #expect(try ranker.score(features[0]) > ranker.score(features[1]))
     await library.closeLibrary()
 
     let cold = DrawingLibrary(directoryURL: directory)
@@ -104,25 +98,27 @@ struct ArtistBoundaryTests {
         identity: .init(artist: id, revision: "1"), budget: budget)
     }
     let otherPen = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
-    for settings in [Comb.Settings(pen: pen, teeth: 2, role: .trainingProbe),
+    let forged = try StrokeStyle(nominalLineWidth: 0.01, penProfileID: pen.penProfileID)
+    for settings in [Comb.Settings(pen: forged, teeth: 2, pitch: 0.1),
+      Comb.Settings(pen: pen, teeth: 2, role: .trainingProbe),
       Comb.Settings(pen: pen, teeth: 2, lastPen: otherPen)] {
       await #expect(throws: ArtistArtwork.Refusal.penOrRole) {
         try await StudioArtists.draw(Comb(), request: .init(input: .blank, settings: settings,
-          identity: .init(artist: "test.comb", revision: "1")))
+          identity: .init(artist: "test.comb", revision: "1")), style: pen)
       }
     }
     await #expect(throws: ArtistArtwork.Refusal.clearance) {
-      try await StudioArtists.draw(Comb(), request: request(0.1))
+      try await StudioArtists.draw(Comb(), request: request(0.1), style: pen)
     }
     await #expect(throws: ArtistDiagnostic.self) {
-      try await StudioArtists.draw(Comb(), request: request(100))
+      try await StudioArtists.draw(Comb(), request: request(100), style: pen)
     }
     await #expect(throws: ArtistDiagnostic.self) {
       try await StudioArtists.draw(Comb(), request: request(10,
-        budget: .init(maximumStrokes: 1, maximumPoints: 4, maximumFeedbackCalls: 0)))
+        budget: .init(maximumStrokes: 1, maximumPoints: 4, maximumFeedbackCalls: 0)), style: pen)
     }
     await #expect(throws: DrawingExchangeError.self) {
-      try await StudioArtists.draw(Comb(), request: request(10, id: StudioArtists.codex.descriptor.id))
+      try await StudioArtists.draw(Comb(), request: request(10, id: StudioArtists.codex.descriptor.id), style: pen)
     }
   }
 }

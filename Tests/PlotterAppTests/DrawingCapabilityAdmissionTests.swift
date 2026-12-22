@@ -82,6 +82,41 @@ struct DrawingCapabilityAdmissionTests {
     } catch { await app.shutdown(); throw error }
   }
 
+  @Test("A conflicting width can be inspected but cannot authorize presentation or motion")
+  func contradictoryPen() async throws {
+    let fixture = try await DrawingWorkbenchApplicationFixture.make()
+    defer { fixture.stores.remove() }
+    let app = fixture.application
+    do {
+      try await fixture.submit(.showTarget)
+      try await fixture.submit(.assertPaperCoverage)
+      try await waitUntil { app.drawingRunSnapshot?.readiness == .ready }
+      let program = try #require(app.drawingDraftSnapshot.authoredProgram)
+      let ordinary = try drawingTestValue(program: program)
+      let width = try #require(program.strokes.first?.style.nominalLineWidth)
+      let conflict = try Drawing(program: program, input: ordinary.input, parent: ordinary.parent,
+        producer: ordinary.producer, units: .init(nominalPenWidthMM: width * 2))
+      let before = app.receivedDrawings.projectedDrawing?.reference
+      #expect(await app.projectDrawing(conflict) != nil)
+      #expect(app.receivedDrawings.projectedDrawing?.reference == before)
+      let inspected = try await app.receivedDrawings.receiveForInspection(conflict)
+      #expect(inspected.reference != nil)
+      let pen = await fixture.machine.requestedPenCommands
+      let strokes = await fixture.machine.requestedDrawingStrokes
+      let run = try #require(app.drawingRunSnapshot)
+      let result = try #require(await app.submitDrawingRun(.init(projection: run.projection, intent: .start)))
+      guard case .refused(let refusal) = result.disposition else {
+        Issue.record("A contradictory pen declaration reached motion")
+        await app.shutdown()
+        return
+      }
+      #expect(refusal.detail == "This drawing is not admitted for plotting.")
+      #expect(await fixture.machine.requestedPenCommands == pen)
+      #expect(await fixture.machine.requestedDrawingStrokes == strokes)
+      await app.shutdown()
+    } catch { await app.shutdown(); throw error }
+  }
+
   @Test("A known unsupported authored value cannot fall back to a fresh source-free drawing at Run", arguments: [false, true])
   func runCannotStripRequirements(border: Bool) async throws {
     let fixture = try await DrawingWorkbenchApplicationFixture.make()

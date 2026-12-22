@@ -40,10 +40,10 @@ struct PhotoPreviewRegressionTests {
     await model.addPhoto(data: FlowAuthoringFixture.image(2), title: "Preview")
     let photo = try #require(model.currentPhotoRef)
     let data = try #require(model.sourceData)
-    let cache = await model.population.worker.preparationCache
-    let preview = PopulationCropPreview()
-    let missing = PopulationCropPreview.Request(photo: photo, data: nil)
-    let loaded = PopulationCropPreview.Request(model)
+    let cache = await model.renderer.preparationCache
+    let preview = StudioCropPreview()
+    let missing = StudioCropPreview.Request(photo: photo, data: nil)
+    let loaded = StudioCropPreview.Request(model)
     #expect(missing != loaded)
     await preview.load(photo: photo, data: nil, cache: cache)
     if case .failed = preview.phase(for: missing) {} else { Issue.record("Missing originals must explain the failure.") }
@@ -60,16 +60,16 @@ struct PhotoPreviewRegressionTests {
     }
     await model.addPhoto(data: FlowAuthoringFixture.image(4), title: "Next")
     #expect(!preview.isReady(for: model))
-    #expect(model.population.rounds.isEmpty)
+    #expect(model.gallery.review == nil)
     #expect(await model.shutdown())
   }
 
   @Test("Custom mode gets usable handles when padded face bounds cover the entire photo")
   func wholeFaceToCustom() {
-    let region = PopulationCrop.customRegion(startingAt: .init(x: 0, y: 0, width: 1, height: 1))
-    #expect(PopulationCrop(.init(manualRegion: region)) == .custom(region))
+    let region = StudioCrop.customRegion(startingAt: .init(x: 0, y: 0, width: 1, height: 1))
+    #expect(StudioCrop(.init(manualRegion: region)) == .custom(region))
     let narrow = PortraitNormalizedRegion(x: 0.1, y: 0, width: 0.4, height: 1)
-    #expect(PopulationCrop.customRegion(startingAt: narrow) == narrow)
+    #expect(StudioCrop.customRegion(startingAt: narrow) == narrow)
   }
 
   @MainActor private func canvas() -> PortraitPhotoRegionNSView {

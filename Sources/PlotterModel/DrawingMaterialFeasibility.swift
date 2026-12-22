@@ -95,7 +95,7 @@ public enum DrawingMaterialFeasibility {
     var complete = true
     var limitations = [
       "Minimum clear gap is 0.5 times the conservative width. Minimum centerline spacing is 1.5 times that width. The minimum whole-stroke length is one width.",
-      "Crowding counts retraces and close near-parallel segments within 15 degrees with shared projected extent. True crossings and ordinary path joints are excluded. Other topology and intentional parallel overlap are not classified.",
+      "Crowding counts retraces, overlapping open round caps and close near-parallel segments within 15 degrees with shared projected extent. True crossings and ordinary path joints are excluded. Other topology and intentional parallel overlap are not classified.",
       "These are fidelity diagnostics for a conservative isotropic width. Counts do not predict ink pooling, paper behavior, likeness or attended drawing quality."
     ]
 
@@ -126,8 +126,15 @@ public enum DrawingMaterialFeasibility {
         }
         start = end
       }
-      if first == start, ordinal > 0 { segments[segments.count - 1].closesStroke = true }
-      if length < usefulLength { shortStrokes += 1 }
+      if ordinal > 0 {
+        if first == start {
+          segments[segments.count - 1].closesStroke = true
+        } else {
+          segments[firstSegment].openStart = true
+          segments[segments.count - 1].openEnd = true
+        }
+      }
+      if length < usefulLength * (1 - 1e-10) { shortStrokes += 1 }
     }
 
     var closePairs = 0
@@ -137,7 +144,7 @@ public enum DrawingMaterialFeasibility {
       cancellationCheck: cancellationCheck)
     do {
       for (offset, segment) in segments.enumerated() {
-        _ = try index.visitConflicts(with: segment, work: &work) { _, _ in
+        _ = try index.visitConflicts(with: segment, work: &work, capDiameter: width) { _, _ in
           closePairs += 1
           return false
         }
@@ -155,8 +162,8 @@ public enum DrawingMaterialFeasibility {
     }
     try cancellationCheck()
     let result = complete
-      ? "\(shortStrokes) short strokes and \(closePairs) close parallel pairs"
-      : "Incomplete analysis found at least \(shortStrokes) short strokes and \(closePairs) close parallel pairs"
+      ? "\(shortStrokes) short strokes and \(closePairs) crowded pairs"
+      : "Incomplete analysis found at least \(shortStrokes) short strokes and \(closePairs) crowded pairs"
     return DrawingMaterialFeasibilityReport(
       profileKey: profile.key, programHash: program.contentHash.description,
       placementHash: try canonicalDigest(of: placement).description,
@@ -195,9 +202,15 @@ extension DrawingMaterialFeasibility {
 
   /// Fail closed on the first conflict or exhausted budget. The same bounded
   /// policy runs on compiled reference, placed and nominal wire coordinates.
-  /// Unlike the historical diagnostic, admission also protects round-cap gaps.
+  /// Only legacy device replay uses the v2 collinear-only cap rule.
   package static func admit(strokes: Int, span: Double, width: Double, length: Double, spacing: Double,
+    legacyCollinearCaps: Bool = false,
+    wireSource: (plan: ExecutionPlanRevision, roundingMM: Double)? = nil,
     points: (Int) throws -> [CGPoint]) throws {
+    if let wireSource {
+      guard wireSource.plan.strokes.count == strokes, wireSource.roundingMM.isFinite,
+        wireSource.roundingMM > 0 else { throw Refusal.incomplete }
+    }
     guard strokes > 0, width > 0, length >= width, spacing >= width,
       span.isFinite, span > 0, length.isFinite, spacing.isFinite else { throw Refusal.incomplete }
     var index = DrawingMaterialSegmentIndex(spacing: spacing, span: span,
@@ -221,15 +234,46 @@ extension DrawingMaterialFeasibility {
         }
         guard total.isFinite else { throw Refusal.incomplete }
         guard total >= length * (1 - 1e-10) else { throw Refusal.shortStroke(i + 1) }
+        let hasCaps = !legacyCollinearCaps && first != path.last
         for (j, edge) in edges.enumerated() {
           let segment = DrawingMaterialPathSegment(edge, strokeIndex: i, ordinal: j,
-            closesStroke: j == edges.count - 1 && first == path.last)
-          if try index.visitConflicts(with: segment, work: &work, capDiameter: width, { _, _ in true }) {
+            closesStroke: j == edges.count - 1 && first == path.last,
+            openStart: hasCaps && j == 0, openEnd: hasCaps && j == edges.count - 1)
+          if try index.visitConflicts(with: segment, work: &work, capDiameter: width, { other, conflict in
+            guard conflict == .overlappingCaps, let wireSource, !legacyCollinearCaps else { return true }
+            return !isSerializedJoint(segment, other, diameter: width,
+              plan: wireSource.plan, roundingMM: wireSource.roundingMM)
+          }) {
             throw Refusal.crowded
           }
           try index.insert(segment)
         }
       }
     } catch is DrawingMaterialGeometryBudgetError { throw Refusal.incomplete }
+  }
+
+  /// Each stroke uses its own wire origin. A single placed joint can therefore
+  /// become two slightly different nominal endpoints. Require exact equality
+  /// before rounding and account for every affected pair of open caps.
+  private static func isSerializedJoint(_ a: DrawingMaterialPathSegment, _ b: DrawingMaterialPathSegment,
+    diameter: Double, plan: ExecutionPlanRevision, roundingMM: Double) -> Bool {
+    func matches(_ point: CGPoint, _ placed: Point2<MachineSpace>) -> Bool {
+      let limit = roundingMM + 1e-10
+      return abs(point.x - placed.x) <= limit && abs(point.y - placed.y) <= limit
+    }
+    let left = plan.strokes[a.strokeIndex].path.points, right = plan.strokes[b.strokeIndex].path.points
+    var joined = false
+    for startA in [true, false] where startA ? a.openStart : a.openEnd {
+      let p = startA ? a.geometry.start : a.geometry.end
+      for startB in [true, false] where startB ? b.openStart : b.openEnd {
+        let q = startB ? b.geometry.start : b.geometry.end
+        guard p != q, hypot(p.x - q.x, p.y - q.y) < diameter else { continue }
+        guard let joint = startA ? left.first : left.last,
+          joint == (startB ? right.first : right.last), matches(p, joint), matches(q, joint)
+        else { return false }
+        joined = true
+      }
+    }
+    return joined
   }
 }

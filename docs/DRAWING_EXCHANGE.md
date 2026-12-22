@@ -169,7 +169,7 @@ Specify typed errors at their owning seam: missing/deleted revision, key/digest 
 |---|---|
 | Chronological photo/drawing pages | Index stable sort keys and use keyset cursors with tie-breaking identity; photo chronology uses capture time, explicit import fallback and deterministic unknown-date treatment. A bounded page of k rows reads no full program, input raster, evidence frame or portfolio snapshot. Counts use indexed relations or maintained summaries. |
 | Exact drawing load or edit | Indexed lookup plus work proportional to selected bytes/strokes. Verify once per immutable file version/commit. Repeated selection reuses verified bytes/hash; same ID with changed bytes fails admission. Stroke edits address stable IDs, use one pass through affected geometry and never reconstruct by current browser filter. |
-| Generation, rename, Rank | Reuse prepared input per exact preparation/renderer key. Generate/view/open editor: zero retained drawing writes. Rank: one feedback commit, then advance; failed commit keeps the same comparison. Rename: zero checkpoint decodes, training regroupings, geometry regenerations or unrelated thumbnail invalidations. |
+| Gallery, rename, comparison | Reuse the exact prepared input for a batch. Drawing, viewing and opening the editor perform zero Drawing writes. Commit a response once and preserve the comparison for retry on a recoverable error. Renaming never regenerates geometry or invalidates unrelated thumbnails. |
 | Camera and placement | Zero catalog queries, full-program hashes or training refreshes per live frame. A placement change may rebuild the plan and affected preview, never rewrite the authored program or source. |
 | Import/export, restart and replay | Stream each distinct blob once per verification pass, bounded buffers, cancellation-safe staging, reads proportional to declared closure. Replaying the same result creates zero new revisions/runs. Measure bytes read/written, asset count, peak RSS, p50/p95 latency, and UI-thread occupancy. Raw run durability must precede any dependent effects. |
 
@@ -180,9 +180,7 @@ Before moving a hot path record a comparable baseline using the same build confi
 The portrait image view displays an asynchronously prepared image. Its derived
 cache keys immutable caller identity plus decode dimension, bounds resident entries/
 bytes and actual unsettled workers, and uses cancellation/generation guards. Encoded
-provider retention counts toward the decoded-cache budget. Current checkpoint and
-supervision keys distinguish relevant immutable fit/snapshot/feedback/curation changes
-from title/navigation changes. Original images, feature/feedback records and geometry
+provider retention counts toward the decoded-cache budget. Original images, feedback records and geometry
 remain authoritative; cache eviction removes derived values only. Existing camera-frame
 and per-view placement caches remain separate.
 
@@ -360,18 +358,17 @@ Mount is a library operation, not a mutation of a previously delivered bag. Snap
 ## Artwork revision receipts
 
 Membership-only edits use the existing membership receipt and keep the existing
-restoration universe. An explicit path change or stretch uses
+restoration universe. An explicit path change uses
 `adaptiveplotter.stroke-artwork/1`, binding its exact parent, restoration
 universe and the program digests. The child program supplies the changed paths.
 Path edits retain existing IDs, style, semantic roles and order where strokes
-survive. Added paths have new IDs. Stretch maps the retained points to new
-field edges while keeping stroke membership and identity. A saved artwork
+survive. Added paths have new IDs. Studio checks each proposed edit before
+replacing its draft and preserves the field dimensions. A saved artwork
 revision becomes the restoration universe for subsequent membership edits.
 
-A reader checks both sides of the claimed revision, including immutable source
-and units, known stroke correspondence and the exact stretch transform where
-applicable. The source image retains the original field basis through stretch,
-allowing the viewer to map the revised field to the captured crop. A physical
+A reader checks both sides of the claimed revision, including immutable source,
+units and known stroke correspondence. Legacy stretch receipts require the
+exact transform and original source field for crop alignment. A physical
 placement at a new size goes through device preparation. Regenerating artwork
 at a requested size uses an artist invocation.
 
@@ -422,13 +419,32 @@ A result package must allow an independent offline reader on an empty machine to
 | Observations | Indexed baseline/progress/terminal frames, original bytes and decoding metadata, capture source/time, registration to target, coverage/occlusion, measured intended/observed geometry, accepted/rejected/unavailable outcome and reason, measurement algorithm and version. |
 | Interpretation | Human feedback, positive and negative labels, later analyses and their inputs, included-as-of scope. Separate outcome, operator confirmation, artistic preference and measured physical error. Missing observations carry no positive or negative label. |
 
-Every claimed reference in the exported scope must resolve locally. A missing historical component gets an explicit status such as never captured, unavailable, or intentionally withheld. A file claimed present but absent is corruption. Portable **inspection** remains possible with missing data. Eligibility is per task. A residual example needs an aligned attributable observation and target. An interruption example needs an observed stage/frontier. The feature-only Rank capsule has its own digest, ordered presentation IDs, features/producer/extractor versions, evaluation question, ranking/tie/skip response, and an explicit geometry-omitted declaration. It is a feedback target independent of a retained DrawingRef. An authoring preference example needs the presented alternatives and explicit judgment. The teaching record can freeze comparison features, producer settings and extractor revision without retaining rank-only drawing geometry. Such features cannot support re-extraction or arbitrary future image labels; make that limitation visible.
+Every claimed reference in the exported scope must resolve locally. A missing historical component gets an explicit status such as never captured, unavailable, or intentionally withheld. A file claimed present but absent is corruption. Portable **inspection** remains possible with missing data. Eligibility is per task. A residual example needs an aligned attributable observation and target. An interruption example needs an observed stage/frontier. The historical feature-only Rank capsule has its own digest, ordered presentation IDs, features/producer/extractor versions, evaluation question, ranking/tie/skip response, and an explicit geometry-omitted declaration. It is a feedback target independent of a retained DrawingRef. An authoring preference example needs the presented alternatives and explicit judgment. The teaching record can freeze comparison features, producer settings and extractor revision without retaining rank-only drawing geometry. Such features cannot support re-extraction or arbitrary future image labels; make that limitation visible.
 
 Freeze a training manifest with task ID/version, input and label contract, exact selected snapshot and assessment digests, split/group assignments, exclusions and reasons, extractor revision, and included-as-of time. An offline export includes all dependencies required for that specific task. Keep failures, refusals and interruptions as explicit categories to avoid success-only bias. Freeze dataset membership, label/feature/model revisions and source/session grouping at training time. Group related captures/attempts to avoid train/test leakage. A checkpoint belongs to the learner and changes only future deployments. Physical quality feedback is distinct from the aesthetic question “which drawing do I prefer?” Review notes, no-ink confirmations, synthetic frames and imported media retain their provenance. A raw photo is evidence only in its accepted observation context.
 
 ## User activities and retention
 
-Library offers a chronological Photos stream, retained Drawings and their Attempts. Show capture date, retained drawing count, attempted count and drawings with attributable plot evidence separately. Allow switching from a photo to its prepared inputs and retained branches. Rank only writes feedback and advances after its durable commit. Choose/Refine/intentional pruning retain the selected path. Completing an explicit unchanged pruning target can retain and label the base without creating a fake child revision. Generating, browsing or opening the editor does not retain generated siblings. The portrait capability and a source-free catalog fixture both send the identical Drawing contract. Studio's **Plot…** pins and retains the specifically submitted revision and selected parent/input path. The destination shows the target preview, material mapping and actual readiness reason. Only its explicit **Plot** action submits the prepared job. After a run, the drawing shows the attempted plan, outcome, available photographs and missing evidence. Plotter owns calibration, sheet confirmation and Stop. A sheet-confirmation interaction can reveal the correct outline without depending on an unrelated Video Settings toggle.
+The Library offers a chronological photo stream, retained Drawings and
+attributable physical results. Keep capture date, saved revision count and
+physical evidence separate. A photo can have many prepared inputs and
+retained branches. Drawing a gallery, browsing or opening an editor never
+retains drafts. Explicit Save keeps the selected revision and its inputs.
+Done in the editor retains a changed child with its parent. An unchanged
+draft reuses the opening revision.
+
+Studio records a human preference in the local decision chain for the
+exact photo. A ballot can identify a witnessed draft by its artist, attempt,
+program and rendering digests without storing the draft’s paths or creating
+a photo variant. It cannot recreate discarded artwork. The local decision
+chain is independent of the portable Drawing and of opt-in private capture.
+
+Photo-backed and source-free Drawings use the same handoff contract.
+**Send to Plotter** selects an exact retained revision. The destination
+shows the placed preview, material mapping and actual readiness reason.
+Only explicit Draw can submit the prepared job. Plotter owns calibration,
+sheet confirmation, Stop and physical evidence. A returned result can
+identify the attempted plan, outcome, available photos and missing evidence.
 
 See the [Roadmap](ROADMAP.md#drawing-exchange) for implementation dependencies, cutover checks and deployment gates.
 
@@ -542,6 +558,9 @@ in the observed host. Final configured validation/landing belong to the task. Se
 for exact proof and limits; this is not campaign completion or historical import.
 
 ## Canonical feedback and frozen training task, 2026-11-08
+
+This section records the earlier Flow format and its original behavior.
+Current Studio authoring uses the [local decision chain](#user-activities-and-retention).
 
 DX-09's dated pre-gate software boundary uses the existing DrawingLibrary journal/CAS.
 `commitFeedback`, `feedback`, `mountFeedback` and `exportFeedback` select exact index/
@@ -692,9 +711,9 @@ A fresh Flow producer validates its supplied artifacts. The app's default read
 registry does not semantically revalidate arbitrary persisted Flow receipts;
 known-program preview/plot/edit support and byte preservation are distinct from
 producer verification. Generic regeneration/training capabilities must remain
-unadvertised without that proof. Current Flow Edge learning/material operations use
-exact domain capsules and references; this does not complete future portable
-producer-proof, mount, job or result-adoption gates.
+unadvertised without that proof. Explicit Flow archive recovery uses verified
+historical material references. That reader alone cannot establish portable
+producer verification or complete mount, job or result adoption.
 
 ## Baseline and bounded format check
 

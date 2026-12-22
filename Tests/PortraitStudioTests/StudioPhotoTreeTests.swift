@@ -4,7 +4,7 @@ import Foundation
 import PortraitCore
 import PortraitArtists
 @testable import PortraitLibrary
-import PortraitStudioUI
+@testable import PortraitStudioUI
 import SwiftUI
 import Testing
 import Vision
@@ -79,7 +79,7 @@ struct StudioPhotoTreeTests {
     await sidebar.openPhoto(b)
     #expect(callbacks == [a, b] && model.currentPhotoRef == b)
     #expect(try await library.recordRevision() == before)
-    #expect(model.population.rounds.isEmpty && model.population.review == nil)
+    #expect(model.gallery.review == nil)
     let cancelled = Task { await sidebar.openPhoto(a) }
     cancelled.cancel(); await cancelled.value
     #expect(callbacks == [a, b], "A revoked navigation task must not publish a late Photo route.")
@@ -127,10 +127,8 @@ struct StudioPhotoTreeTests {
     let data = FlowAuthoringFixture.image(4)
     await model.addPhoto(data: data, title: "Harbor")
     let reference = try #require(model.currentPhotoRef), library = try #require(model.drawingLibrary)
-    model.population.options = .init(cropToFace: false, removeBackground: false)
-    await model.generatePopulation(seed: 47)
-    let member = try #require(model.population.members.first)
-    let selected = try #require(await model.savePopulationMember(member.id))
+    model.gallery.options = .init(cropToFace: false, removeBackground: false)
+    let selected = try await FixedArtistFixture.drawAndSave(model)
     try await library.rename(selected, title: "Etching")
     let before = try await library.recordRevision()
     try #require(try await library.drawings(in: .photo(reference)).entries.map(\.reference) == [selected])
@@ -167,7 +165,7 @@ struct StudioPhotoTreeTests {
     #expect(collapsedLabels.filter { $0.contains(heading) }.count == 1)
     #expect(!collapsedLabels.contains { $0.contains("harbor") || $0.contains("etching") })
     #expect(try await library.recordRevision() == before, "Collapse all must preserve the exact selected drawing and feedback.")
-    model.population.retentionRevision &+= 1
+    model.gallery.retentionRevision &+= 1
     await settle(host.view)
     let refreshed = try screenshot(host.view, name: "tree-refreshed-\(Int(width))")
     #expect(!(try text(refreshed)).contains { $0.0.lowercased().contains("etching") })

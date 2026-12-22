@@ -40,7 +40,10 @@ package struct PortraitVectorOptions: Codable, Hashable, Sendable {
   package var flowSeedIrregularity: Double? = nil
   package var flowMarks: FlowArtistMarks? = nil
   // Absence is the original authoring recipe, including archived Flow receipts.
-  enum FlowSelection: String, Codable, Sendable { case physical = "physical-v1" }
+  enum FlowSelection: String, Codable, Sendable {
+    case legacyPhysical = "physical-v1"
+    case physical = "physical-v2"
+  }
   var flowSelection: FlowSelection? = nil
   package var regionalTreatment: PortraitRegionalParameters? = nil
   /// Ordered regional state; historical repeated scopes remain readable.
@@ -448,7 +451,8 @@ package enum PortraitVectorizer {
       guard let policy = PortraitPlotEstimate.Policy(target: target, requestedHeightMM: requestedSize?.height,
         requestedWidthMM: requestedSize?.width, penWidthMM: nominalPenWidthMM,
         referencePenWidthMM: strokeStyle.nominalLineWidth) else { throw PortraitCandidateError.invalidPresentation }
-      let selected = try PopulationGeometry.resolve(proposed, aspect: extent.width / extent.height, policy: policy)
+      let selected = try PortraitMarkGeometry.resolve(proposed, aspect: extent.width / extent.height,
+        policy: policy, checkOpenCaps: selection == .physical)
       guard !selected.isEmpty else { throw PortraitDrawingError.noLines }
       if selected != proposed {
         provenance += "|flowSelection=\(selection.rawValue)"
@@ -717,7 +721,7 @@ package enum PortraitVectorizer {
   }
 
   /// Existing renderer kernels before native conversion, warps or regional
-  /// overlays. Population contributions share this exact legacy preprocessing.
+  /// overlays. Fixed artists share this preprocessing.
   static func authoredPaths(prepared: PortraitRaster, style: PortraitStyle,
     options: PortraitVectorOptions, flowLayers: PortraitFlowRenderer.Layers? = nil) throws -> [[CGPoint]] {
     try Task.checkCancellation()

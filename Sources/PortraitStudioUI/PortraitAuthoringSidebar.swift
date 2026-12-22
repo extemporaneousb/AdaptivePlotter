@@ -54,7 +54,7 @@ package struct PortraitAuthoringSidebar: View {
   }
   private var countKey: CountKey {
     .init(library: photoLoadKey.library, photos: Set(photos.map(\.reference)),
-      retentionRevision: model.population.retentionRevision, selectedDrawing: retainedDrawing)
+      retentionRevision: model.gallery.retentionRevision, selectedDrawing: retainedDrawing)
   }
   private var selectedPath: [StudioPhotoTree.ID]? {
     guard initialPhotosLoaded else { return nil }
@@ -169,7 +169,7 @@ package struct PortraitAuthoringSidebar: View {
     case .retained(let ref):
       if let library = model.drawingLibrary, let retainedSelected {
         StudioSavedDrawingRows(library: library, photo: ref, selection: retainedPhoto == ref ? retainedDrawing : nil,
-          selectionValidated: retainedSelectionValidated, retentionRevision: model.population.retentionRevision,
+          selectionValidated: retainedSelectionValidated, retentionRevision: model.gallery.retentionRevision,
           thumbnailSize: size, editedName: retainedName, selected: { retainedSelected(ref, $0) })
           .padding(.leading, 16)
       }

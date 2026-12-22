@@ -99,7 +99,7 @@ package final class PortraitSketchCollection {
   }
   package enum StrokeEdit: Sendable {
     case membership([StrokeID])
-    case artwork(DrawingArtworkEdit, DrawingProgram)
+    case artwork(DrawingProgram)
   }
 
   package func saveStrokeEdit(base: Drawing, keptStrokeIDs: [StrokeID],
@@ -151,8 +151,8 @@ package final class PortraitSketchCollection {
       case .membership(let keptStrokeIDs):
         child = try parent.drawing.applying(.membership(keptStrokeIDs), to: parent.reference,
           programID: ProgramID(editIntentID))
-      case .artwork(let action, let program):
-        child = try parent.drawing.applyingArtwork(action, program: program, to: parent.reference)
+      case .artwork(let program):
+        child = try parent.drawing.applyingArtwork(program: program, to: parent.reference)
       }
       let prepared = try await library.prepareRetention(child, reason: "committed-stroke-edit", intent: .init(id: editIntentID))
       DrawingLibraryDiagnostics.shared.recordDuration("retainedEdit.child", since: childBegan)

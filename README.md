@@ -7,11 +7,13 @@ and physical-run records shared between them.
 
 ## Independent Portrait Studio
 
-Import or capture a photo and choose a crop. Set the count and choose
-**Draw 6 drawings** to explore styles locally, or **Prompt Agent** to direct
-Codex. Pick a drawing and use **More like this** for close variations.
-**Save drawing** opens that version for editing, export or **Send to Plotter**.
-**History** keeps unsaved sets separate from saved drawings.
+Import or capture a photo and choose a crop. In **Explore Artists**, pick one
+local artist or **Draw All** at the same review height. SwiftSketch runs
+separately. **Prompt Agent** opens a directed Codex request. Compare any
+two eligible results for that crop. **History** keeps the choices for each
+photo. **Save** keeps a drawing. Use **View saved** to edit, export or
+**Send to Plotter**.
+
 **File → New Drawing from Stroke Text…** accepts typed or imported Stroke text.
 **File → Flow archive** opens older Flow results for the selected photo.
 AdaptivePlotter keeps its own jobs and

@@ -98,6 +98,10 @@ final class StudioCodexDraft {
     if usePhoto, let photoReference { return previous.drawing.input == .present(photoReference) }
     return !usePhoto && previous.drawing.input == .none
   }
+  var proportionalTarget: Bool {
+    guard let target = observation?.target else { return false }
+    return target.field.preservesAspect(at: target.intendedSize)
+  }
   var plotPolicy: PortraitPlotEstimate.Policy? {
     .init(target: useTarget ? observation?.target : nil, requestedHeightMM: useTarget ? nil : Double(requestedHeight))
   }
@@ -230,7 +234,7 @@ final class StudioCodexDraft {
     let validHeight = requestedHeight.isEmpty || Double(requestedHeight).map { $0.isFinite && $0 > 0 && $0 <= 100_000 } == true
     return phase == .ready && modelReady && approval && bytes > 0 && bytes <= 4_096 && (useTarget || validHeight)
       && !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && (!usePhoto || photoReference != nil) && (!useTarget || observation != nil)
+      && (!usePhoto || photoReference != nil) && (!useTarget || proportionalTarget)
       && (guideKind?.requiresPhoto != true || usePhoto) && (guideKind != .revision || canUsePrevious) && plotPolicy != nil
   }
 

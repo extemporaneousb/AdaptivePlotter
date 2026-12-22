@@ -138,7 +138,7 @@ extension StudioFlowArchive {
           package = try await library.feedback(ref.publication)
           lastPublication = (ref.publication, package)
         }
-        edit = try FlowFeedbackReader.value(FlowPortfolioPruneRevision.self, reference: ref,
+        edit = try FlowFeedbackReader.pruning(reference: ref,
           id: record.id, package: package, budget: budget)
         guard let target = package.assessments[ref.assessment]?.supportingAssets.first else {
           throw FlowPortfolioError.invalid("Pruning stroke basis is unavailable.")

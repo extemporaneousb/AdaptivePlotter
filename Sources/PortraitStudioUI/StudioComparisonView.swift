@@ -20,7 +20,9 @@ extension StudioCodexDraft {
 @MainActor @Observable
 final class StudioComparisonSession {
   enum Source: Sendable {
-    case member(PopulationRecord, PopulationMember, PlotterModel.StrokeStyle)
+    case drafts([StudioComparison.Draft])
+    case drawings([DrawingRef])
+    case mixed(saved: DrawingRef, draft: StudioComparison.Draft)
     case drawing(DrawingRef)
   }
   struct Display: Sendable {
@@ -51,9 +53,9 @@ final class StudioComparisonSession {
   private(set) var issue: String?
   private(set) var saving = false
   private(set) var saved: DrawingRef?
-  private(set) var answer: PopulationVote?
+  private(set) var answer: StudioVote?
   private(set) var previous: StudioDecision?
-  private(set) var retry: PopulationVote?
+  private(set) var retry: StudioVote?
   private var decisionID = UUID()
   @ObservationIgnored private var recording: Task<StudioDecision, Error>?
   private var saveIntent = DrawingLibraryRetentionIntent()
@@ -73,49 +75,51 @@ final class StudioComparisonSession {
     do {
       // Reconcile any earlier interrupted answer before choosing an opponent.
       try await library.open()
-      let photo: PhotoRef
-      let matches: (StudioPresentation) -> Bool
+      let store = StudioDecisionStore(library: library)
+      let pair: StudioComparison
       switch source {
-      case .member(let record, let member, let width):
-        photo = record.summary.photo
-        matches = { proof in
-          proof.context.style == width && proof.candidates.contains { candidate in
-            guard case .member(_, let id, let pool, let indices) = candidate.source else { return false }
-            return id == member.id && pool == record.poolDigest && indices == member.lines
-          }
-        }
+      case .drafts(let drafts):
+        pair = try await .prepare(in: library, drafts: drafts, epoch: expected)
+      case .drawings(let drawings):
+        pair = try await .prepare(in: library, drawings: drawings, epoch: expected)
+      case .mixed(let ref, let draft):
+        pair = try await .prepare(in: library, saved: ref, draft: draft, epoch: expected)
       case .drawing(let ref):
         guard case .present(let input) = try await library.drawing(ref).input else { throw StudioCropError.cropUnavailable }
-        photo = try await library.input(input).photo.reference
-        matches = { proof in proof.candidates.contains { $0.source == .saved(ref) } }
-      }
-      let history = try await StudioDecisionStore(library: library).history(for: photo)
-      let prior = history.effective.last { event in
-        guard let p = event.presentation, matches(p) else { return false }
-        return p.candidates.contains { if case .flow = $0.source { true } else { false } }
-      }
-      guard !Task.isCancelled, epoch == expected else { return }
-      let pair: StudioComparison
-      if let p = prior?.presentation {
-        let original = try await StudioComparison.replay(in: library, presentation: p)
-        pair = try await Task.detached { try original.renewed(epoch: expected) }.value
-      } else {
-        switch source {
-        case .member(let record, let member, let style):
-          pair = try await .prepare(in: library, record: record, member: member, style: style,
-            epoch: expected, flowFirst: flowFirst)
-        case .drawing(let ref):
+        let photo = try await library.input(input).photo.reference
+        let history = try await store.history(for: photo)
+        let previous = history.effective.last { event in
+          guard let proof = event.presentation, proof.rubric == StudioPresentation.questionRevision,
+            proof.candidates.contains(where: { $0.source == .saved(ref) }) else { return false }
+          return proof.candidates.contains { if case .flow = $0.source { true } else { false } }
+        }
+        if let presentation = previous?.presentation {
+          let original = try await StudioComparison.replay(in: library, presentation: presentation)
+          pair = try await Task.detached { try original.renewed(epoch: expected) }.value
+        } else {
           pair = try await .prepare(in: library, drawing: ref, epoch: expected, flowFirst: flowFirst)
         }
       }
+      let prior = try await store.previous(for: pair)
       guard !Task.isCancelled, epoch == expected else { return }
       let decoded = try await Task.detached(priority: .userInitiated) { try Display(pair) }.value
       guard !Task.isCancelled, epoch == expected else { return }
       previous = prior
       display = decoded
+    } catch is DrawingExchangeError {
+      guard !Task.isCancelled, epoch == expected else { return }
+      issue = "Studio couldn’t verify this pair. Choose two distinct artist results with the same original photo, crop, pen and review size. Saved results need their local comparison records."
     } catch {
       if !Task.isCancelled, epoch == expected { issue = error.localizedDescription }
     }
+  }
+
+  /// A correction follows the same candidates even when their order changes.
+  var previousVote: StudioVote? {
+    guard let previous, previous.vote != .clear, let pair = display?.pair else { return nil }
+    guard let winner = previous.winner else { return previous.vote }
+    guard let attempt = previous.presentation?.candidates.first(where: { $0.id == winner })?.attempt else { return nil }
+    return attempt == pair.presentation.candidates[0].attempt ? .preferFirst : .preferSecond
   }
 
   /// Called from the single native canvas only after all three bitmaps have
@@ -140,11 +144,11 @@ final class StudioComparisonSession {
     }
   }
 
-  func vote(_ vote: PopulationVote, in library: DrawingLibrary, ticket: UUID) async {
+  func vote(_ vote: StudioVote, in library: DrawingLibrary, ticket: UUID) async {
     guard !Task.isCancelled, !saving, answer == nil, retry == nil || retry == vote,
       let pair = display?.pair, !pair.presentation.aliases, pair.presentation.purpose == .ordinary,
       let exposure, exposure.id == ticket, exposure.epoch == epoch,
-      [.preferFirst, .preferSecond, .neither, .skip, .clear].contains(vote), vote != .clear || previous != nil else { return }
+      [.preferFirst, .preferSecond, .tie, .neither, .skip, .clear].contains(vote), vote != .clear || previousVote != nil else { return }
     let expected = epoch, predecessor = vote == .skip ? nil : previous?.id, id = decisionID
     saving = true
     retry = vote
@@ -306,7 +310,7 @@ struct StudioComparisonView: View {
       }
       if let display = session.display {
         Text(display.pair.presentation.question)
-        Text("Choices are saved locally. You may recognize a drawing you saw earlier.").foregroundStyle(.secondary)
+        Text("Choices are saved locally. Save a drawing separately to keep it.").foregroundStyle(.secondary)
         HStack(spacing: 0) {
           ForEach(["A", "Prepared photo", "B"], id: \.self) { label in
             Text(label).font(.headline).frame(maxWidth: .infinity)
@@ -326,15 +330,17 @@ struct StudioComparisonView: View {
                 if session.saving { ProgressView().controlSize(.small) }
                 else { choice("Retry same response", retry, ticket) }
               } else {
-                if let previous = session.previous {
+                if let previous = session.previousVote {
                   HStack {
-                    Text(Self.feedback(previous.vote, previous: true)).foregroundStyle(.secondary)
+                    Text(Self.feedback(previous, previous: true)).foregroundStyle(.secondary)
                     choice("Clear", .clear, ticket)
                   }
                 }
                 HStack {
                   choice("Prefer A", .preferFirst, ticket)
                   choice("Prefer B", .preferSecond, ticket)
+                  choice("Tie", .tie, ticket)
+                    .help("Both drawings are equally preferable for this crop.")
                   choice("Reject both", .neither, ticket)
                     .help("Record that neither drawing is acceptable. Neither drawing wins.")
                   choice("Skip", .skip, ticket)
@@ -347,9 +353,11 @@ struct StudioComparisonView: View {
             Text(session.saved == nil ? "Comparing keeps the gallery unchanged." : "Flow drawing saved.")
               .foregroundStyle(.secondary)
             Spacer()
-            Button("Save Flow") { Task { await session.saveFlow(in: library, ticket: ticket, retained: retained) } }
-              .disabled(session.saved != nil || session.saving || session.retry != nil)
-              .accessibilityIdentifier("studio.comparison.saveFlow")
+            if case .drawing = source {
+              Button("Save Flow") { Task { await session.saveFlow(in: library, ticket: ticket, retained: retained) } }
+                .disabled(session.saved != nil || session.saving || session.retry != nil)
+                .accessibilityIdentifier("studio.comparison.saveFlow")
+            }
           }
         }
       } else if session.issue == nil {
@@ -364,11 +372,12 @@ struct StudioComparisonView: View {
     .onDisappear { session.dismiss() }
   }
 
-  static func feedback(_ vote: PopulationVote, previous: Bool = false) -> String {
+  static func feedback(_ vote: StudioVote, previous: Bool = false) -> String {
     switch vote {
     case .preferFirst: previous ? "Previous choice A" : "Saved choice A."
     case .preferSecond: previous ? "Previous choice B" : "Saved choice B."
     case .neither: previous ? "Previously rejected both drawings." : "Rejected both drawings."
+    case .tie: previous ? "Previous choice was a tie." : "Recorded a tie."
     case .both: previous ? "Previously accepted both drawings." : "Accepted both drawings."
     case .clear: "Choice cleared."
     case .skip: "Skipped. Previous choices are unchanged."
@@ -376,7 +385,7 @@ struct StudioComparisonView: View {
     }
   }
 
-  private func choice(_ title: String, _ vote: PopulationVote, _ ticket: UUID) -> some View {
+  private func choice(_ title: String, _ vote: StudioVote, _ ticket: UUID) -> some View {
     Button(title) { Task { await session.vote(vote, in: library, ticket: ticket) } }
       .accessibilityIdentifier("studio.comparison." + vote.rawValue)
   }

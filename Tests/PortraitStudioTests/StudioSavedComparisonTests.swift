@@ -25,7 +25,7 @@ struct StudioSavedComparisonTests {
     }
   }
 
-  private func crop(_ index: Int, in library: DrawingLibrary) async throws -> StudioPreparedPhoto {
+  func crop(_ index: Int, in library: DrawingLibrary) async throws -> StudioPreparedPhoto {
     let data = FlowAuthoringFixture.image(index)
     let ref = try await StudioPhotoStore(library: library).addPhoto(data: data, title: "Comparison fixture")
     let photo = try await library.photo(ref)
@@ -33,14 +33,27 @@ struct StudioSavedComparisonTests {
       options: .init(cropToFace: false, removeBackground: false), displayedRaster: nil)
   }
 
+  func draft(_ y: Double, crop: StudioPreparedPhoto, style: StrokeStyle = StudioArtists.referenceStyle,
+    artist: String = "example.rule", budget: ArtistBudget = StudioComparisonContext.limits,
+    size: Size2<MachineSpace>? = nil) async throws -> StudioComparison.Draft {
+    let request = ArtistRequest(input: .image(crop.input), requestedSize: size,
+      settings: Rule.Settings(field: crop.field, style: style, y: y),
+      identity: .init(artist: artist, revision: "1"), attempt: .sample(UUID()),
+      budget: budget)
+    return try await StudioArtists.draw(Rule(), request: request, style: style, input: crop)
+  }
+
+  func sample(_ library: DrawingLibrary) async throws -> (StudioPreparedPhoto, [StudioComparison.Draft]) {
+    let photo = try await crop(4, in: library)
+    let first = try await draft(20, crop: photo, artist: "example.first")
+    let second = try await draft(60, crop: photo, artist: "example.second")
+    return (photo, [first, second])
+  }
+
   private func save(_ y: Double, crop: StudioPreparedPhoto, style: StrokeStyle, in library: DrawingLibrary,
     withProof: Bool = true, budget: ArtistBudget = StudioComparisonContext.limits,
     size: Size2<MachineSpace>? = nil) async throws -> DrawingRef {
-    let request = ArtistRequest(input: .image(crop.input), requestedSize: size,
-      settings: Rule.Settings(field: crop.field, style: style, y: y),
-      identity: .init(artist: "example.rule", revision: "1"), attempt: .sample(UUID()),
-      budget: budget)
-    let draft = try await StudioArtists.draw(Rule(), request: request, input: crop)
+    let draft = try await draft(y, crop: crop, style: style, budget: budget, size: size)
     if withProof {
       return try await StudioArtistProof.retain(draft, in: library, title: "Rule", intent: .init())
     }
@@ -63,7 +76,7 @@ struct StudioSavedComparisonTests {
     let request = ArtistRequest(input: .image(altered), settings: Rule.Settings(field: photo.field, style: style, y: 20),
       identity: .init(artist: "example.rule", revision: "1"), attempt: .sample(UUID()), budget: .comparison)
     await #expect(throws: DrawingExchangeError.self) {
-      try await StudioArtists.draw(Rule(), request: request, input: photo)
+      try await StudioArtists.draw(Rule(), request: request, style: style, input: photo)
     }
     #expect(try await library.drawings().entries.isEmpty)
     await library.closeLibrary()
@@ -86,7 +99,8 @@ struct StudioSavedComparisonTests {
     let baseline = StudioPresentation.Candidate(id: attempt, attempt: attempt,
       source: .flow(revision: "fixture"), priorPreview: false)
     let retained = StudioPresentation.Candidate(id: saved.revision, attempt: UUID(),
-      source: .saved(saved), priorPreview: true)
+      source: .saved(saved), priorPreview: true,
+      artist: .init(artist: anchor.producer.id, revision: anchor.producer.version), receipt: anchor.producer.record)
     func candidate(length: Double) throws -> DrawingProgram {
       var builder = try StrokeDocumentBuilder(id: ProgramID(), fieldExtent: photo.field,
         source: .init(kind: "fixture", sourceIdentifier: "stroke"))
@@ -190,10 +204,14 @@ struct StudioSavedComparisonTests {
     let decision = try await store.record(pair: original, exposure: exposure, vote: .preferSecond,
       predecessor: nil, id: UUID())
     #expect(decision.winner == a.revision)
-    #expect(try await store.history(for: proof.context.photo, verifying: true).eligible == [decision])
+    let history = try await store.history(for: proof.context.photo, verifying: true)
+    #expect(history.eligible == [decision])
+    let ballot = try #require(history.ballots.first)
+    #expect(ballot.a != ballot.b && ballot.summary == "Preferred \(ballot.b) over \(ballot.a)")
 
     let first = proof.candidates[0]
-    let changed = StudioPresentation.Candidate(id: first.id, attempt: UUID(), source: first.source, priorPreview: true)
+    let changed = StudioPresentation.Candidate(id: first.id, attempt: UUID(), source: first.source,
+      priorPreview: true, artist: first.artist, receipt: first.receipt)
     for (candidates, programs, purpose) in [
       ([changed, proof.candidates[1]], pair.programs, StudioPresentation.Purpose.ordinary),
       (proof.candidates, Array(pair.programs.reversed()), .ordinary),

@@ -1441,7 +1441,6 @@ final class PlotterApplicationRuntime:
   }
   var materialUsesBorderImages = true
   var materialInspection: DrawingMaterialInspection?
-  var materialMeasurementStatus: String?
   private struct MaterialDetailBinding: Equatable {
     let plan: Digest
     let program: Digest
@@ -2379,9 +2378,6 @@ final class PlotterApplicationRuntime:
         if let error = drawingMaterials.activate(key: profile.key) { return error }
       }
       await drawingMaterials.flush()
-      materialMeasurementStatus = measurement.qualification == .unavailable
-        ? "Deposited width unavailable: " + measurement.limitations.joined(separator: " ")
-        : "Controller-coordinate width estimated from \(measurement.samples.count) samples. Original inspected images are durably retained. Independent physical accuracy remains unverified."
       if materialInspection?.id == inspected.id { materialInspection = nil }
       return drawingMaterials.persistenceError
     } catch { return error.localizedDescription }
@@ -2479,7 +2475,7 @@ final class PlotterApplicationRuntime:
 
   var drawingStrokeStyle: StrokeStyle {
     drawingDraftSnapshot.program?.strokes.first?.style
-      ?? (try! StrokeStyle(nominalLineWidth: 0.4,
+      ?? (try! StrokeStyle(nominalLineWidth: DrawingMaterialGeometryPolicy.referencePenWidthMM,
         penProfileID: PenProfileID(drawingDraftSnapshot.projection.externalFacts.toolAssemblyRevision.rawValue)))
   }
 
@@ -14221,7 +14217,7 @@ final class PlotterApplicationRuntime:
     )
     let drawingBorder = try DrawingBorderPlan(bounds: drawingBorderBounds)
     let style = try StrokeStyle(
-      nominalLineWidth: 0.4,
+      nominalLineWidth: DrawingMaterialGeometryPolicy.referencePenWidthMM,
       penProfileID: PenProfileID(toolAssemblyRevision.rawValue)
     )
     let program = try DrawingProgram(

@@ -40,10 +40,10 @@ package struct PortraitStudioBooth: View {
       VStack(alignment: .leading, spacing: 16) {
         Text("Last photo").font(.title2.bold())
         if showsSource, model.currentPhotoRef != nil {
-          PopulationCropView(model: model, options: Binding(get: { model.population.options }, set: { model.population.setup($0) }))
+          StudioCropView(model: model, options: Binding(get: { model.gallery.options }, set: { model.gallery.setup($0) }))
             .disabled(model.isBusy || model.needsRecovery || savingCapture)
           Button("Draw this photo", systemImage: "pencil.and.outline") {
-            model.newPopulation()
+            model.gallery.editCrop()
             openDrawing()
           }.buttonStyle(.borderedProminent).controlSize(.large)
             .disabled(model.isBusy || model.needsRecovery || savingCapture)

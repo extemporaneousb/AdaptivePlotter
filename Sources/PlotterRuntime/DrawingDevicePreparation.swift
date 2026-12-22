@@ -11,7 +11,9 @@ private extension DrawingTarget.Material {
 /// Durable inputs to ordinary drawing admission. A retained capture is evidence
 /// for that preparation only. Dispatch must confirm the current configuration.
 public struct DrawingDeviceCapture: Codable, Hashable, Sendable {
-  public static let policyRevision = 2
+  // v1 motion only, v2 also checked material and collinear breaks,
+  // v3 checks offset and angled round-cap breaks on open paths.
+  public static let policyRevision = 3
   public let revision: Int
   public let planHash: Digest
   public let capability: DrawingDeviceCapabilities
@@ -20,10 +22,13 @@ public struct DrawingDeviceCapture: Codable, Hashable, Sendable {
 
   /// A motion inspection may omit a pen policy. Its wire coordinates are
   /// useful for diagnostics but cannot supply a drawable preview.
-  package var hasCurrentMaterialPolicy: Bool {
-    guard revision == Self.policyRevision, let width = target.material.preparationWidthMM else { return false }
-    return width.isFinite && width > 0
+  package var preparationWidthMM: Double? {
+    guard revision == Self.policyRevision, let width = target.material.preparationWidthMM,
+      width.isFinite, width > 0 else { return nil }
+    return width
   }
+
+  package var hasCurrentMaterialPolicy: Bool { preparationWidthMM != nil }
 
   func isCurrent(_ machine: MachineSnapshot?) -> Bool {
     revision == Self.policyRevision && capability.isCurrent(machine)
@@ -109,14 +114,16 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
   package func scheduledRenderGeometry(plan: ExecutionPlanRevision, unknownAuthoredWidth: Bool,
     frameIDs: Set<StrokeID>) throws -> DrawingRenderGeometry<MachineSpace> {
     guard capture.planHash == plan.contentHash else { throw Refusal.programPlanMismatch }
-    guard capture.hasCurrentMaterialPolicy else { throw Refusal.materialAnalysisIncomplete }
+    guard let admittedWidth = capture.preparationWidthMM else { throw Refusal.materialAnalysisIncomplete }
     try validateNominalTravel()
     return try DrawingRenderGeometry(paths: zip(plan.strokes, schedule.strokes).map { nominal, wire in
       let appearance = DrawingStrokeAppearance.placed(nominal.style, targetMaterial: capture.target.material,
         unknownAuthoredWidth: unknownAuthoredWidth)
       let points = try Self.nominalPoints(for: wire, check: Task.checkCancellation)
+      // Width drives paint. A reference width does not establish the
+      // physical pen declaration, so preserve the unknown appearance.
       return DrawingRenderPath(id: wire.strokeID, points: points, appearance: appearance,
-        width: appearance.widthMM, isFrame: frameIDs.contains(wire.strokeID))
+        width: appearance.widthMM ?? admittedWidth, isFrame: frameIDs.contains(wire.strokeID))
     })
   }
 
@@ -199,7 +206,7 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
     }
     try recipe.validate(plan: plan)
     let (schedule, belowStepSegmentCount) = try Self.checkedSchedule(plan: plan, target: capture.target, recipe: recipe,
-      checkMaterial: capture.revision >= 2)
+      policyRevision: capture.revision)
     guard capture.belowStepSegmentCount == belowStepSegmentCount else { throw Refusal.invalidWireGeometry }
     self.schedule = schedule
     scheduledMotionCount = schedule.segmentCount
@@ -250,7 +257,7 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
   }
 
   private static func checkedSchedule(plan: ExecutionPlanRevision, target: DrawingTarget,
-    recipe: DrawingMotionRecipe, checkMaterial: Bool = true) throws -> (DrawingWireSchedule, Int) {
+    recipe: DrawingMotionRecipe, policyRevision: Int = DrawingDeviceCapture.policyRevision) throws -> (DrawingWireSchedule, Int) {
     guard plan.strokes.count <= target.budget.maximumStrokes else { throw Refusal.programBudgetExceeded }
     var remainingPoints = target.budget.maximumPoints
     for stroke in plan.strokes {
@@ -299,8 +306,8 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
         }
       }
     }
-    if checkMaterial {
-      try validateMaterial(plan: plan, schedule: schedule, target: target)
+    if policyRevision >= 2 {
+      try validateMaterial(plan: plan, schedule: schedule, target: target, legacyCollinearCaps: policyRevision == 2)
     }
     return (schedule, belowStepSegmentCount)
   }
@@ -308,7 +315,7 @@ public struct DrawingDevicePreparation: Hashable, Sendable {
 
 extension DrawingDevicePreparation {
   private static func validateMaterial(plan: ExecutionPlanRevision, schedule: DrawingWireSchedule,
-    target: DrawingTarget) throws {
+    target: DrawingTarget, legacyCollinearCaps: Bool) throws {
     let material = target.material
     // Pure motion inspections may have no pen policy. Ordinary preparation
     // always binds either the selected material or the program reference.
@@ -324,11 +331,12 @@ extension DrawingDevicePreparation {
     let span = hypot(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY)
     do {
       try DrawingMaterialFeasibility.admit(strokes: plan.strokes.count, span: span,
-        width: width, length: length, spacing: spacing) { i in
+        width: width, length: length, spacing: spacing, legacyCollinearCaps: legacyCollinearCaps) { i in
           plan.strokes[i].path.points.map { CGPoint(x: $0.x, y: $0.y) }
         }
       try DrawingMaterialFeasibility.admit(strokes: schedule.strokes.count, span: span,
-        width: width, length: length, spacing: spacing) { i in
+        width: width, length: length, spacing: spacing, legacyCollinearCaps: legacyCollinearCaps,
+        wireSource: (plan, MachineWirePrecision.maximumComponentRoundingErrorMM)) { i in
           nominalPoints(for: schedule.strokes[i], check: {}).map { CGPoint(x: $0.x, y: $0.y) }
         }
     } catch let error as DrawingMaterialFeasibility.Refusal {

@@ -70,8 +70,9 @@ struct FlowArtistVariationTests {
     #expect(coldInput.photo.assets.contains { $0.bytes == data && $0.descriptor.asset == photo.record.original })
     await reopened.closeLibrary()
     let otherPhoto = try PortraitDrawingImages.photo(data: data, issuer: UUID(), captureID: UUID(), capturedAt: nil, importedAt: Date())
+    let wider = try StrokeStyle(nominalLineWidth: 0.6, penProfileID: PenProfileID())
     let other = try await producer.draw(input: .init(data: data, photo: otherPhoto),
-      settings: .init(recipe: .standard, analysisOptions: options, strokeStyle: style, nominalPenWidthMM: 0.6),
+      settings: .init(recipe: .standard, analysisOptions: options, strokeStyle: wider, nominalPenWidthMM: 0.6),
       preparationCache: cache)
     #expect(other.pendingInput?.reference != inputs[0])
     #expect(other.pendingInput?.photo.reference == otherPhoto.reference)
@@ -188,12 +189,16 @@ struct FlowArtistVariationTests {
   func liveProducerCache() async throws {
     let producer = StudioArtists.flow.make(), cache = PortraitFlowPreparationCache()
     let input = PortraitFlowDrawingProducer.Input(data: FlowAuthoringFixture.image(4))
-    let style = try StrokeStyle(nominalLineWidth: 0.4, penProfileID: PenProfileID())
+    let style = try StrokeStyle(nominalLineWidth: 0.6, penProfileID: PenProfileID())
     let settings = PortraitFlowDrawingProducer.Settings(recipe: .standard,
       analysisOptions: PortraitAuthoringRenderer.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.6)
     await #expect(throws: (any Error).self) {
       try await producer.draw(input: input, settings: .init(recipe: .standard,
         analysisOptions: settings.analysisOptions, strokeStyle: style, nominalPenWidthMM: -1), preparationCache: cache)
+    }
+    await #expect(throws: PortraitPreparedRenderFailure.self) {
+      try await producer.draw(input: input, settings: .init(recipe: .standard,
+        analysisOptions: settings.analysisOptions, strokeStyle: style, nominalPenWidthMM: 0.4), preparationCache: cache)
     }
     let produced = try await producer.draw(input: input, settings: settings, preparationCache: cache)
     #expect(produced.drawing.program == produced.artifacts.program)

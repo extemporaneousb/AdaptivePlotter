@@ -5,7 +5,7 @@ import PlotterModel
 /// point data, including newly authored paths.
 package enum DrawingArtworkEdit: String, Codable, Sendable {
   case paths
-  case stretch
+  case stretch // Historical receipts only. New edits preserve the source aspect.
 }
 
 struct DrawingArtworkReceipt: Codable {
@@ -24,12 +24,12 @@ struct DrawingArtworkReceipt: Codable {
 extension Drawing {
   /// Geometry revisions start a new membership universe. Until a geometry
   /// revision is saved, restoration uses the admitted universe of its parent.
-  package func applyingArtwork(_ action: DrawingArtworkEdit, program child: DrawingProgram,
+  package func applyingArtwork(program child: DrawingProgram,
     to parent: DrawingRef) throws -> Drawing {
     try capabilities.require(.edit)
     guard reference == parent else { throw DrawingExchangeError.mismatchedParent }
     let universeRef = membershipUniverse ?? parent
-    // Stretch acts on exactly the parent membership, even after a prune.
+    let action = DrawingArtworkEdit.paths
     let changedIDs = try DrawingArtworkRevision.changes(action, from: program, to: child,
       universe: membershipBasis?.program ?? program)
     let record = try DrawingArtifactCoding.encoder().encode(DrawingArtworkReceipt(profile: DrawingArtworkReceipt.profile,
@@ -53,16 +53,6 @@ package enum DrawingArtworkRevision {
 
   private static func remap(_ value: Double, from old: Double, to new: Double) -> Double {
     old == new ? value : (value / old) * new
-  }
-
-  package static func stretch(_ program: DrawingProgram, to extent: Size2<FieldSpace>, id: ProgramID) throws -> DrawingProgram {
-    guard extent != program.fieldExtent else { throw DrawingExchangeError.noChange }
-    let strokes = try program.strokes.map { stroke in
-      try LogicalStroke(id: stroke.id, path: Polyline(points: stroke.path.points.map {
-        try remap($0, from: program.fieldExtent, to: extent)
-      }), style: stroke.style, semanticRole: stroke.semanticRole, ordering: stroke.ordering)
-    }
-    return try DrawingProgram(id: id, fieldExtent: extent, strokes: strokes, source: program.source)
   }
 
   static func changes(_ action: DrawingArtworkEdit, from parent: DrawingProgram, to child: DrawingProgram,

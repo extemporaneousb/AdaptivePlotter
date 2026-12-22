@@ -31,16 +31,12 @@ package struct StudioDrawingTools: View {
     }
     .disabled(unavailable)
     .focusedSceneValue(\.newStrokeDrawing, unavailable ? nil : {
-      authoring.population.pause()
       if model.beginStrokeAuthoring() != nil { presenting = true }
     })
     .sheet(isPresented: $presenting) {
       StudioDraftEditor(model: model, route: $route)
         .padding(20).frame(width: 640, height: 570)
         .interactiveDismissDisabled()
-    }
-    .onChange(of: presenting) { _, visible in
-      authoring.population.guidePresented = visible
     }
     .onChange(of: model.isAuthoringStroke) { _, active in
       if !active { presenting = false }
@@ -74,7 +70,6 @@ package struct StudioDrawingTools: View {
             .disabled(draft.phase == .saving).accessibilityIdentifier("drawing.agent.cancel")
         } else {
           Button("Review") {
-            authoring.population.pause()
             reviewing.wrappedValue = true
           }.disabled(model.isBusy || authoring.isBusy || model.isAuthoringStroke || model.editor != nil)
             .accessibilityIdentifier("drawing.agent.review")
@@ -100,7 +95,6 @@ package struct StudioDrawingTools: View {
   private func closeDraft() {
     guard presenting else { return }
     presenting = false
-    authoring.population.guidePresented = false
     if model.codexDraft != nil || model.strokeDraft != nil { model.dismissStrokeAuthoring() }
   }
 }
@@ -148,7 +142,6 @@ struct StudioDraftActions: View {
       Button {
         guard let current = actions.first(where: { $0.id == action.id }),
           current.artist.availability(current.context).ready else { return }
-        authoring?.population.pause()
         if current.open() { presented() }
       } label: {
         Label(action.artist.title, systemImage: action.artist.symbol)

@@ -301,19 +301,16 @@ Up and observe the existing stroke, but it must not redraw it.
 
 ## 6. Portrait Studio — two distinct physical plans
 
-The `portrait-studio-baseline-2026-10-11` software reference and
-`make portrait-baseline-check` freeze authored renderer output only. They neither
-complete this procedure nor justify restarting a user-owned running session.
-For an explicitly authorized attended run, retain the actual app/build identity,
-selected drawing hash, placement and the exact evidence photographs; record those
-results separately from the synthetic software comparison in
-[Current Evidence](CURRENT_EVIDENCE.md).
+For an explicitly authorized attended run, record the app build, selected
+drawing hash, placement and exact evidence photographs. Preserve the signed
+build and running session. Software comparisons alone cannot establish physical
+fidelity. See [Current Evidence](CURRENT_EVIDENCE.md).
 
 ### Camera-proportioned drawing increment
 
 For the camera-based proportion check, rerun initial Guided Learning in the new
 build with the intended camera position. No ruler measurements or controller
-steps-per-mm changes are inputs. In Drawing Studio, **Test Target → Camera Square**
+steps-per-mm changes are inputs. In Drawing, **Test Target → Camera Square**
 or **Camera Circle**, then **Show Target** and **Fit**, uses the same corrected
 placement as the face. Inspect the plotter video and the portrait preview: the
 square should have equal visible sides and right angles; the circle should be
@@ -323,19 +320,17 @@ and are not the proportion check for this increment.
 
 Then send the selected Studio drawing to AdaptivePlotter, inspect placement,
 and draw through the ordinary attended path below. Record whether the actual ink
-matches the prediction and whether the face proportions look right. Existing
-ratings retain their stated screen/physical objective; this increment does not
-feed those ratings back into the motion model. Camera agreement remains separate
-from independent physical dimensions. Native and ink acceptance must be recorded
-after this attended run, not inferred from software tests or a signed bundle.
-
+matches the prediction and whether the face proportions look right. Record screen
+judgments separately from the physical result. Camera agreement cannot establish
+independent physical dimensions. For a new pen, the
+[optional width check](#optional-pen-calibration) reuses Guided Learning images.
 
 1. Open Portrait Studio for authoring. In AdaptivePlotter, choose **Guided
    Learning**, **Video Settings** and **Motion** from **View**. Apply **Use Saved
    Learning** and verify the accepted checkpoint, including Border completion.
 2. Inspect the fresh plotter frame, controller position, accepted region, and
    actual contact plane. An existing sheet assertion does not detect paper
-   edges. Only assert **Sheet Covers Target** after inspecting the sheet.
+   edges. Only assert **Paper covers the highlighted area** after inspecting the sheet.
 3. With Pen Up, perform one inward 2 mm X jog at 60 mm/min and press global
    **Stop**. Record the exact active manual capability, native input handler
    receipt, controller cancellation/Idle settlement, and final position
@@ -353,15 +348,14 @@ after this attended run, not inferred from software tests or a signed bundle.
    observation. A transmitted command or completed controller path alone does
    not establish attributable ink.
 6. Export the first immutable record and its exact baseline/post pixel buffers
-   before **New Drawing** releases the owner's in-memory frames. Inspect the
+   before **Prepare Next Drawing** releases the owner's in-memory frames. Inspect the
    terminal result and paper. A possible-ink, ambiguous, incomplete-publication,
    or rejected observation ends this sequence without replay.
 7. Only after the first result and publication are understood, replace the sheet
-   on the same unchanged support/stock/contact plane and record **New Sheet —
-   Same Contact Plane**. Confirm the new instance, retained calibration/completed
+   on the same unchanged support/stock/contact plane and use **Paper… → I installed a new sheet** and **Confirm paper**. Confirm the new instance, retained calibration/completed
    Learning, current outline, and cleared coverage. Confirm coverage against the
    current exact frame, inspect the second plan, and click **Draw** once. Repeat
-   this two-sheet sequence with **Draw border** off and on; retain each program
+   this two-sheet sequence with **Draw frame** off and on; retain each program
    identity, border inclusion, Stop/cancellation outcome where exercised, and
    both immutable record/frame pairs. Verify Motion changes during manual and
    automatic motion and marks stale/disconnected data without needing a checkbox.
@@ -411,120 +405,14 @@ pixels and is not a complete replay archive. Direct operator observations and
 attended ink evidence remain separate. A complete canonical archive is no
 longer a prerequisite for this diagnostic check.
 
-## Trainable Drawing Studio campaign — DS-10 acceptance
+## Physical fidelity checks
 
-This section describes the historical signed UI for the 2026-09-13 campaign. For the current two-app handoff, use section 6 above. It is a
-procedure, not an execution receipt. Keep four outcomes separate: delivered
-software, observed native interaction, learned preference quality, and attended
-physical behavior. A completed fit or controller run does not close the latter
-two. Record `not run`, `passed`, `failed`, or `insufficient evidence` for each
-applicable row; explain a skipped or dependent row explicitly.
-
-### Bind the test artifact and preserve the current session
-
-1. Select one immutable signed campaign test app and its release receipt from
-   [Current Evidence](CURRENT_EVIDENCE.md). Record the full landed commit, absolute
-   app path, source-tree/build-input identity, executable SHA-256, signing identity,
-   macOS version and launch arguments. Verify that the app's SourceCommit agrees
-   with the release receipt. Do not rebuild over, re-sign, replace or edit this app
-   or any previous test app to conduct acceptance.
-2. Inspect the running AdaptivePlotter PID, bundle path and available loaded-artifact
-   evidence. Preserve that process, its cameras and in-memory captures. If a
-   different app must run, obtain authorization naming the exact existing session
-   to close and exact immutable app to launch; explain that transient photos may
-   be lost. An earlier authorization to launch another increment does not select
-   this one. The generic build/launch steps above do not override this requirement.
-3. Record separate authorization for native camera/microphone capture, controller
-   settings application, and each attended motion/ink procedure being performed.
-   Code implementation or permission to launch an app is not settings or motion
-   authorization. Do independent imported-photo/native checks while physical work
-   remains unavailable. Use an unlocked desktop and the ordinary native controls;
-   do not change OS permissions or activation policy to manufacture a passing run.
-4. Create a dated acceptance record outside mutable app state. For each comparison
-   retain candidate ID, source-byte hash, crop/raster and recipe/seed identity,
-   source-program ID/hash, placement/plan ID/hash, active checkpoint and dataset/split
-   IDs, registration and geometry identity, material revision/applicability, feed,
-   Pen profile, paper instance/contact plane, and drawing record/run IDs. Capture
-   unavailable fields as unavailable; do not substitute a current selection for a
-   historical identity. The coordinator can read full IDs from existing durable
-   archives when the UI shows shortened labels.
-
-### Native Studio and durable authoring sequence
-
-Use an imported photo first. Real burst capture is a separate authorized native
-camera check. Record actual mouse/keyboard events and visible results, with the
-exact artifact above; offscreen hosting, programmatic scrolling, synthetic input
-into model methods and screenshots alone are not native interaction evidence.
-
-1. Open the Portrait Studio and Drawing panels. At the production minimum width
-   and a normal wider arrangement, inspect the ordering: source and exploration,
-   preview and ratings/gallery, named training, projection; then placement,
-   material/paper, and Draw. Dock, move and resize the panels through the native
-   workbench controls. Scroll both long galleries and expanded training controls.
-   Check that selected content, labels and action buttons remain reachable and
-   unclipped, including the prior/checkpoint comparison at narrow widths.
-2. With the operator's normal macOS keyboard-navigation setting recorded, traverse
-   focus with Tab/Shift-Tab and activate supported buttons with the keyboard.
-   Inspect focus visibility, selection changes, photo-import cancellation, image
-   inspection dismissal and return to the originating control. If the platform's
-   accessibility host cannot expose a control, record the exact unavailable
-   evidence; bitmap appearance cannot fill that gap. Never use keyboard activation
-   of Draw or calibration Apply as an incidental navigation check.
-3. Choose a photo, run **Random Style**, and inspect the source and proportions through
-   the preview. Explicitly select contour, tonal-contour, clean-line, hatch,
-   crosshatch and sketch choices where offered. Retain the seeds/recipes for the
-   agreed sample. A few plausible Random results establish operation, not a
-   statistical claim about family balance. Verify the main viewer has the current
-   drawing region aspect ratio and explicit reference status before projection.
-   After projection, compare its rotation, uniform scale and offset with existing
-   placement controls; artwork dimensions must be readouts, with no height or ink
-   override sliders. Check the material-width source and re-adaptation warning.
-   Switch to an unprojected candidate: ratings remain available and actual size is
-   unavailable. Revisit saved ratings to verify their historical display context.
-4. On one exact candidate choose **More Like This**, **Parent**, **Back**,
-   **Forward**, and a visible child variation. Confirm restored candidates recover
-   the same source/crop, geometry and recipe; ordinary local variations keep source,
-   crop, family and head treatment fixed. Navigate photos independently, then use
-   **Return to Current Edit** after inspecting a retained drawing. Deleting an
-   unneeded recent photo must not destroy an already qualified candidate's source.
-5. Test the distinct retention triggers on identified candidates: **Keep Sketch**,
-   a rating of 1, a rating of 5, and accepted **Show on Plotter Video**. Mere
-   generation or history navigation must not create a durable rated/kept sibling.
-   Record scope, objective, presentation size/width and label revision for each
-   rating. A low rating is retained evidence; Keep/projection is not a score.
-   Observe pending/saved/error presentation and retained size. Do not deliberately
-   corrupt the operator's archive to test recovery.
-6. Compare supported **Big Head** treatment with its exact parent on frontal and
-   non-frontal sources. Inspect forehead/eye-region expansion, taper and protected
-   mouth/chin recognition, clipping and orientation. Record landmark/pose support
-   and unsupported-region reasons. Do not describe estimated forehead bounds or
-   unavailable ears/hairline as measured landmarks. Recognition is assessed in the
-   held-out human procedure below, not inferred from the semantic warp metadata.
-7. Under **Named style training**, create a named screen-appearance scope from the
-   selected drawing and inspect its active/fixed parameters and allowed families.
-   Rate identified candidates in that scope, then **Train Style**. Record the frozen
-   dataset, group split, optimization outcome and pending checkpoint. Check that a
-   completed pending fit does not activate itself. Use **Compare with Prior**, then
-   **Activate**, and **Explore This Style** on the fixed source. Compare exact actual
-   generated candidates and shared seed, rather than only a weight summary.
-8. Add or revise scoped labels, **Update Style**, and inspect the completed child,
-   parent checkpoint and deterministic full-refit/reset-optimizer semantics.
-   Activate the child, compare, **Roll Back**, and **Use Renderer Prior**. Check that
-   each affects future proposals while prior candidates, labels and drawings remain
-   unchanged. Repeat the named-scope flow using **Semantic Big Head** and **Vary Big
-   Head** on supported source evidence. Cancel one fit and verify that the previous
-   completed checkpoint remains usable; insufficient labels must remain explicit.
-9. Once saves have settled, perform durable restart/reload only with the specific
-   session-switch authorization above. Reopen retained candidates, linked physical
-   images when available, scopes and checkpoints; recover the exact source, labels,
-   activation and lineage. If no restart is authorized, mark restart verification
-   pending and continue the other checks. Never discard captures to finish this row.
-10. On an authorized attended run, inspect run status and global **Stop** while the
-    Studio is scrolled and another panel has focus. Exercise the native Stop action
-    only under the separately agreed physical procedure, and record controller
-    terminal facts and direct motion observation. A stopped or ambiguous run must
-    not automatically reposition for photography. A synthetic held-run Stop test
-    and live inkless Stop check support different claims.
+Keep the signed artifact and exact session fixed. Record the build identity,
+camera and registration, drawing hash, crop and placement, pen and material
+revision, paper instance, feed and run IDs. Capture missing evidence explicitly.
+Native capture, controller settings and attended motion each need separate
+authorization. Never displace a running session or change OS permissions to run
+these checks.
 
 ### Independent axis calibration and frozen geometry holdouts
 
@@ -599,32 +487,94 @@ physical ruler measurement.
    result. A correction begins a new calibration revision and new held-out drawings;
    preserve failed originals and explain the change.
 
-### Measured material and photographed physical drawings
+### Optional pen calibration
 
-1. Predeclare the pen/tool/mount, paper stock/contact plane, actuation profile,
-   feed, final physical size and material revision for each comparison. Record the
-   measurement instrument, spatial resolution and uncertainty before evaluating
-   deposited widths, gaps or merged details. Separate a material change from a
-   geometry correction; changed applicability needs a new applicable observation.
-2. Use **Inspect Material Measurement Images** on the existing Border segments or
-   existing 2 mm-radius, 16-chord marks. Inspect original pixels and paper on both
-   sides in every frozen image. Confirm the declared material/settings and absence
-   of obstruction only when directly established. Single-image existing ink has
-   unknown deposition time; a matched before/after pair has stronger temporal
-   provenance but does not by itself prove unobstructed coverage.
-3. Retain width distributions, direction, sample/exclusion counts, uncertainty and
-   the actual qualification. Filled holes, overlaps, pooled vertices, blurred
-   edges, occlusion or inadequate resolution must remain excluded, bounded or
-   unavailable. Do not upgrade an estimate in controller coordinates to an
-   independently measured width after axis calibration. Compare with independent
-   instrument measurements where resolvable; do not invent a quality threshold
-   finer than the instrument or image can support.
-4. At the accepted final placement scale, apply the material to the portrait and
-   inspect the new candidate/plan identity, hatch spacing, minimum gaps and detail
-   feasibility. Compare nominal and measured preview meaning. A rating's preview
-   height does not change actual placement. Resizing or changing material requires
-   a newly accepted adapted candidate; previously rated and drawn candidates stay
-   immutable. Record intended and realized features, including lost/merged detail.
+Use the program's nominal width to start. New pen profiles default to 0.4 mm.
+A wider marker, different stock or changed mount is a reason to check the mark
+again. This check consumes existing images without issuing motion or creating
+marks. It leaves the authored drawing unchanged.
+
+1. Open **Drawing → Pen & material**. Choose the pen or use **Manage materials**
+   (the ellipsis) to create a named nominal revision for the actual tip. Record
+   stock, contact plane, feed and actuation. In **Setup…**, enter **Paper stock**.
+2. Prefer **Drawing Border before/after** from the same registration and reveal
+   pose. Check the border against the intended geometry on the same sheet, then
+   inspect isolated straight portions in both axis directions for width. As an
+   alternative, **Calibration marks** uses one current frame of the four 2 mm
+   radius circles. Their short chords and joins can leave no usable samples.
+   Existing ink in one frame has unknown deposition time.
+3. Choose **Measure Ink** and **Show original pixels**. Check the entire mark
+   and exposed paper on both sides in every image. Verify pen, stock, placement,
+   alignment and visibility before **Confirm Visible Marks & Measure**. Cancel
+   if the tool obscures a line or the paper moved. Registration cannot make
+   an occluded area measurable.
+4. Read the active width and source beside the pen. Its help shows the retained
+   distribution, uncertainty, sampling limitations and media verification.
+   A new measurement creates a revision. A matching estimate or bound uses the
+   conservative width. Unavailable samples or changed conditions can leave a
+   nominal fallback. Select the prior nominal revision to set aside a bound.
+   Use **Check Detail at This Size** after placement or material changes.
+   At 0.4 mm the modeled minimum stroke length is 0.4 mm and minimum center
+   spacing for near-parallel overlapping marks is 0.6 mm. Open ends separated
+   by less than a diameter can merge. Exact joins and crossings are allowed.
+   Relative move rounding can separate two nominal endpoints of one exact
+   placed joint. Plotter accepts this only if the caps still meet and each
+   coordinate stays within the 0.0005 mm rounding bound. An authored gap
+   still fails even when it serializes to the same moves.
+
+#### What the archived drawings support
+
+Run `python3 -B Scripts/summarize_plot_evidence.py` locally, optionally with
+`--root /path/to/copied/AdaptivePlotter`. It reads the version 4 archive and
+returns aggregate JSON. It checks index, record and included terminal-frame
+bytes against their retained hashes. It neither renders geometry nor infers ink
+from images. A missing material index is reported as unknown.
+
+At archive revision 60, 44 of 60 terminal records were completed. All 42
+available completed plans declared 0.4 mm. Of 28 completed ordinary drawings,
+24 retained intents with a camera-corrected placement and no selected material.
+The material index contained zero revisions. Those 24 intents gave these ranges.
+
+| Quantity | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| Authored field width / height | 0.794 | 0.964 | 1.778 |
+| Placed field width, controller mm | 130.4 | 188.9 | 345.4 |
+| Placed field height, controller mm | 125.8 | 198.2 | 255.0 |
+| Projected nominal line, reference pixels | 0.599 | 0.601 | 0.606 |
+
+These are commanded edge lengths. About 200 mm is a reasonable starting height.
+Keep the authored crop ratio when resizing. Camera compensation can change
+the ratio of controller travel distances to preserve proportions in the image.
+Independent physical dimensions require the axis checks above.
+
+Twenty-one of the 24 intents retained 40 live terminal frames at 1920 × 1080.
+At the geometric mean scale of those registrations, a nominal 0.4 mm line
+spans about 0.6 pixel. Enlarging the image adds no width information. The
+estimator requires an observed band of at least three pixels and also checks
+blur, crossings, pooling, pose and contrast. A camera estimate needs at least
+three accepted samples, no material edge extrapolation and uncertainty below
+half the median. A visible blurred band may support only a bound. For a fine
+tip use a calibrated close-up with a scale on the same plane, or a measuring
+microscope. Record independent readings across several isolated marks and
+their uncertainty. Controller completion and intact image bytes cannot certify
+deposited width.
+
+### Comparing a calibration drawing and a portrait
+
+1. Choose one geometry target from the axis or camera checks and a representative
+   real-photo portrait. Record each program, final placement, pen and paper.
+   Use a new confirmed sheet when required by the no-redraw rules.
+2. Before plotting, pick specific features to inspect in the scheduled preview.
+   Include an isolated horizontal and vertical line on the target and a small
+   open gap plus closely spaced lines on the portrait. Record their locations,
+   intended dimensions and the independent instrument resolution.
+3. Preserve the matched before and after images, registration and viewing pose for
+   each attempt. Compare border or target proportions first. Then check the same
+   features on paper for merging, lost detail and width by direction. Report
+   unresolved details when the image scale or independent instrument is inadequate.
+4. A preview rating belongs to its exact artwork and review size. Record actual
+   placement, material and physical observations against the attempt. Changing the
+   pen or size requires fresh preparation. It does not rewrite the artwork.
 5. For each separately authorized drawing, confirm current paper coverage against
    the exact frame and inspect the immutable plan before clicking Draw once. Check
    durable intent and raw baseline, actual Pen/motion chronology, controller outcome,
@@ -632,51 +582,10 @@ physical ruler measurement.
    clearing the whole region. If bounded multi-pose capture is used, retain each
    original, pose/registration, composite coverage and per-pixel provenance.
    Unknown masks or uncovered pixels cannot count as observed ink.
-6. Open the linked physical drawing images in the gallery and compare them with
-   the exact candidate and planned features. Record obstruction and missing-coverage
-   reasons alongside the raw images. A direct independent photograph may supplement
-   the attended receipt, with its time, view and record association; it does not
-   silently replace missing app-owned originals. A failed or cancelled attempt
-   remains a physical attempt, without automatic redraw or photo repositioning.
-7. Rate the linked photographed attempt under a **Physical drawing** objective.
-   Keep these labels separate from screen appearance, operator visibility assertions,
-   material measurements and Keep/projection retention events.
-
-### Grouped likeness and training-quality evaluation
-
-Before looking at evaluation results, freeze the scope/objective and active/fixed
-parameter mask, training dataset and checkpoint IDs, source/session/ancestry group
-IDs, training/holdout partition, evaluation source list, seeds, presentation sizes,
-material conditions, rater instructions and planned aggregation. Declare sample
-and rater counts, rating anchors, missing-data handling, comparison order and the
-uncertainty method appropriate to those counts. If a quality pass criterion is
-needed, declare it with a defensible resolution before evaluation; this runbook
-adds no arbitrary numeric likeness or physical-quality threshold.
-
-Use the actual **Compare with Prior** candidates for matched source and seed, or
-record equally explicit frozen prior/checkpoint pairs. Counterbalance presentation
-order and conceal which member used the checkpoint from the rater when feasible;
-record when blinding was impossible. Evaluate screen aesthetics, recognizable
-likeness/Big Head treatment and photographed physical realization as distinct
-objectives. Use source/session/ancestry groups, not near-duplicate variants, as the
-independent unit. Keep physical comparisons at matched final scale and applicable
-material conditions or report that confound explicitly.
-
-Retain every included and excluded comparison, individual label revisions and
-group-level results. Report the model's training/holdout ordinal loss and comparable
-pair counts separately from independent human results and physical feature results.
-No usable holdout groups, no comparable pairs, uniform/degenerate labels, excessive
-missing coverage, instrument limits or confidence intervals that cannot resolve the
-predeclared criterion yield **insufficient evidence**. Do not select only successful
-faces or reassign evaluation groups after fitting. New or revised labels used in
-an update form a new frozen dataset/child checkpoint; evaluation examples consumed
-by that update are no longer independent evidence for that child.
-
-Finish with a per-row receipt linking raw evidence and exact artifact identities.
-Leave pending native, learning-quality or physical rows open in the canonical
-ledger even when all software gates pass. A blocker in physical metric, material
-resolution or attended access blocks the dependent claim, not unrelated authoring
-or persistence verification.
+6. In Drawing Reviewer compare retained images with the exact plan. Record
+   occlusion and missing coverage. Link any independent photographs to the run
+   and capture time. Preserve failed or cancelled attempts without automatic
+   redraw. Keep physical observations separate from screen scores.
 
 ## Evidence record
 

@@ -202,16 +202,18 @@ struct DrawingRenderGeometryGateTests {
       #expect(line.appearance.materialRevision == control.targetMaterial?.profileKey)
       #expect(line.appearance.measurementEvidenceID == control.measurement)
       if control.unknown {
-        #expect(line.projectedWidth == nil)
+        #expect(line.projectedWidth == 5 * style.nominalLineWidth)
         #expect(schedule.key.unknownAuthoredWidth)
       }
-      let expectedViewWidth = control.widthMM.map { 5 * $0 } ?? 1
+      let expectedViewWidth = 5 * (control.widthMM ?? style.nominalLineWidth)
       actual[control.name] = try await sample("plotter-" + control.name, schedule: schedule, centerY: 165,
         width: expectedViewWidth, ink: line.appearance, qualifier: label)
     }
     let nominal = try #require(actual["nominal"])
     let fallback = try #require(actual["stale-fallback"])
     let applicable = try #require(actual["applicable-measured"])
+    let reference = try #require(actual["unknown"])
+    #expect(abs(nominal - reference) < 0.05)
     #expect(abs(nominal - fallback) < 0.05)
     #expect(applicable - fallback > 3.5)
 
@@ -241,6 +243,32 @@ struct DrawingRenderGeometryGateTests {
       #expect(artwork.estimate.details.contains(unknown ? "reference pen width" : "nominal pen width"))
     }
     await coldLibrary.closeLibrary()
+  }
+
+  @Test("Plotter depicts the admitted width even when the artist provided no physical declaration")
+  func referenceWidth() async throws {
+    let fixture = try await DrawingRunEpisodeFixtureCache.load()
+    let program = try mixedProgram(singlePen: 0.35)
+    let region = try DrawableMachineRegion(bounds: .init(minX: 0, minY: 0, maxX: 220, maxY: 150))
+    let plan = try DrawingPlanner.plan(program: program, placement: .init(fieldAnchor: .init(x: 0, y: 0),
+      machineAnchor: .init(x: 10, y: 10), uniformScale: 1), drawableRegion: region,
+      provenance: .init(modelRevisionID: .init(), modelContentHash: program.contentHash,
+        registrationRevisionID: .init(), registrationContentHash: program.contentHash))
+    let profile = try DrawingMaterialProfileRevision(name: "Other pen", nominalWidthMM: 0.7)
+    for selected in [false, true] {
+      let material = DrawingRunAttemptContext.targetMaterial(profile: selected ? profile : nil, applicability: nil,
+        paperStock: nil, registration: fixture.registration, drawingFeed: 500, pen: .initialDefaults, referenceProgram: program)
+      let preview = try preparedPlotPreviewFixture(program, plan: plan, registration: fixture.registration,
+        material: material, unknownWidth: true)
+      let schedule = try #require(try preview.schedule())
+      let width = selected ? 0.7 : 0.35
+      #expect(schedule.key.capture.preparationWidthMM == width)
+      #expect(schedule.geometry.paths.allSatisfy { $0.width == width })
+      let source: DrawingStrokeAppearance.Source = selected ? .nominal : .unknown
+      #expect(schedule.geometry.paths.allSatisfy { $0.appearance.source == source })
+      let plane = try #require(schedule.plane.geometry(in: CGSize(width: 440, height: 300)))
+      #expect(plane.viewport.lines.allSatisfy { $0.projectedWidth == 2 * width })
+    }
   }
 
   @Test("Extreme and thin fits stay centered and editing refuses letterbox or frame hits")
@@ -399,44 +427,17 @@ struct DrawingRenderGeometryGateTests {
     #expect(try await library.drawings().entries.count == 1)
     draftEditor.close()
 
+    // A local edit retains the original field and its exact source mapping.
     let editor = PortraitLineEditModel(base: reopened, sketches: sketches)
     await editor.load()
-    editor.stretch(widthFactor: 1, heightFactor: 1)
-    #expect(!editor.hasUnsavedChanges && editor.draftCompilationCount == 0)
-    editor.stretch(widthFactor: 1.5, heightFactor: 0.5)
-    let stretchedExtent = try Size2<FieldSpace>(width: 270, height: 60)
-    #expect(editor.displayProgram?.fieldExtent == stretchedExtent)
-    #expect(!editor.canEdit && editor.draftCompilationCount == 1)
-    let stretchedDraft = try #require(editor.sourceArtwork)
-    let stretchComparison = try DrawingSourceOverlay(drawing: reopened, input: verified, draft: stretchedDraft)
-    let comparisonMarker = try DrawingArtworkRevision.remap(marker, from: program.fieldExtent, to: stretchedExtent)
-    #expect(try stretchComparison.sourcePoint(comparisonMarker).distance(to: raw) < 1e-10)
-    #expect(stretchComparison.artwork.paths.map(\.id) == program.strokes.map(\.id))
-    editor.undo(); #expect(editor.displayProgram == program && editor.canEdit)
-    editor.redo(); #expect(editor.displayProgram?.fieldExtent == stretchedExtent)
+    editor.remove([program.strokes[1].id])
     #expect(await editor.save())
-    let stretched = try #require(editor.savedDrawing)
-    #expect(stretched.units == reopened.units && stretched.sourceFieldExtent == program.fieldExtent)
-    #expect(stretched.program.strokes.map(\.id) == program.strokes.map(\.id))
-    let stretchedMarker = try DrawingArtworkRevision.remap(marker, from: program.fieldExtent, to: stretchedExtent)
-    let stretchedOverlay = try DrawingSourceOverlay(drawing: stretched, input: verified)
-    #expect(try stretchedOverlay.sourcePoint(stretchedMarker).distance(to: raw) < 1e-10)
-    #expect(try stretchedOverlay.fieldPoint(raw).distance(to: stretchedMarker) < 1e-10)
-    let prune = PortraitLineEditModel(base: stretched, sketches: sketches)
-    await prune.load(); prune.remove([program.strokes[1].id])
-    #expect(await prune.save())
-    let descendant = try #require(prune.savedDrawing)
-    #expect(descendant.membershipUniverse == stretched.reference && descendant.sourceFieldExtent == program.fieldExtent)
-    #expect(descendant.program.strokes == Array(stretched.program.strokes.prefix(1)))
-    let descendantOverlay = try DrawingSourceOverlay(drawing: descendant, input: verified)
-    #expect(try descendantOverlay.sourcePoint(stretchedMarker).distance(to: raw) < 1e-10)
-    let stretchedPixels = try render(DrawingSourceOverlayCanvas(overlay: descendantOverlay), size: size, density: 2)
-    let stretchedPixel = try rgb(stretchedPixels, x: sourceX, y: sourceY)
-    #expect(stretchedPixel.0 + 0.45 < nearby.0 && stretchedPixel.1 > nearby.1 + 0.3)
-    if let fixtureRoot = ProcessInfo.processInfo.environment["DRAWING_ARTWORK_GATE_OUTPUT"] {
-      let url = URL(fileURLWithPath: fixtureRoot, isDirectory: true).appendingPathComponent("stretched-photo-descendant.zip")
-      try await library.exportDrawing(try #require(descendant.reference), to: url)
-    }
+    let descendant = try #require(editor.savedDrawing)
+    #expect(descendant.sourceFieldExtent == program.fieldExtent)
+    #expect(descendant.program.fieldExtent == program.fieldExtent)
+    let overlayAfterEdit = try DrawingSourceOverlay(drawing: descendant, input: verified)
+    #expect(try overlayAfterEdit.sourcePoint(marker).distance(to: raw) < 1e-10)
+    #expect(try overlayAfterEdit.fieldPoint(raw).distance(to: marker) < 1e-10)
     let wrongDrawing = try Drawing(program: program, input: .none, parent: .none, producer: receipt)
     #expect(throws: (any Error).self) { try DrawingSourceOverlay(drawing: wrongDrawing, input: verified) }
     let singular = try DrawingImageRecords.input(identity: .init(issuer: photo.reference.issuer), photo: photo,

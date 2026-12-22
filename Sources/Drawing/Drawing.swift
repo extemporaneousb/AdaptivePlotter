@@ -2,7 +2,6 @@ import Foundation
 import PlotterModel
 
 public struct DrawingProducerReceipt: Hashable, Sendable {
-  package static let populationID = "adaptiveplotter.population"
   public let id: String
   public let version: String
   public let record: ExchangeDigest

@@ -230,7 +230,10 @@ import PlotterUI
   func prepareAndSubmit(pendingID: UUID, submission: PlotterDrawingRunSubmission,
     device: DrawingDeviceCapture) async throws -> DrawingDestinationReply {
     guard let drawing else { throw DrawingDestinationRefusal.preparationUnavailable }
-    guard drawing.capabilities.supported.contains(.plot) else { throw DrawingDestinationRefusal.unsupportedDrawing }
+    // Inspection preserves even an unsupported revision. Check the exact
+    // record here before projection into a program loses its declarations.
+    guard drawing.capabilities.supported.contains(.plot), (try? drawing.requireConsistentUnits()) != nil
+    else { throw DrawingDestinationRefusal.unsupportedDrawing }
     guard submission == original, matchesCurrent(), let application,
       let plan = draft.plan, let identity = original.projection.planIdentity else { throw DrawingDestinationRefusal.stalePreview }
     let retained = try await application.receivedDrawings.sketches.retain(drawing, reason: "plot")

@@ -2,6 +2,9 @@ import Foundation
 
 /// Pen-relative fidelity thresholds in the metric of the geometry being checked.
 public enum DrawingMaterialGeometryPolicy {
+  /// Nominal pen for new drawings and profiles. A selected profile takes priority.
+  package static let referencePenWidthMM = 0.4
+
   public struct WidthSelection: Hashable, Sendable {
     public enum Source: String, Codable, Hashable, Sendable {
       case nominal, nominalFallback, controllerCoordinateEstimate, independentlyMeasured, recordedBound
@@ -47,6 +50,7 @@ public enum DrawingMaterialGeometryPolicy {
 package enum DrawingMaterialCrowding: Equatable {
   case retrace
   case closeParallel
+  case overlappingCaps
 }
 
 package struct DrawingMaterialSegment {
@@ -153,20 +157,58 @@ package struct DrawingMaterialPathSegment {
   package let strokeIndex: Int
   package let ordinal: Int
   package var closesStroke: Bool
+  // Only actual pen-down / pen-up ends carry caps. Internal vertices and
+  // closed contours must not become extra endpoints through tessellation.
+  package var openStart: Bool
+  package var openEnd: Bool
 
-  package init(_ geometry: DrawingMaterialSegment, strokeIndex: Int, ordinal: Int, closesStroke: Bool = false) {
+  package init(_ geometry: DrawingMaterialSegment, strokeIndex: Int, ordinal: Int, closesStroke: Bool = false,
+    openStart: Bool = false, openEnd: Bool = false) {
     self.geometry = geometry
     self.strokeIndex = strokeIndex
     self.ordinal = ordinal
     self.closesStroke = closesStroke
+    self.openStart = openStart
+    self.openEnd = openEnd
   }
 
-  package func crowding(with other: Self, spacing: Double) -> DrawingMaterialCrowding? {
+  private func overlapsCaps(of other: Self, diameter: Double) -> Bool {
+    guard openStart || openEnd, other.openStart || other.openEnd else { return false }
+    let a = geometry, b = other.geometry
+    let tolerance = min(1e-10 * max(a.length, b.length), diameter * 1e-6)
+    func overlaps(_ p: CGPoint, _ q: CGPoint) -> Bool {
+      let d = hypot(p.x - q.x, p.y - q.y)
+      return d > tolerance && d < diameter * (1 - 1e-10)
+    }
+    guard (openStart && other.openStart && overlaps(a.start, b.start))
+      || (openStart && other.openEnd && overlaps(a.start, b.end))
+      || (openEnd && other.openStart && overlaps(a.end, b.start))
+      || (openEnd && other.openEnd && overlaps(a.end, b.end)) else { return false }
+
+    // A crossing or T joint has no positive gap. Include endpoint contact
+    // within the same numerical tolerance used for coincident endpoints.
+    guard a.boundsCouldCrowd(b, spacing: tolerance) else { return true }
+    func separates(_ edge: DrawingMaterialSegment, _ other: DrawingMaterialSegment) -> Bool {
+      let u = edge.end - edge.start
+      let p = cross(u, other.start - edge.start), q = cross(u, other.end - edge.start)
+      return min(p, q) > tolerance * edge.length || max(p, q) < -tolerance * edge.length
+    }
+    return separates(a, b) || separates(b, a)
+  }
+
+  package func crowding(with other: Self, spacing: Double, capDiameter: Double? = nil) -> DrawingMaterialCrowding? {
     let adjacent = strokeIndex == other.strokeIndex && (
       abs(ordinal - other.ordinal) == 1
         || (ordinal == 0 && other.closesStroke) || (other.ordinal == 0 && closesStroke))
     let joint = adjacent && (geometry.start == other.geometry.end || geometry.end == other.geometry.start)
-    return geometry.crowding(with: other.geometry, spacing: spacing, ordinaryJoint: joint)
+    if let conflict = geometry.crowding(with: other.geometry, spacing: spacing, ordinaryJoint: joint) {
+      return conflict
+    }
+    guard let capDiameter, strokeIndex != other.strokeIndex else { return nil }
+    // Keep the v2 collinear check for old receipts. A current path also
+    // carries endpoint flags so offset and angled near misses are detected.
+    return geometry.closesGap(to: other.geometry, diameter: capDiameter)
+      || overlapsCaps(of: other, diameter: capDiameter) ? .overlappingCaps : nil
   }
 }
 
@@ -281,11 +323,8 @@ package struct DrawingMaterialSegmentIndex {
             let other = segments[id]
             guard segment.geometry.boundsCouldCrowd(other.geometry, spacing: spacing) else { continue }
             try work.spendPair()
-            if let capDiameter, segment.strokeIndex != other.strokeIndex,
-              segment.geometry.closesGap(to: other.geometry, diameter: capDiameter), try visitor(other, .closeParallel) {
-              return true
-            }
-            if let conflict = segment.crowding(with: other, spacing: spacing), try visitor(other, conflict) {
+            if let conflict = segment.crowding(with: other, spacing: spacing, capDiameter: capDiameter),
+              try visitor(other, conflict) {
               return true
             }
           }

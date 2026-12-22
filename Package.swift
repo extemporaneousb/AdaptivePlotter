@@ -21,7 +21,7 @@ let package = Package(
   targets: [
     .executableTarget(name: "HistoricalDrawingImport", dependencies: ["DrawingLibrary", "PortraitCore", "PortraitArtists", "PortraitLibrary", "PlotterModel"]),
     .executableTarget(name: "DrawingDestinationHarness", dependencies: ["DrawingLibrary", "PortraitCore", "PortraitLibrary", "PlotterModel"]),
-    .executableTarget(name: "StrokeCorpusVerifier", dependencies: ["DrawingLibrary", "PortraitCore", "PortraitLibrary"]),
+    .executableTarget(name: "StrokeCorpusVerifier", dependencies: ["DrawingLibrary", "PortraitCore"]),
     .target(name: "EpisodeCore"),
     .target(
       name: "EpisodeRuntime",

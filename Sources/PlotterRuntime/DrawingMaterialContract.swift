@@ -81,6 +81,7 @@ public enum DrawingMaterialObservationMode: String, Codable, Hashable, Sendable 
 }
 
 public struct DrawingMaterialMeasurementPolicy: Codable, Hashable, Sendable {
+  package static let minimumBandPixels = 3
   public let maximumWidthMM: Double
   public let maximumSamples: Int
   public let minimumLuminanceDecrease: UInt8

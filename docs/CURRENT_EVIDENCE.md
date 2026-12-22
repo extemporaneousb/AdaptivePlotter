@@ -95,14 +95,14 @@ Photos again, the same request completed with one worker start, zero joins
 and zero cancellations. **Show** exposed five choices. **Use drawing** opened
 the original preview ID. The saved Drawing count remained zero.
 
-The [inference tests](../Tests/PortraitStudioTests/PopulationSwiftSketchInferenceTests.swift)
+The inference tests (historical `Tests/PortraitStudioTests/PopulationSwiftSketchInferenceTests.swift`)
 also cover stale return requests, switching the source photo, restoring the
 original crop, explicit cancellation and shutdown with a controlled worker.
 The background preview is window state and does not resume across app launches.
 
 ## Artist ranges and background drawing, 2026-12-20
 
-The [drawing set checks](../Tests/PortraitStudioTests/StudioDrawingSetTests.swift)
+The drawing set checks (historical `Tests/PortraitStudioTests/StudioDrawingSetTests.swift`)
 exercised transient previews, rejected a stale crop and an unknown selection,
 then reopened the published examples and a single-parent variation set from
 a disposable Library. The Softer curves children contained only that layer.
@@ -113,7 +113,7 @@ alive, a second request was blocked, and shutdown prevented a late result.
 preserved the approved input through a route change and explicit Save.
 These tests involved no hosted request.
 
-A local probe measured [regional admission](../Sources/PortraitArtists/PortraitDrawingSets.swift)
+A local probe measured regional admission (historical `Sources/PortraitArtists/PortraitDrawingSets.swift`)
 on a single 512 × 512 NASA Eileen Collins photograph. Analysis used a maximum
 dimension of 320 and nominal width 0.4 mm. The crops were a masked face at
 margin 0.18, an unmasked face at 0.65 and the entire image. For each of
@@ -228,16 +228,16 @@ supersede the historical portfolio, fitting and authoring descriptions below.
   Flow drawing, independently imported the exchange carrier, checked overlay
   coordinates, redrew from the retained input and inspected a refusal after
   simulated preparation. This proves no motion or ink result.
-- [Long-run tests](../Tests/PortraitStudioTests/PopulationLifecycleTests.swift)
+- Long-run tests (historical `Tests/PortraitStudioTests/PopulationLifecycleTests.swift`)
   exercised 108 births each for seeds 173 and 809 against synthetic labels
   favoring sparse output. A separate 137-mark fixture persisted 65 births,
   crossed two reserve blocks and reopened the saved Drawing with unknown pen
   width. Single-survivor and extinction checks exercised bounded exhaustion.
-- The [study rehearsal](../Tests/PortraitStudioTests/StudioStudyTests.swift)
+- The study rehearsal (historical `Tests/PortraitStudioTests/StudioStudyTests.swift`)
   used 20 generated groups, 260 simulated responses and 720 births across
   three arms. One group deliberately lacked sufficient support. Its learned
   arm used fixed scoring. The primary scripted judgments were ties.
-  The [independent reader](../Tests/Fixtures/StudioRanking/check.py)
+  The independent reader (historical `Tests/Fixtures/StudioRanking/check.py`)
   reproduced five fitted weights within 2.23 × 10⁻¹⁶ on a frozen task.
   Combined verification rejected a duplicated trial, swapped directory and
   unrelated split registry. No human evaluation was run. The learned policy
@@ -260,7 +260,7 @@ and sending the chosen revision to a test receiver. The day disclosure test
 collapsed and reopened the active date without changing the selected generation
 or its judgments.
 
-[Population persistence tests](../Tests/PortraitStudioTests/PortraitPopulationTests.swift)
+Population persistence tests (historical `Tests/PortraitStudioTests/PortraitPopulationTests.swift`)
 checked the photo-scoped Drawing count through clock steps, explicit Save,
 repeated Save and cold reopen. The search retained resumable generations.
 The ordinary collection contained zero drawings before Save and one afterward.
@@ -395,7 +395,7 @@ Author Stroke reopened an exact zero-byte parser refusal, and a re-pinned
 syntactically valid substitution failed. A queued cancellation preserved its
 earlier successful compiler evaluation with an empty diagnostic list.
 
-The enabled [local model fixture](../Tests/PortraitStudioTests/StudioLocalModelTests.swift)
+The enabled local model fixture (historical `Tests/PortraitStudioTests/StudioLocalModelTests.swift`)
 ran actual pinned CPU SwiftSketch inference at seed 42 on a synthetic photo.
 Studio saved an inherited Model member from an evolved round. Its corpus
 entry pointed to the exact founding bank and matched its admitted receipt.
@@ -469,7 +469,7 @@ pixel bases for rotation and mirroring. Separate mounted production rendering
 produced seven material-appearance bitmaps. The two-size viewport and density
 test produced 24 bitmaps. All 31 exactly matched their prior run.
 
-The enabled [pinned local model test](../Tests/PortraitStudioTests/StudioLocalModelTests.swift)
+The enabled pinned local model test (historical `Tests/PortraitStudioTests/StudioLocalModelTests.swift`)
 ran the production SwiftSketch worker on a disposable synthetic crop and saved
 native and neural selections through the same host. Two fresh processes
 reported the same raw curve digest. Studio saved and reopened 33 neural strokes
@@ -761,10 +761,10 @@ Undo, playback and Save. The tests establish software behavior only.
 | 31 | Controlled pairs could replay previously judged strokes under different IDs. | A · controlledAliases |
 
 Test sources are [S, native shell](../Tests/PortraitStudioTests/PortraitStudioShellTests.swift),
-[G, live gallery](../Tests/PortraitStudioTests/PopulationGalleryTests.swift),
+G, live gallery (historical `Tests/PortraitStudioTests/PopulationGalleryTests.swift`),
 [O, photo selection](../Tests/PortraitStudioTests/PhotoOpeningRegressionTests.swift),
 [P, preview and crop](../Tests/PortraitStudioTests/PhotoPreviewRegressionTests.swift)
-and [A, pair review](../Tests/PortraitStudioTests/PairSessionRegressionTests.swift).
+and A, pair review (historical `Tests/PortraitStudioTests/PairSessionRegressionTests.swift`).
 The gallery rotation test also checks full coverage of a reserve that does
 not divide evenly into six-card pages. See [Portrait Studio](PORTRAIT_STUDIO.md)
 for resampling and trace semantics.
@@ -803,10 +803,10 @@ The measurements do not establish likeness, taste or physical ink quality.
 | 24 | Filtering killed slots before forming controlled pairs could mix two experiments. | I · controlledPairing |
 | 25 | The displayed exclusion for a photo could lag the metadata used to train. | I · exclusion |
 
-Test sources are [M, mark banks](../Tests/PortraitStudioTests/PopulationMarkTests.swift),
-[F, evolution](../Tests/PortraitStudioTests/PopulationFitnessRegressionTests.swift),
-[H, history](../Tests/PortraitStudioTests/PopulationHistoryRegressionTests.swift)
-and [I, interaction](../Tests/PortraitStudioTests/PopulationInteractionRegressionTests.swift).
+Test sources are M, mark banks (historical `Tests/PortraitStudioTests/PopulationMarkTests.swift`),
+F, evolution (historical `Tests/PortraitStudioTests/PopulationFitnessRegressionTests.swift`),
+H, history (historical `Tests/PortraitStudioTests/PopulationHistoryRegressionTests.swift`)
+and I, interaction (historical `Tests/PortraitStudioTests/PopulationInteractionRegressionTests.swift`).
 For the timing, trace format and interpretation of counts, see
 [Portrait Studio](PORTRAIT_STUDIO.md).
 
